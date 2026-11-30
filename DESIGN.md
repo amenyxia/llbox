@@ -1,4 +1,4 @@
-# llbox — Design (draft v0.7)
+# llbox — Design (draft v0.8)
 
 ## 1. Who it's for
 
@@ -584,7 +584,11 @@ for an exposed host.
 ### 12.6 Execution & supply chain
 
 - llbox never runs as root; `install --system` creates a dedicated
-  unprivileged user. Recipes run as that user; `sudo` in a recipe is flagged
+  unprivileged user. *(Status: done on Linux. macOS and Windows system
+  services currently run as root / LocalSystem; dedicated service accounts
+  are planned for phase 2, when engines need GPU and toolchain access under
+  that account. Until then `--here` is refused for system installs so the
+  service binary is never user-writable.)* Recipes run as that user; `sudo` in a recipe is flagged
   and requires explicit approval per install.
 - Argv everywhere; `shell: true` flagged in review.
 - **Outbound allowlists:** `http` actions may only target their install's
@@ -644,6 +648,11 @@ for an exposed host.
 - **REST** under `/api/v2`, OpenAPI-described; **one SSE stream**
   (`/api/v2/stream`) for state, task progress, logs, metrics.
 - Gateway (§8) on its own port; MCP rebuilt (§11).
+- **Backup / restore:** `llbox backup <file>` writes a consistent snapshot
+  while running (SQLite `VACUUM INTO` + config.yaml + the secrets master key,
+  in one archive, mode 0600); `llbox restore <file>` refuses while the node
+  is running. Model weights and engine installs are not included (they can
+  be re-downloaded / rebuilt from locks).
 
 ## 15. Mesh
 
@@ -727,6 +736,19 @@ Generic importers only:
    bundles, catalogs, trust review.
 10. Default catalog repo with recipes for the owner's current setup.
 
-## 19. Open questions
+## 19. Testing strategy
+
+- **Unit tests** per package (table-driven, `-race`), injected clocks for
+  anything time-based, cheap argon2 params in tests only.
+- **Integration tests** through the real handler chain (`httptest`) for every
+  API route: auth, permissions, CSRF, history, SSE.
+- **Contract tests** for recipes against fixture hardware profiles (no real
+  builds), and protocol adapters against recorded upstream responses.
+- **Fuzzing** for every parser (recipe YAML + expressions, INI, share
+  bundles, adapters, X-Forwarded-For).
+- **CI:** vet, `govulncheck`, test on linux/macOS/windows, cross-compile the
+  full GOOS×GOARCH matrix, frontend typecheck + tests.
+
+## 20. Open questions
 
 1. Default catalog repo URL (owner's GitHub).

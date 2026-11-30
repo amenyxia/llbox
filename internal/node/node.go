@@ -1,0 +1,331 @@
+// Package node assembles a running llbox node: it owns the data directory,
+// the database, the services built on it, and the two HTTP ports.
+package node
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/amenyxia/llbox/internal/api"
+	"github.com/amenyxia/llbox/internal/auth"
+	"github.com/amenyxia/llbox/internal/config"
+	"github.com/amenyxia/llbox/internal/doctor"
+	"github.com/amenyxia/llbox/internal/events"
+	"github.com/amenyxia/llbox/internal/fsperm"
+	"github.com/amenyxia/llbox/internal/gateway"
+	"github.com/amenyxia/llbox/internal/history"
+	"github.com/amenyxia/llbox/internal/httpx"
+	"github.com/amenyxia/llbox/internal/instance"
+	"github.com/amenyxia/llbox/internal/paths"
+	"github.com/amenyxia/llbox/internal/store"
+	"github.com/amenyxia/llbox/internal/webui"
+)
+
+// Node is one running llbox instance.
+type Node struct {
+	Version string
+	Layout  paths.Layout
+	Config  *config.Config
+	Log     *slog.Logger
+
+	db      *store.DB
+	lock    *instance.Lock
+	logFile *os.File
+	auth    *auth.Service
+	history *history.Store
+	events  *events.Broker
+	started time.Time
+
+	servers []*http.Server
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
+}
+
+// Open prepares a node in dataDir: creates the directory, takes the
+// single-instance lock, loads config, opens the database. stderr receives
+// human-facing output (e.g. the setup code) in addition to the log file.
+func Open(ctx context.Context, dataDir, version string, stderr io.Writer) (*Node, error) {
+	l := paths.In(dataDir)
+	if err := fsperm.SecureDir(l.Dir); err != nil {
+		return nil, fmt.Errorf("create data dir: %w", err)
+	}
+	lock, err := instance.Acquire(l.Lock)
+	if err != nil {
+		var ar *instance.AlreadyRunningError
+		if errors.As(err, &ar) {
+			return nil, fmt.Errorf("llbox is already running for %s (pid %d)", l.Dir, ar.Holder.PID)
+		}
+		return nil, err
+	}
+	n := &Node{Version: version, Layout: l, lock: lock, started: time.Now()}
+	ok := false
+	defer func() {
+		if !ok {
+			n.closeResources()
+		}
+	}()
+
+	if n.logFile, err = openLog(l.LogDir); err != nil {
+		return nil, err
+	}
+	n.Log = slog.New(slog.NewTextHandler(io.MultiWriter(stderr, n.logFile), &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	if n.Config, err = config.Load(l.Config); err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(l.Config); errors.Is(err, os.ErrNotExist) {
+		// Write the defaults once so users have a file to edit.
+		if err := n.Config.Save(l.Config); err != nil {
+			return nil, fmt.Errorf("write default config: %w", err)
+		}
+	}
+
+	if n.db, err = store.Open(ctx, l.Database); err != nil {
+		return nil, err
+	}
+	n.auth = auth.New(n.db, auth.Options{
+		SessionIdle:     n.Config.Session.IdleTimeout.Duration,
+		SessionLifetime: n.Config.Session.Lifetime.Duration,
+	})
+	if err := n.auth.EnsureBuiltinRoles(ctx); err != nil {
+		return nil, fmt.Errorf("roles: %w", err)
+	}
+	n.history = history.New(n.db, n.Config.History.MaxEntries, n.Config.History.MaxAge.Duration)
+	n.events = events.NewBroker()
+
+	if needed, err := n.auth.SetupNeeded(ctx); err != nil {
+		return nil, err
+	} else if needed {
+		code, err := n.auth.IssueSetupCode(ctx)
+		if err != nil {
+			return nil, err
+		}
+		// Shown on the console only; it is a credential, so it does not go
+		// to the log file.
+		fmt.Fprintf(stderr, "\n  First-run setup: open the llbox UI and enter this code (valid 24h):\n\n      %s\n\n  Get a new code any time with `llbox setup-code`.\n\n", code)
+		n.Log.Info("setup required; setup code printed to console")
+	}
+	ok = true
+	return n, nil
+}
+
+// Start binds both ports and starts background work. It returns once the
+// listeners are bound (so port conflicts fail fast) and serves in the
+// background.
+func (n *Node) Start(ctx context.Context) error {
+	ctx, n.cancel = context.WithCancel(ctx)
+	cfg := n.Config
+
+	llboxLn, err := net.Listen("tcp", cfg.Listen.Llbox)
+	if err != nil {
+		return fmt.Errorf("llbox port %s: %w", cfg.Listen.Llbox, err)
+	}
+	gatewayLn, err := net.Listen("tcp", cfg.Listen.Gateway)
+	if err != nil {
+		llboxLn.Close()
+		return fmt.Errorf("gateway port %s: %w", cfg.Listen.Gateway, err)
+	}
+
+	clientIP := httpx.NewClientIP(cfg.Network.TrustedPrefixes())
+	// Bounded read/write times stop slow-body (slowloris) clients from
+	// holding connections; the event stream clears its own write deadline.
+	llboxSrv := httpx.NewServer(cfg.Listen.Llbox, n.llboxHandler(clientIP), httpx.ServerOptions{
+		ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second,
+	})
+	// Long-lived event streams would hold Shutdown open until its deadline;
+	// cancel their request contexts as soon as shutdown begins.
+	streamCtx, cancelStreams := context.WithCancel(context.Background())
+	llboxSrv.BaseContext = func(net.Listener) context.Context { return streamCtx }
+	llboxSrv.RegisterOnShutdown(cancelStreams)
+	// Gateway timeouts stay open-ended for now: inference streams can run
+	// for many minutes. Phase 5 sets per-route limits.
+	gatewaySrv := httpx.NewServer(cfg.Listen.Gateway, n.gatewayHandler(clientIP), httpx.ServerOptions{
+		ReadTimeout: 60 * time.Second,
+	})
+	n.servers = []*http.Server{llboxSrv, gatewaySrv}
+
+	n.wg.Add(4)
+	go func() { defer n.wg.Done(); n.history.Run(ctx) }()
+	go func() { defer n.wg.Done(); n.housekeeping(ctx) }()
+	go func() { defer n.wg.Done(); n.serve(llboxSrv, llboxLn, "llbox") }()
+	go func() { defer n.wg.Done(); n.serve(gatewaySrv, gatewayLn, "gateway") }()
+
+	n.Log.Info("llbox started", "version", n.Version, "node", cfg.Node.Name,
+		"llbox", "http://"+llboxLn.Addr().String(), "gateway", "http://"+gatewayLn.Addr().String(),
+		"data", n.Layout.Dir)
+	return nil
+}
+
+func (n *Node) serve(srv *http.Server, ln net.Listener, name string) {
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		n.Log.Error("server stopped", "port", name, "err", err)
+	}
+}
+
+// llboxHandler builds the llbox port: UI, /api/v2, /mesh (later), /health.
+func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
+	a := api.New(api.Deps{
+		Auth:     n.auth,
+		History:  n.history,
+		Events:   n.events,
+		Config:   n.Config,
+		System:   n.systemInfo,
+		Exposure: n.exposure,
+		Log:      n.Log,
+	})
+	mux := http.NewServeMux()
+	mux.Handle("/api/", a)
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+		httpx.SetOp(r, "health", "")
+		httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("/mesh/", func(w http.ResponseWriter, r *http.Request) {
+		httpx.WriteError(w, http.StatusNotFound, "not_found", "mesh is not enabled on this node")
+	})
+	mux.Handle("/", webui.Handler())
+
+	// /mesh/ (signature-authenticated) and /health (proxy probes) bypass
+	// the admin allowlist. Match on the cleaned path so dot-segments can't
+	// smuggle an /api request through the exemption.
+	exempt := func(r *http.Request) bool {
+		p := path.Clean("/" + r.URL.Path)
+		return p == "/health" || strings.HasPrefix(p, "/mesh/") && !strings.Contains(r.URL.RawPath, "%")
+	}
+	skipHistory := func(r *http.Request) bool {
+		// Record API and mesh calls; skip static UI assets and health probes.
+		p := r.URL.Path
+		return !(strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/mesh/"))
+	}
+	return httpx.Chain(mux,
+		httpx.WithRequestInfo(ip, "llbox"),
+		httpx.WithHistory(noiseFilter{n.history}, skipHistory),
+		httpx.SecurityHeaders,
+		httpx.AllowCIDRs(n.Config.Network.AdminAllowPrefixes(), exempt),
+		// Generous per-IP ceiling for everything on this port; login/setup
+		// have their own much tighter limit in the API.
+		httpx.NewIPRateLimiter(30, 120).Middleware,
+	)
+}
+
+func (n *Node) gatewayHandler(ip *httpx.ClientIP) http.Handler {
+	skipHealth := func(r *http.Request) bool { return r.URL.Path == "/health" }
+	return httpx.Chain(gateway.Handler(),
+		httpx.WithRequestInfo(ip, "gateway"),
+		httpx.WithHistory(noiseFilter{n.history}, skipHealth),
+		httpx.NewIPRateLimiter(50, 200).Middleware,
+	)
+}
+
+// noiseFilter keeps unauthenticated junk (scanners hitting random paths,
+// bad credentials on ordinary endpoints, rate-limited bursts) out of the
+// request history, so it can't flush out real entries. Failed sign-ins and
+// setup attempts are still recorded: those are the security-relevant ones.
+type noiseFilter struct{ next httpx.Recorder }
+
+func (f noiseFilter) Record(e history.Entry) {
+	if (e.ActorKind == "" || e.ActorKind == "anonymous") &&
+		(e.Status == http.StatusNotFound || e.Status == http.StatusUnauthorized || e.Status == http.StatusTooManyRequests || e.Status == http.StatusForbidden) &&
+		e.Operation != "auth.login" && e.Operation != "setup.complete" {
+		return
+	}
+	f.next.Record(e)
+}
+
+func (n *Node) systemInfo() api.SystemInfo {
+	info := api.SystemInfo{
+		Node:           n.Config.Node.Name,
+		Version:        n.Version,
+		Started:        n.started,
+		UptimeSeconds:  int64(time.Since(n.started).Seconds()),
+		OS:             runtime.GOOS,
+		Arch:           runtime.GOARCH,
+		GoVersion:      runtime.Version(),
+		BaseDomain:     n.Config.Network.BaseDomain,
+		HistoryDropped: n.history.Dropped(),
+	}
+	info.Schema, _ = n.db.SchemaVersion(context.Background())
+	info.Listen.Llbox = n.Config.Listen.Llbox
+	info.Listen.Gateway = n.Config.Listen.Gateway
+	return info
+}
+
+func (n *Node) exposure(r *http.Request) any {
+	keys, _ := n.auth.ListKeys(r.Context(), "")
+	info := httpx.Info(r)
+	return doctor.Exposure(n.Config, keys, &doctor.RequestView{Scheme: info.Scheme, ClientIP: info.ClientIP}, time.Now())
+}
+
+// housekeeping runs periodic maintenance until ctx ends.
+func (n *Node) housekeeping(ctx context.Context) {
+	t := time.NewTicker(10 * time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if err := n.auth.PruneSessions(ctx); err != nil && ctx.Err() == nil {
+				n.Log.Warn("prune sessions", "err", err)
+			}
+		}
+	}
+}
+
+// Shutdown stops serving (draining in-flight requests until ctx expires),
+// flushes history, and releases every resource.
+func (n *Node) Shutdown(ctx context.Context) error {
+	var errs []error
+	for _, s := range n.servers {
+		if err := s.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+			s.Close()
+		}
+	}
+	if n.cancel != nil {
+		n.cancel()
+	}
+	n.wg.Wait()
+	if err := n.history.Flush(ctx); err != nil {
+		errs = append(errs, err)
+	}
+	n.Log.Info("llbox stopped")
+	n.closeResources()
+	return errors.Join(errs...)
+}
+
+func (n *Node) closeResources() {
+	if n.db != nil {
+		n.db.Close()
+	}
+	if n.logFile != nil {
+		n.logFile.Close()
+	}
+	if n.lock != nil {
+		n.lock.Release()
+	}
+}
+
+// openLog opens logs/llbox.log for appending, rotating it to llbox.log.1
+// once it exceeds 10 MiB (checked at startup).
+func openLog(dir string) (*os.File, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	p := filepath.Join(dir, "llbox.log")
+	if st, err := os.Stat(p); err == nil && st.Size() > 10<<20 {
+		_ = os.Rename(p, p+".1")
+	}
+	return os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+}

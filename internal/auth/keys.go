@@ -1,0 +1,401 @@
+package auth
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/netip"
+	"path"
+	"strings"
+	"time"
+)
+
+// Grants restricts what an API key may touch. Empty Models/Mounts/Protocols
+// grant nothing; empty Nodes means every node.
+type Grants struct {
+	Models       []string     `json:"models"` // glob patterns (path.Match syntax)
+	Protocols    []string     `json:"protocols"`
+	Mounts       []string     `json:"mounts"`
+	Nodes        []string     `json:"nodes"`
+	Capabilities []Capability `json:"capabilities"`
+}
+
+func matchAny(patterns []string, v string) bool {
+	for _, p := range patterns {
+		if ok, err := path.Match(p, v); err == nil && ok {
+			return true
+		}
+	}
+	return false
+}
+
+// AllowsModel reports whether id matches one of the model patterns.
+func (g Grants) AllowsModel(id string) bool { return matchAny(g.Models, id) }
+
+// AllowsMount reports whether name matches one of the mount patterns.
+func (g Grants) AllowsMount(name string) bool { return matchAny(g.Mounts, name) }
+
+// AllowsNode reports whether name is permitted; no node patterns means all.
+func (g Grants) AllowsNode(name string) bool {
+	return len(g.Nodes) == 0 || matchAny(g.Nodes, name)
+}
+
+// APIKey is the stored (non-secret) description of a key.
+type APIKey struct {
+	ID, Name, OwnerID, Prefix string
+	Grants                    Grants
+	AllowCIDRs                []string
+	ExpiresAt                 *time.Time
+	CreatedAt                 time.Time
+	LastUsedAt                *time.Time
+	LastUsedIP                string
+	RevokedAt                 *time.Time
+}
+
+// NewKey describes a key to create.
+type NewKey struct {
+	Name       string
+	Grants     Grants
+	AllowCIDRs []string
+	ExpiresAt  *time.Time
+}
+
+// KeyPatch selects fields to change; nil fields are left alone.
+type KeyPatch struct {
+	Name       *string
+	Grants     *Grants
+	AllowCIDRs *[]string
+	ExpiresAt  **time.Time // non-nil pointer to nil = clear expiry
+}
+
+const (
+	keyPrefix = "llb_"
+
+	// Bounds on grant lists, so a key can't carry megabytes of patterns.
+	maxGrantEntries  = 64
+	maxGrantEntryLen = 128
+	maxAllowCIDRs    = 64
+)
+
+func normGrants(g Grants) Grants {
+	if g.Models == nil {
+		g.Models = []string{}
+	}
+	if g.Protocols == nil {
+		g.Protocols = []string{}
+	}
+	if g.Mounts == nil {
+		g.Mounts = []string{}
+	}
+	if g.Nodes == nil {
+		g.Nodes = []string{}
+	}
+	if g.Capabilities == nil {
+		g.Capabilities = []Capability{}
+	}
+	return g
+}
+
+// validateGrants checks patterns and that capabilities are known and a
+// subset of what the acting principal holds (no privilege escalation).
+func validateGrants(g Grants, actor *Principal) error {
+	for field, pats := range map[string][]string{"models": g.Models, "mounts": g.Mounts, "nodes": g.Nodes, "protocols": g.Protocols} {
+		if len(pats) > maxGrantEntries {
+			return &ValidationError{"grants." + field, fmt.Sprintf("at most %d entries", maxGrantEntries)}
+		}
+		for _, p := range pats {
+			if p == "" || len(p) > maxGrantEntryLen {
+				return &ValidationError{"grants." + field, fmt.Sprintf("entries must be 1..%d characters", maxGrantEntryLen)}
+			}
+			if _, err := path.Match(p, ""); err != nil {
+				return &ValidationError{"grants." + field, "invalid pattern " + quote(p)}
+			}
+		}
+	}
+	names := make([]string, len(g.Capabilities))
+	for i, c := range g.Capabilities {
+		names[i] = string(c)
+	}
+	set, err := ParseCaps(names)
+	if err != nil {
+		return err
+	}
+	if actor == nil || !set.SubsetOf(actor.Caps) {
+		return ErrForbidden
+	}
+	return nil
+}
+
+func validateCIDRs(cidrs []string) error {
+	if len(cidrs) > maxAllowCIDRs {
+		return &ValidationError{"allow_cidrs", fmt.Sprintf("at most %d entries", maxAllowCIDRs)}
+	}
+	for _, c := range cidrs {
+		if _, err := netip.ParsePrefix(c); err != nil {
+			return &ValidationError{"allow_cidrs", "invalid CIDR " + quote(c)}
+		}
+	}
+	return nil
+}
+
+func validateKeyName(n string) error {
+	if l := len(strings.TrimSpace(n)); l < 1 || len(n) > 64 {
+		return &ValidationError{"name", "must be 1-64 characters"}
+	}
+	return nil
+}
+
+const keyCols = `id, name, owner_id, grants, allow_cidrs, expires_at, created_at, last_used_at, last_used_ip, revoked_at, secret_hint`
+
+func scanKey(r rowScanner) (*APIKey, error) {
+	var (
+		k            APIKey
+		g, c, hint   string
+		exp, lu, rev *int64
+		created      int64
+	)
+	if err := r.Scan(&k.ID, &k.Name, &k.OwnerID, &g, &c, &exp, &created, &lu, &k.LastUsedIP, &rev, &hint); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(g), &k.Grants); err != nil {
+		return nil, err
+	}
+	k.Grants = normGrants(k.Grants)
+	if err := json.Unmarshal([]byte(c), &k.AllowCIDRs); err != nil {
+		return nil, err
+	}
+	if k.AllowCIDRs == nil {
+		k.AllowCIDRs = []string{}
+	}
+	k.Prefix = keyPrefix + k.ID + "_" + hint + "…"
+	k.ExpiresAt, k.CreatedAt, k.LastUsedAt, k.RevokedAt = msPtr(exp), msToTime(created), msPtr(lu), msPtr(rev)
+	return &k, nil
+}
+
+// CreateKey mints a key owned by creator. The presented secret is returned
+// once; only its hash is stored.
+func (s *Service) CreateKey(ctx context.Context, creator *Principal, k NewKey) (string, *APIKey, error) {
+	if creator == nil {
+		return "", nil, ErrForbidden
+	}
+	if err := validateKeyName(k.Name); err != nil {
+		return "", nil, err
+	}
+	g := normGrants(k.Grants)
+	if err := validateGrants(g, creator); err != nil {
+		return "", nil, err
+	}
+	if err := validateCIDRs(k.AllowCIDRs); err != nil {
+		return "", nil, err
+	}
+	if k.ExpiresAt != nil && !k.ExpiresAt.After(s.now()) {
+		return "", nil, &ValidationError{"expires_at", "must be in the future"}
+	}
+	cidrs := k.AllowCIDRs
+	if cidrs == nil {
+		cidrs = []string{}
+	}
+	id := randID("", 12)
+	secret := randToken()
+	gj, _ := json.Marshal(g)
+	cj, _ := json.Marshal(cidrs)
+	var exp *int64
+	if k.ExpiresAt != nil {
+		v := k.ExpiresAt.UnixMilli()
+		exp = &v
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO api_keys(id, name, secret_hash, secret_hint, owner_id, grants, allow_cidrs, expires_at, created_at)
+		VALUES(?,?,?,?,?,?,?,?,?)`, id, k.Name, sha256Hex(secret), secret[:4], creator.AccountID, string(gj), string(cj), exp, s.nowMs())
+	if err != nil {
+		return "", nil, err
+	}
+	key, err := s.GetKey(ctx, id)
+	if err != nil {
+		return "", nil, err
+	}
+	return keyPrefix + id + "_" + secret, key, nil
+}
+
+// ListKeys lists keys of ownerID, or all keys when ownerID is "".
+func (s *Service) ListKeys(ctx context.Context, ownerID string) ([]APIKey, error) {
+	q, args := `SELECT `+keyCols+` FROM api_keys`, []any{}
+	if ownerID != "" {
+		q += ` WHERE owner_id = ?`
+		args = append(args, ownerID)
+	}
+	rows, err := s.db.QueryContext(ctx, q+` ORDER BY created_at, id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []APIKey{}
+	for rows.Next() {
+		k, err := scanKey(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *k)
+	}
+	return out, rows.Err()
+}
+
+// GetKey returns one key or ErrNotFound.
+func (s *Service) GetKey(ctx context.Context, id string) (*APIKey, error) {
+	k, err := scanKey(s.db.QueryRowContext(ctx, `SELECT `+keyCols+` FROM api_keys WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return k, err
+}
+
+// UpdateKey applies a patch with the same validation as CreateKey.
+func (s *Service) UpdateKey(ctx context.Context, editor *Principal, id string, p KeyPatch) (*APIKey, error) {
+	cur, err := s.GetKey(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if cur.RevokedAt != nil {
+		return nil, ErrNotFound
+	}
+	if p.Name != nil {
+		if err := validateKeyName(*p.Name); err != nil {
+			return nil, err
+		}
+		cur.Name = *p.Name
+	}
+	if p.Grants != nil {
+		g := normGrants(*p.Grants)
+		if err := validateGrants(g, editor); err != nil {
+			return nil, err
+		}
+		cur.Grants = g
+	}
+	if p.AllowCIDRs != nil {
+		if err := validateCIDRs(*p.AllowCIDRs); err != nil {
+			return nil, err
+		}
+		cur.AllowCIDRs = *p.AllowCIDRs
+		if cur.AllowCIDRs == nil {
+			cur.AllowCIDRs = []string{}
+		}
+	}
+	if p.ExpiresAt != nil {
+		if e := *p.ExpiresAt; e != nil && !e.After(s.now()) {
+			return nil, &ValidationError{"expires_at", "must be in the future"}
+		}
+		cur.ExpiresAt = *p.ExpiresAt
+	}
+	gj, _ := json.Marshal(cur.Grants)
+	cj, _ := json.Marshal(cur.AllowCIDRs)
+	var exp *int64
+	if cur.ExpiresAt != nil {
+		v := cur.ExpiresAt.UnixMilli()
+		exp = &v
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE api_keys SET name=?, grants=?, allow_cidrs=?, expires_at=? WHERE id=?`,
+		cur.Name, string(gj), string(cj), exp, id); err != nil {
+		return nil, err
+	}
+	return s.GetKey(ctx, id)
+}
+
+// RevokeKey marks a key revoked (idempotent for an existing key).
+func (s *Service) RevokeKey(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE api_keys SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?`, s.nowMs(), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func ipAllowed(cidrs []string, ip string) bool {
+	if len(cidrs) == 0 {
+		return true
+	}
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		ap, err2 := netip.ParseAddrPort(ip)
+		if err2 != nil {
+			return false
+		}
+		addr = ap.Addr()
+	}
+	addr = addr.Unmap()
+	for _, c := range cidrs {
+		if pfx, err := netip.ParsePrefix(c); err == nil && pfx.Masked().Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// ResolveKey authenticates a presented API key.
+func (s *Service) ResolveKey(ctx context.Context, presented, ip string) (*Principal, error) {
+	limKey := "keyip:" + limiterIP(ip)
+	if wait, ok := s.lim.Check(limKey); !ok {
+		return nil, &LockedError{RetryAfter: wait}
+	}
+	fail := func() (*Principal, error) {
+		s.lim.Fail(limKey)
+		return nil, ErrInvalidCredentials
+	}
+	rest, ok := strings.CutPrefix(presented, keyPrefix)
+	if !ok {
+		return fail()
+	}
+	id, secret, ok := strings.Cut(rest, "_")
+	if !ok || id == "" || secret == "" {
+		return fail()
+	}
+	var storedHash, ownerName, ownerRole string
+	var ownerDis int
+	var revoked, expires, lastUsed *int64
+	var lastIP string
+	_ = lastIP
+	err := s.db.QueryRowContext(ctx, `SELECT k.secret_hash, k.revoked_at, k.expires_at, k.last_used_at, k.last_used_ip,
+		a.username, a.role, a.disabled FROM api_keys k JOIN accounts a ON a.id = k.owner_id WHERE k.id = ?`, id).
+		Scan(&storedHash, &revoked, &expires, &lastUsed, &lastIP, &ownerName, &ownerRole, &ownerDis)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Compare against a dummy so unknown ids take the same path.
+		hexEqual(sha256Hex(secret), sha256Hex("llbox-dummy"))
+		return fail()
+	} else if err != nil {
+		return nil, err
+	}
+	if !hexEqual(sha256Hex(secret), storedHash) {
+		return fail()
+	}
+	now := s.now()
+	if revoked != nil || ownerDis != 0 || (expires != nil && now.UnixMilli() >= *expires) {
+		return fail()
+	}
+	key, err := s.GetKey(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !ipAllowed(key.AllowCIDRs, ip) {
+		return fail()
+	}
+	roleCaps, err := s.RoleCaps(ctx, ownerRole)
+	if err != nil {
+		return nil, err
+	}
+	gcaps := NewCapSet(key.Grants.Capabilities...)
+	s.lim.Success(limKey)
+	if lastUsed == nil || now.Sub(msToTime(*lastUsed)) >= touchInterval {
+		if _, err := s.db.ExecContext(ctx, `UPDATE api_keys SET last_used_at=?, last_used_ip=? WHERE id=?`,
+			now.UnixMilli(), ip, id); err != nil {
+			return nil, err
+		}
+	}
+	g := key.Grants
+	return &Principal{
+		Kind: "key", AccountID: key.OwnerID, Username: ownerName, Role: ownerRole,
+		KeyID: key.ID, KeyName: key.Name, Caps: gcaps.Intersect(roleCaps), Grants: &g,
+	}, nil
+}
