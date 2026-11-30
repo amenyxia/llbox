@@ -1,0 +1,443 @@
+// Package engine runs installed engines and services as supervised
+// processes: it picks a port, builds the command line from the recipe,
+// waits for health, and stops or frees them according to the recipe's
+// lifecycle. Scheduling (which instance to evict for which) builds on top
+// of this in a later phase.
+package engine
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/amenyxia/llbox/internal/detect"
+	"github.com/amenyxia/llbox/internal/expr"
+	"github.com/amenyxia/llbox/internal/installer"
+	"github.com/amenyxia/llbox/internal/proc"
+	"github.com/amenyxia/llbox/internal/recipe"
+	"gopkg.in/yaml.v3"
+)
+
+// Instance states.
+const (
+	StateStarting = "starting"
+	StateReady    = "ready"
+	StateStopping = "stopping"
+	StateStopped  = "stopped"
+	StateFailed   = "failed"
+)
+
+// Errors.
+var (
+	ErrNotFound   = errors.New("instance not found")
+	ErrNotReady   = errors.New("install is not ready")
+	ErrRunning    = errors.New("already running")
+	ErrNoFree     = errors.New("this engine has no free action; it can only be stopped")
+	ErrBadRequest = errors.New("invalid start request")
+)
+
+// Model identifies what a runner instance serves.
+type Model struct {
+	ID   string `json:"id"`
+	Path string `json:"path,omitempty"`
+}
+
+// Instance is one running (or recently stopped) process.
+type Instance struct {
+	ID        string    `json:"id"` // install id, or install id + "/" + model id
+	InstallID string    `json:"install_id"`
+	Kind      string    `json:"kind"`
+	Model     *Model    `json:"model,omitempty"`
+	Port      int       `json:"port"`
+	PID       int       `json:"pid"`
+	State     string    `json:"state"`
+	Error     string    `json:"error,omitempty"`
+	Started   time.Time `json:"started"`
+	Ready     time.Time `json:"ready,omitzero"`
+	Freed     bool      `json:"freed,omitempty"` // free action ran; process still up
+
+	proc   *proc.Process
+	recipe *recipe.Recipe
+	env    expr.Env
+}
+
+// StartRequest configures a start.
+type StartRequest struct {
+	Model  *Model         // runners: required
+	Params []recipe.Param // extra engine flags
+}
+
+// Publisher receives instance events.
+type Publisher interface{ Publish(typ string, data any) }
+
+// Manager owns all instances on this node.
+type Manager struct {
+	inst   *installer.Service
+	facts  *detect.Cache
+	events Publisher
+	logDir string
+	log    *slog.Logger
+	http   *http.Client
+
+	mu        sync.Mutex
+	instances map[string]*Instance
+}
+
+// New creates a Manager. logDir receives one log file per instance.
+func New(inst *installer.Service, facts *detect.Cache, events Publisher, logDir string, log *slog.Logger) *Manager {
+	if log == nil {
+		log = slog.Default()
+	}
+	return &Manager{
+		inst: inst, facts: facts, events: events, logDir: logDir, log: log,
+		http:      &http.Client{Timeout: 30 * time.Second},
+		instances: map[string]*Instance{},
+	}
+}
+
+func instanceID(installID string, m *Model) string {
+	if m == nil {
+		return installID
+	}
+	return installID + "/" + m.ID
+}
+
+// Start launches an install. It returns once the process is running; the
+// instance becomes ready (or failed) in the background.
+func (m *Manager) Start(ctx context.Context, installID string, req StartRequest) (*Instance, error) {
+	in, err := m.inst.Get(ctx, installID)
+	if err != nil {
+		return nil, err
+	}
+	if in.Status != installer.StatusReady {
+		return nil, fmt.Errorf("%w (%s)", ErrNotReady, in.Status)
+	}
+	r, err := in.Recipe()
+	if err != nil {
+		return nil, err
+	}
+	if in.Kind == "runner" && (req.Model == nil || req.Model.ID == "") {
+		return nil, fmt.Errorf("%w: a runner needs a model", ErrBadRequest)
+	}
+	if in.Kind == "service" {
+		req.Model = nil
+	}
+	id := instanceID(installID, req.Model)
+
+	m.mu.Lock()
+	if cur, ok := m.instances[id]; ok && (cur.State == StateStarting || cur.State == StateReady || cur.State == StateStopping) {
+		m.mu.Unlock()
+		return nil, ErrRunning
+	}
+	exclude := map[int]bool{}
+	for _, x := range m.instances {
+		if x.State != StateStopped && x.State != StateFailed {
+			exclude[x.Port] = true
+		}
+	}
+	port, err := proc.FreePort(exclude)
+	if err != nil {
+		m.mu.Unlock()
+		return nil, err
+	}
+	x := &Instance{ID: id, InstallID: installID, Kind: in.Kind, Model: req.Model, Port: port,
+		State: StateStarting, Started: time.Now(), recipe: r}
+	m.instances[id] = x
+	m.mu.Unlock()
+
+	env := installer.Env(m.facts.Get(ctx), in)
+	env["port"] = port
+	if req.Model != nil {
+		env["model"] = map[string]any{"id": req.Model.ID, "path": req.Model.Path}
+	} else {
+		env["model"] = map[string]any{}
+	}
+	x.env = env
+
+	params := req.Params
+	if req.Model != nil && req.Model.Path != "" {
+		params = append([]recipe.Param{{Key: "model", Value: req.Model.Path}}, params...)
+	}
+	argv, environ, err := r.LaunchArgv(env, params)
+	if err != nil {
+		return nil, m.fail(x, err)
+	}
+	healthURL, expect, err := r.HealthURL(env)
+	if err != nil {
+		return nil, m.fail(x, err)
+	}
+	if err := os.MkdirAll(m.logDir, 0o700); err != nil {
+		return nil, m.fail(x, err)
+	}
+	m.log.Info("starting", "instance", id, "port", port, "argv", argv)
+	p, err := proc.Start(proc.Spec{
+		Name:    id,
+		Argv:    argv,
+		Env:     environ,
+		Dir:     in.Dir,
+		LogPath: filepath.Join(m.logDir, sanitize(id)+".log"),
+	})
+	if err != nil {
+		return nil, m.fail(x, err)
+	}
+	m.mu.Lock()
+	x.proc, x.PID = p, p.PID()
+	m.mu.Unlock()
+	m.publish(x)
+
+	timeout := r.Launch.ReadyTimeout
+	if timeout <= 0 {
+		timeout = 10 * time.Minute
+	}
+	go m.watch(x, healthURL, expect, timeout)
+	return m.snapshot(x), nil
+}
+
+// watch waits for health, then for the process to exit.
+func (m *Manager) watch(x *Instance, url string, expect int, timeout time.Duration) {
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { <-x.proc.Done(); cancel() }()
+	err := error(nil)
+	if url != "" {
+		err = proc.WaitHealthy(ctx, x.proc, url, expect, timeout)
+	}
+	m.mu.Lock()
+	if x.State == StateStarting {
+		if err != nil {
+			x.State, x.Error = StateFailed, err.Error()
+		} else {
+			x.State, x.Ready = StateReady, time.Now()
+		}
+	}
+	m.mu.Unlock()
+	if err != nil {
+		_ = x.proc.Stop("TERM", 5*time.Second)
+	}
+	m.publish(x)
+
+	<-x.proc.Done()
+	cancel()
+	m.mu.Lock()
+	switch x.State {
+	case StateStopping:
+		x.State = StateStopped
+	case StateReady, StateStarting:
+		x.State = StateFailed
+		if e := x.proc.ExitErr(); e != nil {
+			x.Error = "exited: " + e.Error()
+		} else {
+			x.Error = "exited unexpectedly"
+		}
+	}
+	m.mu.Unlock()
+	m.publish(x)
+}
+
+func (m *Manager) fail(x *Instance, err error) error {
+	m.mu.Lock()
+	x.State, x.Error = StateFailed, err.Error()
+	m.mu.Unlock()
+	m.publish(x)
+	return err
+}
+
+// Stop ends an instance with the recipe's stop signal and grace period.
+func (m *Manager) Stop(ctx context.Context, id string) error {
+	m.mu.Lock()
+	x, ok := m.instances[id]
+	if !ok || x.proc == nil {
+		m.mu.Unlock()
+		return ErrNotFound
+	}
+	if x.State == StateStopped || x.State == StateFailed {
+		m.mu.Unlock()
+		return nil
+	}
+	x.State = StateStopping
+	sig, grace := x.recipe.Lifecycle.Stop.Signal, x.recipe.Lifecycle.Stop.Grace
+	m.mu.Unlock()
+	m.publish(x)
+	if sig == "" {
+		sig = "TERM"
+	}
+	if grace <= 0 {
+		grace = 10 * time.Second
+	}
+	err := x.proc.Stop(sig, grace)
+	<-x.proc.Done()
+	return err
+}
+
+// Free runs the recipe's free action (release memory, keep the process).
+func (m *Manager) Free(ctx context.Context, id string) error {
+	m.mu.Lock()
+	x, ok := m.instances[id]
+	m.mu.Unlock()
+	if !ok || x.proc == nil || x.State != StateReady {
+		return ErrNotFound
+	}
+	node := x.recipe.Lifecycle.Free
+	if node.Kind == 0 {
+		return ErrNoFree
+	}
+	var spec struct {
+		HTTP *struct {
+			Method string         `yaml:"method"`
+			URL    string         `yaml:"url"`
+			JSON   map[string]any `yaml:"json"`
+		} `yaml:"http"`
+	}
+	if err := node.Decode(&spec); err != nil || spec.HTTP == nil {
+		return fmt.Errorf("unsupported free action (phase 2 supports http only): %v", err)
+	}
+	url, err := expr.Interpolate(spec.HTTP.URL, x.env)
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(url, fmt.Sprintf("http://127.0.0.1:%d/", x.Port)) {
+		// Actions may only reach their own instance (DESIGN.md §12.6).
+		return fmt.Errorf("free action URL %q must target this instance", url)
+	}
+	method := strings.ToUpper(spec.HTTP.Method)
+	if method == "" {
+		method = http.MethodPost
+	}
+	var body io.Reader
+	if spec.HTTP.JSON != nil {
+		b, _ := json.Marshal(spec.HTTP.JSON)
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, url, body)
+	if err != nil {
+		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	res, err := m.http.Do(req)
+	if err != nil {
+		return err
+	}
+	res.Body.Close()
+	if res.StatusCode >= 300 {
+		return fmt.Errorf("free action: %s", res.Status)
+	}
+	m.mu.Lock()
+	x.Freed = true
+	m.mu.Unlock()
+	m.publish(x)
+	return nil
+}
+
+// Evict frees or stops an instance per its recipe's preference (or mode
+// "free"/"stop" when given).
+func (m *Manager) Evict(ctx context.Context, id, mode string) error {
+	m.mu.Lock()
+	x, ok := m.instances[id]
+	m.mu.Unlock()
+	if !ok {
+		return ErrNotFound
+	}
+	if mode == "" {
+		mode = x.recipe.Lifecycle.Prefer
+	}
+	if mode == "free" {
+		if err := m.Free(ctx, id); err == nil || !errors.Is(err, ErrNoFree) {
+			return err
+		}
+	}
+	return m.Stop(ctx, id)
+}
+
+// List returns all known instances (running first, then by id).
+func (m *Manager) List() []Instance {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]Instance, 0, len(m.instances))
+	for _, x := range m.instances {
+		out = append(out, *m.snapshotLocked(x))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// Get returns one instance.
+func (m *Manager) Get(id string) (*Instance, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	x, ok := m.instances[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return m.snapshotLocked(x), nil
+}
+
+// Logs returns the last n output lines of an instance.
+func (m *Manager) Logs(id string, n int) ([]string, error) {
+	m.mu.Lock()
+	x, ok := m.instances[id]
+	m.mu.Unlock()
+	if !ok || x.proc == nil {
+		return nil, ErrNotFound
+	}
+	return x.proc.Tail(n), nil
+}
+
+// Running reports whether any instance of install id is up.
+func (m *Manager) Running(installID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, x := range m.instances {
+		if x.InstallID == installID && (x.State == StateStarting || x.State == StateReady || x.State == StateStopping) {
+			return true
+		}
+	}
+	return false
+}
+
+// Shutdown stops every instance (used when the node stops).
+func (m *Manager) Shutdown(ctx context.Context) {
+	var wg sync.WaitGroup
+	for _, x := range m.List() {
+		if x.State == StateStarting || x.State == StateReady {
+			wg.Add(1)
+			go func(id string) { defer wg.Done(); _ = m.Stop(ctx, id) }(x.ID)
+		}
+	}
+	wg.Wait()
+}
+
+func (m *Manager) snapshot(x *Instance) *Instance {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.snapshotLocked(x)
+}
+
+func (m *Manager) snapshotLocked(x *Instance) *Instance {
+	c := *x
+	c.proc, c.recipe, c.env = nil, nil, nil
+	return &c
+}
+
+func (m *Manager) publish(x *Instance) {
+	if m.events != nil {
+		m.events.Publish("instance.updated", m.snapshot(x))
+	}
+}
+
+func sanitize(id string) string {
+	return strings.NewReplacer("/", "__", `\`, "__", ":", "_").Replace(id)
+}
+
+var _ = yaml.Node{} // lifecycle.free is a yaml.Node in the recipe

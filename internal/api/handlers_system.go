@@ -179,10 +179,13 @@ func (a *API) revalidateStream(ctx context.Context, cancel context.CancelFunc, r
 // them. Types not listed here are hidden (default deny), so a new event type
 // can't leak until someone decides who may see it.
 var eventCapability = map[string]auth.Capability{
-	"account.": auth.AccountsManage,
-	"key.":     auth.KeysAdmin,
-	"history.": auth.HistoryRead,
-	"system.":  auth.SystemRead,
+	"account.":  auth.AccountsManage,
+	"key.":      auth.KeysAdmin,
+	"history.":  auth.HistoryRead,
+	"system.":   auth.SystemRead,
+	"task.":     auth.InstallsRead,
+	"install.":  auth.InstallsRead,
+	"instance.": auth.ModelsRead,
 }
 
 func eventVisible(p *auth.Principal, typ string) bool {

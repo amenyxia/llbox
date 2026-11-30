@@ -1,0 +1,94 @@
+recipe: 1
+id: llama.cpp
+name: llama.cpp
+version: 2026.11.1
+kind: runner
+description: Fast GGUF inference. Built from source for your exact hardware.
+homepage: https://github.com/ggml-org/llama.cpp
+
+inputs:
+  method:
+    type: choice
+    label: Install method
+    options:
+      - { value: build,    label: "Build for this machine (fastest, ~5–15 min)" }
+      - { value: prebuilt, label: "Download prebuilt (quick, generic)" }
+    default: "${{ tools.cmake && tools.cxx ? 'build' : 'prebuilt' }}"
+  backend:
+    type: choice
+    label: Accelerator
+    options:
+      - { value: cuda,   label: NVIDIA (CUDA),  when: "${{ any(gpus, .vendor == 'nvidia') }}" }
+      - { value: rocm,   label: AMD (ROCm),     when: "${{ any(gpus, .vendor == 'amd') && sdk.rocm }}" }
+      - { value: vulkan, label: Vulkan,         when: "${{ sdk.vulkan }}" }
+      - { value: metal,  label: Apple (Metal),  when: "${{ os == 'darwin' }}" }
+      - { value: cpu,    label: CPU only }
+    default: ${{ first(available) }}          # first option whose `when` holds
+  devices:
+    type: devices                              # renders a GPU picker from detect.gpus
+    label: GPUs to build for
+    default: ${{ gpus }}
+  native_cpu: { type: bool, label: Optimize for this CPU, default: true, advanced: true }
+  ref:        { type: text, label: Git ref, default: master, advanced: true }
+
+requires:
+  - check: ${{ inputs.method != 'build' || tools.cmake }}
+    fix: Install CMake (https://cmake.org/download) — or choose "Download prebuilt".
+  - check: ${{ inputs.backend != 'cuda' || inputs.method != 'build' || sdk.cuda }}
+    fix: Install the CUDA Toolkit (nvcc) or choose "Download prebuilt".
+
+source:
+  - when: ${{ inputs.method == 'build' }}
+    git: { repo: https://github.com/ggml-org/llama.cpp, ref: "${{ inputs.ref }}" }
+  - when: ${{ inputs.method == 'prebuilt' }}
+    release:
+      github: ggml-org/llama.cpp
+      asset: ${{ match_asset([os, arch, inputs.backend]) }}
+
+install:
+  - name: Configure
+    when: ${{ inputs.method == 'build' }}
+    run:
+      - cmake
+      - -S .
+      - -B build
+      - -DCMAKE_BUILD_TYPE=Release
+      - { arg: -DGGML_CUDA=ON,   when: "${{ inputs.backend == 'cuda' }}" }
+      - { arg: "-DCMAKE_CUDA_ARCHITECTURES=${{ join(map(inputs.devices, .cuda_arch), ';') }}",
+          when: "${{ inputs.backend == 'cuda' }}" }
+      - { arg: -DGGML_HIP=ON,    when: "${{ inputs.backend == 'rocm' }}" }
+      - { arg: -DGGML_VULKAN=ON, when: "${{ inputs.backend == 'vulkan' }}" }
+      - { arg: -DGGML_NATIVE=OFF, when: "${{ !inputs.native_cpu }}" }
+  - name: Build
+    when: ${{ inputs.method == 'build' }}
+    run: [cmake, --build, build, --config, Release, -j, "${{ cpu.threads }}", --target, llama-server]
+    progress: { regex: '\[\s*(\d+)%\]' }      # drives the progress bar
+update: { reuse: install, pull: true }
+
+binary: "${{ inputs.method == 'build' ? 'build/bin/llama-server' : 'llama-server' }}"
+
+launch:
+  run: ["${{ binary }}", --host, 127.0.0.1, --port, "${{ port }}"]
+  params:
+    style: gnu                                # key → --key value, bool → --key
+    rename: { model: -m }
+  health: { http: "http://127.0.0.1:${{ port }}/health" }
+  ready_timeout: 10m
+
+params:
+  catalog: params/llama-server.yaml           # curated labels / ranges / basic set
+  discover: ["${{ binary }}", --help]         # fill gaps by parsing --help
+
+lifecycle:
+  prefer: free                                 # default eviction mode (§7)
+  free:                                        # release VRAM, keep process
+    http: { method: POST, url: "http://127.0.0.1:${{ port }}/models/unload", json: { model: "${{ model.id }}" } }
+  stop: { signal: TERM, grace: 10s }
+
+metrics:
+  source: llama.cpp                            # reads `timings` → PP/TG tok/s
+
+panels:                                       # install page layout (§6)
+  - { widget: tps }
+  - { widget: prompt-tester, size: wide }
+  - { widget: logs, collapsed: true }

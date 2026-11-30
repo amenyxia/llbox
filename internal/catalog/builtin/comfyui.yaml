@@ -1,0 +1,65 @@
+recipe: 1
+id: comfyui
+name: ComfyUI
+version: 2026.11.1
+kind: service
+description: >-
+  Node-based image, video and audio generation. Installs into its own Python
+  environment with the right PyTorch build for your GPU.
+homepage: https://github.com/Comfy-Org/ComfyUI
+
+inputs:
+  ref:
+    type: text
+    label: Git ref
+    default: master
+    advanced: true
+  python:
+    type: text
+    label: Python version
+    default: "3.12"
+    advanced: true
+
+requires:
+  - check: ${{ tools.git != nil }}
+    fix: Install git.
+  - check: ${{ tools.uv != nil }}
+    fix: Install uv (https://docs.astral.sh/uv/getting-started/installation/) — it manages ComfyUI's Python environment.
+
+source:
+  - git:
+      repo: https://github.com/Comfy-Org/ComfyUI
+      ref: ${{ inputs.ref }}
+
+install:
+  - name: Create Python environment
+    run: [uv, venv, --allow-existing, --python, "${{ inputs.python }}", .venv]
+  - name: Install PyTorch
+    # uv picks the CUDA / ROCm / CPU / Apple build matching this machine.
+    run: [uv, pip, install, --python, "${{ os == 'windows' ? '.venv/Scripts/python.exe' : '.venv/bin/python' }}",
+          --torch-backend, auto, torch, torchvision, torchaudio]
+  - name: Install ComfyUI requirements
+    run: [uv, pip, install, --python, "${{ os == 'windows' ? '.venv/Scripts/python.exe' : '.venv/bin/python' }}",
+          -r, requirements.txt]
+
+update:
+  reuse: install
+  pull: true
+
+binary: '${{ os == "windows" ? ".venv/Scripts/python.exe" : ".venv/bin/python" }}'
+
+launch:
+  run: ["${{ binary }}", main.py, --listen, 127.0.0.1, --port, "${{ port }}"]
+  health:
+    http: http://127.0.0.1:${{ port }}/system_stats
+  ready_timeout: 5m
+
+lifecycle:
+  # ComfyUI can drop its models from VRAM and keep running.
+  prefer: free
+  free:
+    http:
+      method: POST
+      url: http://127.0.0.1:${{ port }}/free
+      json: { unload_models: true, free_memory: true }
+  stop: { signal: TERM, grace: 15s }

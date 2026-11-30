@@ -1,0 +1,58 @@
+recipe: 1
+id: comfyui
+name: ComfyUI
+version: 0.3.0
+kind: service
+description: Node-based image generation.
+
+inputs:
+  python:
+    type: text
+    default: "3.12"
+    advanced: true
+  listen_all:
+    type: bool
+    label: Listen on all interfaces
+    default: false
+  vram_mode:
+    type: choice
+    options: [normal, low, high]
+    default: normal
+  threads:
+    type: number
+    min: 1
+    max: 64
+    default: "${{ cpu.threads }}"
+
+requires:
+  - check: ${{ tools.uv }}
+    fix: Install uv (https://docs.astral.sh/uv/).
+
+source:
+  - git: { repo: https://github.com/comfyanonymous/ComfyUI, ref: master }
+
+install:
+  - name: Create venv
+    run: [uv, venv, --python, "${{ inputs.python }}", .venv]
+  - name: Install requirements
+    run: [uv, pip, install, -r, requirements.txt]
+    env: { VIRTUAL_ENV: "${{ install_dir }}/.venv" }
+  - name: Unix tweak
+    when: ${{ os != 'windows' }}
+    shell: true
+    run: chmod +x main.py
+
+binary: ${{ install_dir }}/.venv/bin/python
+
+launch:
+  run:
+    - ${{ binary }}
+    - main.py
+    - { args: [--listen, 0.0.0.0], when: "${{ inputs.listen_all }}" }
+    - --port
+    - "${{ port }}"
+  health: { http: "http://127.0.0.1:${{ port }}/system_stats", expect: 200 }
+
+lifecycle:
+  prefer: free
+  free: { http: { method: POST, url: "http://127.0.0.1:${{ port }}/free", json: { unload_models: true } } }

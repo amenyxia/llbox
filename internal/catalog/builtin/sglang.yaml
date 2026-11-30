@@ -1,0 +1,92 @@
+recipe: 1
+id: sglang
+name: SGLang
+version: 2026.11.1
+kind: runner
+description: >-
+  Fast serving with RadixAttention prefix caching for NVIDIA and AMD GPUs on
+  Linux. Installs into its own Python environment.
+homepage: https://github.com/sgl-project/sglang
+
+inputs:
+  method:
+    type: choice
+    label: Install method
+    options:
+      - value: source
+        label: Build from source
+        when: ${{ tools.git != nil }}
+      - value: wheels
+        label: Install release wheels (quickest)
+    default: ${{ first(available) }}
+    help: Installs SGLang from its source tree (its GPU kernels still come as wheels).
+  ref:
+    type: text
+    label: Git ref
+    default: main
+    advanced: true
+    when: ${{ inputs.method == "source" }}
+  version:
+    type: text
+    label: SGLang version
+    help: Leave empty for the latest release.
+    default: ""
+    advanced: true
+    when: ${{ inputs.method == "wheels" }}
+  python:
+    type: text
+    label: Python version
+    default: "3.12"
+    advanced: true
+
+requires:
+  - check: ${{ os == "linux" }}
+    fix: SGLang runs on Linux only. Use llama.cpp on this machine instead.
+  - check: ${{ any(gpus, .vendor in ["nvidia", "amd"]) }}
+    fix: SGLang needs an NVIDIA or AMD GPU.
+  - check: ${{ tools.uv != nil }}
+    fix: Install uv (https://docs.astral.sh/uv/getting-started/installation/).
+
+source:
+  - when: ${{ inputs.method == "source" }}
+    git:
+      repo: https://github.com/sgl-project/sglang
+      ref: ${{ inputs.ref }}
+
+install:
+  - name: Create Python environment
+    run: [uv, venv, --allow-existing, --python, "${{ inputs.python }}", .venv]
+  - name: Install SGLang
+    when: ${{ inputs.method == "wheels" }}
+    run: [uv, pip, install, --python, .venv/bin/python, --torch-backend, auto,
+          "${{ inputs.version == '' ? 'sglang[all]' : 'sglang[all]==' + inputs.version }}"]
+  - name: Build sglang from source
+    when: ${{ inputs.method == "source" }}
+    run: [uv, pip, install, --python, .venv/bin/python, --torch-backend, auto, -e, "python[all]"]
+
+update:
+  pull: true
+  steps:
+    - name: Rebuild from source
+      when: ${{ inputs.method == "source" }}
+      run: [uv, pip, install, --python, .venv/bin/python, --torch-backend, auto, -e, "python[all]"]
+    - name: Upgrade SGLang
+      when: ${{ inputs.method == "wheels" }}
+      run: [uv, pip, install, --python, .venv/bin/python, --torch-backend, auto, --upgrade,
+            "${{ inputs.version == '' ? 'sglang[all]' : 'sglang[all]==' + inputs.version }}"]
+
+binary: .venv/bin/python
+
+launch:
+  run: ["${{ binary }}", -m, sglang.launch_server, --host, 127.0.0.1, --port, "${{ port }}",
+        --served-model-name, "${{ model.id }}"]
+  params:
+    style: gnu
+    rename: { model: --model-path }
+  health:
+    http: http://127.0.0.1:${{ port }}/health
+  ready_timeout: 25m
+
+lifecycle:
+  prefer: stop
+  stop: { signal: TERM, grace: 30s }

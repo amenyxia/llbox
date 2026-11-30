@@ -1,0 +1,7 @@
+WARNING: AMD GPU device(s) is/are in a low-power state. Check power control/runtime_status
+
+{
+"card0": {"Card Series": "Radeon RX 7900 XTX", "Card Model": "0x744c", "Card Vendor": "Advanced Micro Devices, Inc. [AMD/ATI]", "Card SKU": "NAVI31", "Subsystem ID": "0x2404", "Device Rev": "0xc8", "Node ID": "1", "GUID": "26720", "VRAM Total Memory (B)": "25753026560", "VRAM Total Used Memory (B)": "283422720"},
+"card1": {"Card Series": "Radeon RX 7900 XT", "Card Model": "0x744c", "Card Vendor": "Advanced Micro Devices, Inc. [AMD/ATI]", "Card SKU": "NAVI31", "Node ID": "2", "GUID": "26721", "VRAM Total Memory (B)": "21458059264", "VRAM Total Used Memory (B)": "283422720"},
+"system": {"Driver version": "6.8.5"}
+}

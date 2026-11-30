@@ -15,10 +15,15 @@ import (
 	"time"
 
 	"github.com/amenyxia/llbox/internal/auth"
+	"github.com/amenyxia/llbox/internal/catalog"
 	"github.com/amenyxia/llbox/internal/config"
+	"github.com/amenyxia/llbox/internal/detect"
+	"github.com/amenyxia/llbox/internal/engine"
 	"github.com/amenyxia/llbox/internal/events"
 	"github.com/amenyxia/llbox/internal/history"
 	"github.com/amenyxia/llbox/internal/httpx"
+	"github.com/amenyxia/llbox/internal/installer"
+	"github.com/amenyxia/llbox/internal/tasks"
 )
 
 // SessionCookie is the name of the login session cookie.
@@ -36,6 +41,13 @@ type Deps struct {
 	System   func() SystemInfo // snapshot provider
 	Exposure func(r *http.Request) any
 	Log      *slog.Logger // internal errors; nil = slog.Default()
+
+	// Phase 2: engines. Optional so API tests can omit them.
+	Facts     *detect.Cache
+	Catalog   *catalog.Catalog
+	Installer *installer.Service
+	Engines   *engine.Manager
+	Tasks     *tasks.Manager
 }
 
 // API is the /api/v2 handler.
@@ -277,6 +289,8 @@ func (a *API) routes() {
 	a.handle("GET /api/v2/stream", "stream", anyAuthenticated, a.stream)
 	a.handle("GET /api/v2/system/info", "system.info", auth.SystemRead, a.systemInfo)
 	a.handle("GET /api/v2/system/exposure", "system.exposure", auth.SettingsManage, a.exposure)
+
+	a.engineRoutes()
 
 	a.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusNotFound, "not_found", "no such endpoint")

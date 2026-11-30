@@ -20,16 +20,21 @@ import (
 
 	"github.com/amenyxia/llbox/internal/api"
 	"github.com/amenyxia/llbox/internal/auth"
+	"github.com/amenyxia/llbox/internal/catalog"
 	"github.com/amenyxia/llbox/internal/config"
+	"github.com/amenyxia/llbox/internal/detect"
 	"github.com/amenyxia/llbox/internal/doctor"
+	"github.com/amenyxia/llbox/internal/engine"
 	"github.com/amenyxia/llbox/internal/events"
 	"github.com/amenyxia/llbox/internal/fsperm"
 	"github.com/amenyxia/llbox/internal/gateway"
 	"github.com/amenyxia/llbox/internal/history"
 	"github.com/amenyxia/llbox/internal/httpx"
+	"github.com/amenyxia/llbox/internal/installer"
 	"github.com/amenyxia/llbox/internal/instance"
 	"github.com/amenyxia/llbox/internal/paths"
 	"github.com/amenyxia/llbox/internal/store"
+	"github.com/amenyxia/llbox/internal/tasks"
 	"github.com/amenyxia/llbox/internal/webui"
 )
 
@@ -47,6 +52,12 @@ type Node struct {
 	history *history.Store
 	events  *events.Broker
 	started time.Time
+
+	facts     *detect.Cache
+	catalog   *catalog.Catalog
+	tasks     *tasks.Manager
+	installer *installer.Service
+	engines   *engine.Manager
 
 	servers []*http.Server
 	cancel  context.CancelFunc
@@ -104,6 +115,22 @@ func Open(ctx context.Context, dataDir, version string, stderr io.Writer) (*Node
 	}
 	n.history = history.New(n.db, n.Config.History.MaxEntries, n.Config.History.MaxAge.Duration)
 	n.events = events.NewBroker()
+
+	n.facts = detect.NewCache(detect.Options{DataDir: l.Dir})
+	if n.catalog, err = catalog.Builtin(); err != nil {
+		return nil, fmt.Errorf("built-in recipes: %w", err)
+	}
+	if n.tasks, err = tasks.NewManager(n.db, n.events, l.LogDir); err != nil {
+		return nil, err
+	}
+	n.installer = installer.New(installer.Deps{
+		DB: n.db, Tasks: n.tasks, Facts: n.facts, Catalog: n.catalog, Events: n.events,
+		Dir: filepath.Join(l.Dir, "installs"), Log: n.Log,
+	})
+	if err := n.installer.RecoverInterrupted(ctx); err != nil {
+		return nil, err
+	}
+	n.engines = engine.New(n.installer, n.facts, n.events, filepath.Join(l.LogDir, "instances"), n.Log)
 
 	if needed, err := n.auth.SetupNeeded(ctx); err != nil {
 		return nil, err
@@ -177,13 +204,18 @@ func (n *Node) serve(srv *http.Server, ln net.Listener, name string) {
 // llboxHandler builds the llbox port: UI, /api/v2, /mesh (later), /health.
 func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 	a := api.New(api.Deps{
-		Auth:     n.auth,
-		History:  n.history,
-		Events:   n.events,
-		Config:   n.Config,
-		System:   n.systemInfo,
-		Exposure: n.exposure,
-		Log:      n.Log,
+		Auth:      n.auth,
+		History:   n.history,
+		Events:    n.events,
+		Config:    n.Config,
+		System:    n.systemInfo,
+		Exposure:  n.exposure,
+		Log:       n.Log,
+		Facts:     n.facts,
+		Catalog:   n.catalog,
+		Installer: n.installer,
+		Engines:   n.engines,
+		Tasks:     n.tasks,
 	})
 	mux := http.NewServeMux()
 	mux.Handle("/api/", a)
@@ -287,6 +319,10 @@ func (n *Node) housekeeping(ctx context.Context) {
 // flushes history, and releases every resource.
 func (n *Node) Shutdown(ctx context.Context) error {
 	var errs []error
+	// Engines first: they are children of this process and must not outlive it.
+	if n.engines != nil {
+		n.engines.Shutdown(ctx)
+	}
 	for _, s := range n.servers {
 		if err := s.Shutdown(ctx); err != nil {
 			errs = append(errs, err)
