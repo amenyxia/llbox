@@ -1,0 +1,19 @@
+# Local dotfiles and scratch directories
+.*
+!.gitignore
+!.gitattributes
+!.github/
+
+# Build outputs
+/llbox
+/llbox.exe
+/dist/
+web/node_modules/
+web/dist/
+
+# Local runtime data / secrets
+*.db
+*.db-*
+/config.yaml
+/data/
+*.env

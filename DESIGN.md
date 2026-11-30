@@ -1,0 +1,732 @@
+# llbox — Design (draft v0.7)
+
+## 1. Who it's for
+
+| User | Wants | Must never need to |
+|---|---|---|
+| **Owner** (you) | Full control of their own nodes: author recipes, tune params, wire rules; help friends by sharing recipes/bundles | Hand-edit shell one-liners per OS |
+| **Friend** (zero knowledge) | Pick a model → it runs. Click *Install & Build* → an engine tuned for *their* hardware appears. Test it, see speed | Know what cmake, CUDA arch, `-ngl`, or a quant is |
+
+Design rule: **every power feature has a sane automatic default** and lives
+behind "Advanced". Simple/advanced is a UI preference, not a permission.
+
+## 2. Concepts
+
+| Concept | What it is |
+|---|---|
+| **Node** | One machine running llbox. One owner's nodes form a flat mesh (one trust domain). |
+| **Recipe** | Portable YAML describing how to detect, install, build, launch, control, and display an engine or service. The unit of sharing. |
+| **Install** | A recipe instantiated on a node with resolved inputs + a lock (commit, inputs, detected hw). Kind `runner` or `service`. |
+| **Runner** | Install that serves models through the proxy (llama.cpp, vLLM, …). |
+| **Service** | Install that is a standalone app (ComfyUI, Unsloth Studio, …). Not model-routed. |
+| **Model** | A configured model on a runner: weights + params. (Replaces INI sections.) |
+| **Profile** | Named set of param overrides layered on models (e.g. "tensor split"). Replaces swapping whole .ini files. |
+| **Action** | Typed, parameterized operation (HTTP / exec / builtin / sequence). |
+| **Panel** | A built-in widget type (TPS, prompt tester, workflow, actions…) placed on an install's page by its recipe. |
+| **Rule / Group** | Resource scheduling policy: who can coexist, who evicts whom, how (free vs stop). |
+| **Task** | Small, local record of one long-running thing (build, download, action run) with streamed progress. |
+
+## 3. Recipes
+
+One YAML file (optionally a folder with extra files: param catalogs, widget
+defs, icons). Expressions use `${{ … }}` (GitHub-Actions-like), evaluated by
+**expr-lang/expr** — sandboxed, no I/O, no shell.
+
+### 3.1 Example: llama.cpp
+
+```yaml
+recipe: 1
+id: llama.cpp
+name: llama.cpp
+version: 2026.11.1
+kind: runner
+description: Fast GGUF inference. Built from source for your exact hardware.
+homepage: https://github.com/ggml-org/llama.cpp
+
+inputs:
+  method:
+    type: choice
+    label: Install method
+    options:
+      - { value: build,    label: "Build for this machine (fastest, ~5–15 min)" }
+      - { value: prebuilt, label: "Download prebuilt (quick, generic)" }
+    default: ${{ tools.cmake && tools.cxx ? 'build' : 'prebuilt' }}
+  backend:
+    type: choice
+    label: Accelerator
+    options:
+      - { value: cuda,   label: NVIDIA (CUDA),  when: ${{ gpus.any(.vendor == 'nvidia') }} }
+      - { value: rocm,   label: AMD (ROCm),     when: ${{ gpus.any(.vendor == 'amd') && sdk.rocm }} }
+      - { value: vulkan, label: Vulkan,         when: ${{ sdk.vulkan }} }
+      - { value: metal,  label: Apple (Metal),  when: ${{ os == 'darwin' }} }
+      - { value: cpu,    label: CPU only }
+    default: ${{ first(available) }}          # first option whose `when` holds
+  devices:
+    type: devices                              # renders a GPU picker from detect.gpus
+    label: GPUs to build for
+    default: ${{ gpus }}
+  native_cpu: { type: bool, label: Optimize for this CPU, default: true, advanced: true }
+  ref:        { type: text, label: Git ref, default: master, advanced: true }
+
+requires:
+  - check: ${{ inputs.method != 'build' || tools.cmake }}
+    fix: Install CMake (https://cmake.org/download) — or choose "Download prebuilt".
+  - check: ${{ inputs.backend != 'cuda' || inputs.method != 'build' || sdk.cuda }}
+    fix: Install the CUDA Toolkit ${{ gpus.nvidia.max_cuda }} or newer.
+
+source:
+  - when: ${{ inputs.method == 'build' }}
+    git: { repo: https://github.com/ggml-org/llama.cpp, ref: ${{ inputs.ref }} }
+  - when: ${{ inputs.method == 'prebuilt' }}
+    release:
+      github: ggml-org/llama.cpp
+      asset: ${{ match_asset([os, arch, inputs.backend]) }}
+
+install:
+  - name: Configure
+    when: ${{ inputs.method == 'build' }}
+    run:
+      - cmake
+      - -S .
+      - -B build
+      - -DCMAKE_BUILD_TYPE=Release
+      - { arg: -DGGML_CUDA=ON,   when: ${{ inputs.backend == 'cuda' }} }
+      - { arg: "-DCMAKE_CUDA_ARCHITECTURES=${{ join(inputs.devices.map(.cuda_arch), ';') }}",
+          when: ${{ inputs.backend == 'cuda' }} }
+      - { arg: -DGGML_HIP=ON,    when: ${{ inputs.backend == 'rocm' }} }
+      - { arg: -DGGML_VULKAN=ON, when: ${{ inputs.backend == 'vulkan' }} }
+      - { arg: -DGGML_NATIVE=OFF, when: ${{ !inputs.native_cpu }} }
+  - name: Build
+    when: ${{ inputs.method == 'build' }}
+    run: [cmake, --build, build, --config, Release, -j, "${{ cpu.threads }}", --target, llama-server]
+    progress: { regex: '\[\s*(\d+)%\]' }      # drives the progress bar
+update: { reuse: install, pull: true }
+
+binary: ${{ inputs.method == 'build' ? 'build/bin/llama-server' : 'llama-server' }}
+
+launch:
+  run: ["${{ binary }}", --host, 127.0.0.1, --port, "${{ port }}"]
+  params:
+    style: gnu                                # key → --key value, bool → --key
+    rename: { model: -m }
+  health: { http: "http://127.0.0.1:${{ port }}/health" }
+  ready_timeout: 10m
+
+params:
+  catalog: params/llama-server.yaml           # curated labels / ranges / basic set
+  discover: ["${{ binary }}", --help]         # fill gaps by parsing --help
+
+lifecycle:
+  prefer: free                                 # default eviction mode (§7)
+  free:                                        # release VRAM, keep process
+    http: { method: POST, url: "http://127.0.0.1:${{ port }}/models/unload", json: { model: ${{ model.id }} } }
+  stop: { signal: TERM, grace: 10s }
+
+metrics:
+  source: llama.cpp                            # reads `timings` → PP/TG tok/s
+
+panels:                                       # install page layout (§6)
+  - { widget: tps }
+  - { widget: prompt-tester, size: wide }
+  - { widget: logs, collapsed: true }
+```
+
+### 3.2 Key properties
+
+- **Argv lists, never shell strings.** Conditional args via `{arg, when}`.
+  `shell: true` exists as an explicit escape hatch and is flagged in review.
+- **Param mapping is Go code** (`style: gnu | single-dash | positional`, `rename`),
+  so there are no per-OS shell loops and no Windows variant files.
+- **Per-OS differences** are just `when: ${{ os == … }}` on steps/args.
+- **Inputs render as a form**: `choice`, `bool`, `number` (slider w/ range),
+  `text`, `path`, `devices`, `secret`. Options can be hidden by `when`.
+- **Lock** written after install: recipe version + hash, resolved inputs,
+  git commit / asset URL + sha, detected hardware snapshot. Rebuild = replay lock.
+- **Params catalog** gives friendly editing (label, help, unit, range,
+  basic/advanced, group). `discover` parses `--help` so new upstream flags
+  still appear (as advanced, raw).
+
+### 3.3 Hardware detection (`detect` facts, available in every expression)
+
+`os, arch, cpu{model, cores, threads, flags[avx2,avx512,…]}, ram{total}`,
+`gpus[{index, vendor, name, vram, cuda_arch, driver}]`,
+`sdk{cuda, rocm, vulkan, metal, xcode}` (versions or null),
+`tools{git, cmake, cxx, uv, python, ninja}` (paths or null), `disk{free}`.
+Sources: nvidia-smi / rocm-smi / vulkaninfo / system_profiler / /proc / PATH.
+Cached, re-detectable from the UI.
+
+### 3.4 Sharing
+
+- **Formats:** `.yaml` file · URL (raw GitHub/gist) · **share code** (compressed,
+  base64url, pasteable in chat) · push to another node in your own mesh.
+- **Bundle:** recipe + (optional) model configs in one export, so
+  "here's my Qwen setup" is a single paste.
+- **Catalogs:** a catalog is just a raw URL to an index file. Default
+  catalog = the owner's GitHub repo (raw `index.yaml`); users can add more URLs.
+  Installs track their source → "update available" badge.
+- **Temporary share links:** if any node in the mesh has a `public_url`,
+  a user with `shares.create` can share a recipe / bundle / model config as
+  `https://<public node>/s/<token>`.
+  - Content is **snapshotted** at creation (blob + sha256); secrets and local
+    absolute paths are stripped.
+  - Expires (default 24h), optional max downloads, revocable anytime; token is
+    128-bit random, stored hashed. Expired → 410.
+  - Share records replicate across the mesh (§15), so a share created on an
+    internal node is served by the exposed one.
+  - `/s/<token>` is the only unauthenticated content route; rate-limited and
+    recorded in the request history. In a browser it shows a small landing page ("paste this
+    link into llbox → Import"); llbox's importer accepts the URL directly.
+  ```yaml
+  catalog: 1
+  name: community recipes
+  recipes:
+    - id: llama.cpp
+      version: 2026.11.1
+      kind: runner
+      description: Fast GGUF inference, built for your hardware.
+      url: recipes/llama.cpp/recipe.yaml   # relative to the index URL
+      sha256: 9f2c…                          # optional integrity pin
+      tags: [gguf, cuda, rocm, vulkan, metal]
+  ```
+  Multi-file recipes (custom widgets, params catalogs) list their files
+  relative to the recipe URL; everything is fetched over plain HTTPS GET.
+- **Trust review (mandatory on import):** shows detected hardware, chosen
+  inputs, every command/URL that will run, and highlights `shell: true`,
+  `sudo`, and non-catalog download hosts. Then **Install & Build**.
+
+## 4. Models & profiles (replaces INI presets)
+
+- Stored structurally (SQLite) per runner: `{id, files[], params{}, profile
+  overrides, group, tags, notes}`.
+- Layering: `recipe defaults → node global → family → model → profile → request`.
+  The editor shows each value's **source layer** ("inherited from global").
+- Editor = form generated from the recipe's params catalog; Basic shows ~6
+  knobs (context, GPU offload, threads, sampling preset…); Advanced shows all +
+  raw args box.
+- **INI import/export** kept for llama.cpp `models.ini` compatibility.
+- Profiles replace the active.ini symlink: switching profile is a state change,
+  not a filesystem trick (works on Windows without dev mode).
+- Later: VRAM fit estimate from GGUF metadata (layers, size, ctx, kv type).
+
+## 5. Actions
+
+```yaml
+actions:
+  free_vram:
+    label: Free VRAM
+    icon: memory
+    confirm: false
+    http: { method: POST, url: "http://127.0.0.1:${{ port }}/free",
+            json: { unload_models: true, free_memory: true } }
+  set_lora:
+    label: Set LoRA scale
+    inputs: { scale: { type: number, min: 0, max: 2, step: 0.05, default: 1 } }
+    http: { method: POST, url: ..., json: { scale: ${{ inputs.scale }} } }
+  low_power:
+    type: toggle
+    label: Low power mode
+    state: { exec: [nvidia-smi, -q, -d, POWER], match: 'Power Limit\s*:\s*200' }
+    on:  { exec: [sudo, nvidia-smi, -pl, "200"] }
+    off: { exec: [sudo, nvidia-smi, -pl, "350"] }
+```
+
+- Kinds: `http`, `exec` (argv), `builtin` (`load`, `unload`, `restart`,
+  `profile.set`, `free`, `stop`, …), `sequence: [action, …]`.
+- Inputs are typed and substituted **per argument / JSON field** — no quoting bugs.
+- Toggles read **real state** via `state:` probe; never drift.
+- Output: `toast` | `log` | `json` | `table`. Each run is a Task (§10).
+- Usable as buttons, toggles, in widgets, in the ⌘K palette, and as hooks.
+
+## 6. Panels & widgets
+
+No free-form Grafana-style grid editor (high cost, low benefit). A recipe
+declares its install page as a list of **panels**; users can hide / reorder /
+pin-to-Home (a tiny per-install overlay). Power users edit `panels:` in the
+in-app YAML editor with live preview. Panels travel with the recipe.
+
+```yaml
+panels:
+  - { widget: tps }
+  - { widget: prompt-tester, size: wide }
+  - { widget: form, title: Quick image, action: run_workflow, render: image }
+  - { widget: custom, src: widgets/workflow-runner.html, size: full,
+      permissions: [actions, proxy] }
+```
+
+Layout is a responsive flow (`size: normal | wide | full`). **Home** = node
+summary, GPUs, loaded models, services, active tasks + pinned panels.
+
+### Three tiers — so nothing is out of reach
+
+1. **Built-in widgets** (polished, zero config): `tps`, `prompt-tester`,
+   `logs`, `models`, `gpu`, `queue`, `action-panel`, `link`/`embed`, `markdown`.
+2. **Generic declarative widgets** — cover most "custom" needs with no code:
+   - `form`: typed inputs → any action → render result as
+     `text | markdown | json | table | image | audio | stat`.
+   - `value`: poll an HTTP endpoint / exec / metric, extract with a JSONPath /
+     regex → render as `stat | gauge | sparkline | chart | table | badge`.
+3. **Custom widgets** — HTML/JS files shipped inside the recipe folder, for
+   anything else (e.g. a ComfyUI workflow runner with a gallery, a
+   training-loss chart for Unsloth, a GPU fan curve editor).
+   - Rendered in a sandboxed iframe (`sandbox="allow-scripts"`, opaque origin,
+     CSP blocks network). Talks to llbox only through a small postMessage
+     SDK: `llbox.action(name, inputs)`, `llbox.subscribe(metric|log|state)`,
+     `llbox.fetch(path)` (via the install's own port, only with `proxy`),
+     `llbox.storage` (per-widget KV), `llbox.theme` (design tokens).
+   - Capabilities (`actions`, `proxy`, `metrics`, `logs`, `storage`) are
+     declared in the recipe and shown in the trust review.
+   - Built-in widgets use the same data contract, so a custom widget can do
+     anything a built-in one can.
+
+## 7. Resource scheduling (load / unload)
+
+Superset of llama-swap's groups (swap / exclusive / persistent).
+
+- **Resources** auto-derived from detect: `gpu0…gpuN` (VRAM), `ram`. Each
+  model/service **claims** resources (declared, or estimated later).
+- **Groups**: named sets of models/services with a mode:
+  `swap` (one at a time), `exclusive` (evicts everything not in group when
+  active), `persistent` (never evicted), `shared` (coexist freely).
+- **Rules** (ordered, first match wins), e.g.
+  ```yaml
+  rules:
+    - when: ${{ loading.group == 'image' }}
+      evict: { group: chat }                  # each victim uses its preferred mode
+    - when: ${{ loading.kind == 'runner' }}
+      evict: { service: comfyui, via: free }  # explicit override
+    - idle: { after: 30m, via: stop }
+    - max_loaded: 2
+  ```
+- **Eviction modes**: each recipe's `lifecycle` defines `stop` (always) and
+  optionally `free` (release VRAM, process stays → fast resume), plus a
+  **`prefer: free | stop`** default. Overridable per install, and per rule
+  via `via:`. E.g. vLLM recipes set `prefer: stop` because sleep mode frees
+  little; ComfyUI sets `prefer: free`. If `free` isn't defined, `stop` is used.
+- **Planner:** on a load request → compute plan (victims by rule, then
+  priority, then LRU; mode per victim as above) → drain victims' in-flight
+  requests → evict → verify resources actually released (fall back
+  free → stop if not) → start → route. Per-node switch queue retained.
+- **Explainable:** UI shows the plan before/while it executes: "Loading
+  Qwen-27B will free ComfyUI VRAM and stop Gemma-31B." Dry-run endpoint.
+
+## 8. Gateway (protocol-agnostic serving)
+
+llbox serves two kinds of targets — model routes and mounted web apps —
+with the same routing, on-demand start, scheduling, auth, limits,
+and metrics:
+
+| Target | Identified by | Access control | Examples |
+|---|---|---|---|
+| **Model routes** | protocol + model id | per model (patterns) | `/v1/chat/completions` with `model: qwen-27b` |
+| **Mounts** | a path prefix | per mount, allow / deny | `/comfyui/…` (web UI + API), `/unsloth/…` |
+
+### Model routes
+
+- Installs declare protocols: `provides: [{protocol: openai, features: [chat,
+  completions, embeddings, rerank]}, {protocol: anthropic}]`.
+- **Protocol adapters** (small, in Go) find the routing key (`model`), map
+  aliases, extract usage, handle streaming, and return protocol-correct errors
+  (an OpenAI client gets an OpenAI-shaped 429). Initial: `openai`,
+  `anthropic`. Later candidates: `ollama`.
+- Paths: `/v1/…` (kept at root: OpenAI clients hardcode it),
+  `/anthropic/v1/…` (base URL `…/anthropic`). `/v1/models` lists the models
+  the caller's key can use.
+
+### Mounts
+
+- An install declares a mount; the owner can rename it per node:
+  ```yaml
+  mount:
+    path: comfyui                 # → /comfyui/ on every node in the mesh
+    upstream: "http://127.0.0.1:${{ port }}"
+    websocket: true
+    ui: prefix                    # prefix | subdomain | port   (see below)
+    usage: { unit: image, count: ${{ len(response.outputs.images) }} }
+  ```
+- **Reachable from any node in the mesh**; non-local mounts are forwarded
+  over the mesh (signed, §15) to the node running the install. Requests can start it on demand
+  (and free an LLM per the rules); idle rules can stop it.
+- Reserved top-level paths (`/v1`, `/anthropic`, `/s`, `/mcp`, `/_llbox`,
+  `/health`) cannot be mount names.
+- **How web UIs are served (`ui:`), declared by the recipe because apps differ:**
+  - `prefix` — served under `/comfyui/`. Works only for apps that tolerate a
+    path prefix (relative asset/API URLs, or a base-path flag the recipe
+    passes at launch). No HTML/JS rewriting — that's fragile.
+  - `subdomain` — with a configured base domain (e.g. `llm.site.com`), the
+    mount is served at `comfyui.llm.site.com`. Works for any app, full origin
+    isolation, ideal for public deployments. Needs wildcard DNS
+    (`*.llm.site.com`) pointed at your reverse proxy, which forwards to
+    llbox's gateway port with the `Host` header preserved (§12.4).
+  - `port` — a dedicated gateway port per mount. Works for any app with zero
+    setup; least pretty.
+  API-only access (`/comfyui/prompt` etc.) works in all three modes.
+
+### Auth: API clients vs browsers
+
+- **API clients:** `Authorization: Bearer <key>` (also `x-api-key` for
+  Anthropic-style clients). Same keys for model routes and mounts.
+- **Browsers** (no credentials + `Accept: text/html`) are redirected to a
+  small gate page: enter an **API key** or **llbox login**. On success llbox
+  sets a mount-scoped cookie (`Path=/comfyui/`, HttpOnly, SameSite=Lax,
+  Secure on HTTPS) holding a **gateway session** — never the raw key — bound
+  to that key's/user's grants, expiry, and limits. After that the app works
+  like any website, websockets included. Sign-out at `/_llbox/gate/logout`.
+- llbox's own credentials (headers, cookies) are **stripped** before a
+  request is forwarded upstream.
+
+### Origin isolation (security)
+
+A mounted web UI runs arbitrary third-party JS. If it shared an origin with
+llbox's admin UI, it could call the admin API with the logged-in owner's
+session. So:
+- **Two ports:** the **llbox port** (admin UI, management API, MCP, mesh)
+  and the **gateway port** (model routes + mounts). Mounted apps therefore
+  never share an origin with the admin UI. (A single port with path
+  separation would put third-party web UIs on the admin UI's origin, so the
+  split is kept for isolation, not for tidiness.)
+- `subdomain` / `port` mounts are also isolated from each other; `prefix`
+  mounts share the gateway origin with each other (documented trade-off —
+  use `subdomain` for anything public or less trusted).
+- llbox always listens on **its own ports** (configurable defaults), never
+  80/443. Public exposure goes through the user's reverse proxy, which can
+  map hostnames however it likes, e.g. `llm.site.com` → gateway port,
+  `*.llm.site.com` → gateway port (subdomain mounts), `admin.llm.site.com`
+  → llbox port. Distinct hosts = distinct origins; all cookies are host-only
+  (no `Domain=` attribute).
+
+### Usage & metrics
+
+- **Usage units** generalize limits and costs: `tokens_in`, `tokens_out`,
+  `images`, `audio_seconds`, `requests`, and `gpu_seconds` (fallback for
+  anything: wall time × GPUs held). Limits and costs are per unit (§12).
+- Per target: latency, errors; TTFT + PP/TG tok/s for model routes;
+  units/min and active sessions for mounts.
+- Route table = model routes + mounts → node + install, advertised across
+  the mesh (§15). `/api/v2/routes` lists everything.
+
+## 9. Model files & downloads (keep the `hf` CLI)
+
+`hf` stays the download engine — it's the officially supported client and,
+with a token + Xet, the fastest path. llbox improves everything *around* it:
+
+- **Getting `hf`:** detected like any tool; if missing, one-click install
+  (`uv tool install "huggingface_hub[hf_xet]"` / pip fallback) shown as a task.
+- **Pick files, not repos:** llbox reads the repo's file tree from the HF
+  metadata API (JSON only, no downloading) → GGUF-aware picker: quants grouped
+  (Q4_K_M, Q6_K…), split shards joined, matching `mmproj` suggested, sizes and
+  a "fits in your VRAM?" hint. The selection becomes `hf download --include …`.
+- **Progress:** bytes-on-disk vs. expected sizes from the metadata → real
+  progress bar, speed, ETA. Cancel = kill the process group; `hf` resumes.
+- **Token** stored once as a secret (§12), passed via `HF_TOKEN`; optional
+  `HF_XET_HIGH_PERFORMANCE`. Search box queries the HF API for repos.
+- Downloads are Tasks (history survives restarts).
+- After download: **"Add as model"** pre-fills a model config on a chosen runner.
+- File manager: disk usage, which models reference which files, orphan
+  detection, move/rename (updates references), delete with reference warning.
+
+## 10. Tasks (deliberately small)
+
+A task is a struct owned by the feature that created it — **not** a central
+job system.
+
+```go
+type Task struct {
+    ID, Kind, Title, Target string   // Target = install/model/download id
+    Status   string                  // running | done | failed | canceled
+    Progress *float64                // optional 0..1
+    Step     string                  // current step label
+    Started, Ended time.Time
+    cancel   context.CancelFunc
+}
+```
+
+- Created only by: install/update/build, download, action run, benchmark.
+- Log lines → ring buffer + file; streamed via SSE; summary row in SQLite so a
+  page refresh / restart shows history.
+- **Not included:** retries, dependencies, scheduling, queues, priorities,
+  cross-feature orchestration. Interrupted work restarts, it doesn't resume
+  (`hf` resumes downloads on its own).
+
+## 11. LLM integration (MCP, rebuilt)
+
+Principle: **an MCP client can do exactly what its user could do in the UI —
+no more, no less.** MCP is another front end over the same API operations and
+the same permission checks (§12), not a separate privileged surface.
+
+- **Transports:** streamable HTTP at `/mcp` and stdio via `llbox mcp`.
+  Auth = an API key or session belonging to a user; the tool list is
+  filtered to the capabilities that user holds.
+- **Tools mirror UI features**, shaped the way the UI presents them (one
+  call per thing a user would do on a screen), each declaring the capability
+  it needs:
+  - Home: `status` (loaded models, queue, GPUs, running tasks).
+  - Models: `list_models`, `get_model` (effective params + source layers),
+    `set_model_params` (validated against the params catalog), `load` /
+    `unload` (return the scheduler plan), `plan_load` (dry run).
+  - Testing: `prompt` (the prompt-tester), `benchmark` (PP/TG tok/s, TTFT,
+    VRAM peak), `trial` / `promote_trial` (throwaway profile → benchmark →
+    keep or revert — also a UI feature on the model page).
+  - Engines: `list_installs`, `run_action`, `logs` (filtered), `diagnose`
+    (the UI's "why did this fail" card), `recipe_preview`, `recipe_install`.
+  - Files: `hf_search`, `hf_files`, `download`, `list_files`.
+  - Activity: `tasks`, `events`.
+- **Resources:** recipe JSON Schema, params catalogs, installed recipes — so an
+  LLM can author and fix recipes (read access gated like the UI's recipe editor).
+- **Prompts:** "tune <model> for max generation speed", "why did <model>
+  fail to load", "write a recipe for <engine>".
+- MCP calls appear in the request history with the user/key and `via: mcp`.
+- Deferred: in-app assistant panel driven by the same tools.
+
+## 12. Security & hardening
+
+**Assumption: every node may be exposed to the public internet.** llbox is
+designed to be self-hosted and exposed safely, so every default is hardened
+for an exposed host.
+
+### 12.1 Threat model
+
+| Threat | Primary defenses |
+|---|---|
+| Internet attacker hitting either port | No unauthenticated surface except login/gate pages, `/s/` shares, minimal `/health`; rate limits; hardened HTTP server (§12.5); HTTPS via reverse proxy |
+| Credential stuffing / brute force | argon2id, per-IP + per-account backoff and lockout |
+| Stolen API key | Least-privilege grants, limits, expiry, instant revoke, hashed at rest, usage anomalies visible |
+| Malicious recipe / catalog | Mandatory trust review, catalog sha256 pins, no root, flagged `shell`/`sudo`/hosts |
+| Malicious or buggy mounted web app | Origin isolation (§8), credential stripping, no admin cookies on gateway origins |
+| Malicious custom widget | Sandboxed iframe, opaque origin, CSP, declared capabilities only (§6) |
+| SSRF via actions / widgets / imports | Outbound allowlists (§12.6) |
+| Path traversal in file manager / recipes | All file access through Go `os.Root` confined to data + model dirs |
+| Compromised mesh node | Signed mesh requests + revocation. A mesh is **one trust domain**: a compromised node can act as any mesh user — the reason meshes are never shared between people (§15) |
+| Leaked DB / backup | Key + token hashes only; secrets encrypted with master key outside the DB |
+
+### 12.2 Identity & sessions
+
+- **Permission model (single source of truth):** fine-grained capabilities
+  (`models.read`, `models.load`, `models.edit`, `installs.manage`,
+  `actions.run`, `files.manage`, `keys.manage`, `accounts.manage`,
+  `mounts.use`, `shares.create`, …). Roles are named capability sets —
+  built-in `owner | operator | viewer`, custom roles allowed. Sessions and API
+  keys both resolve to a capability set; every API operation declares what it
+  requires. The UI hides what you can't do; MCP lists only what you can do (§11).
+- **No default credentials.** First run requires a one-time setup code
+  (printed by `llbox install` / console, expires) to create the owner.
+- **Passwords:** argon2id, minimum length + breached-password-style checks
+  against a small embedded common-password list.
+- **Sessions:** HttpOnly, SameSite=Strict, host-only cookies (Secure when the
+  request arrived over HTTPS via a trusted proxy); idle
+  timeout + absolute lifetime; rotated on login/privilege change; list and
+  revoke sessions per account.
+- **Brute force:** per-IP and per-account exponential backoff + temporary
+  lockout on login, gate, and API-key failures; constant-time comparisons.
+- **Nodes are independent trust domains.** Controlling one node never implies
+  control of another unless both are in the same owner's mesh. Helping a
+  friend = sharing recipes/bundles, or the friend explicitly creating a
+  scoped, revocable account for you on *their* node.
+
+### 12.3 API keys
+
+- Format `llb_<id>_<secret>`; only `sha256(secret)` stored (256-bit random
+  secrets, so a fast hash is correct) plus a display prefix. Shown once;
+  lost = rotate. Prefix format is greppable for secret scanners.
+- **Grants** (what a key can reach; empty = nothing):
+  ```yaml
+  grants:
+    models: ["qwen-*", "gemma-*"]   # model routes (any protocol), glob patterns
+    protocols: [openai]             # optional narrowing
+    mounts: [comfyui]               # allow/deny per mount (API + web UI)
+    nodes: [node-a]                 # optional: only targets on these nodes
+    capabilities: []                # management API / MCP, ≤ creator's
+  ```
+  A pure inference key has only `models`; a "use my ComfyUI" key has only
+  `mounts`; an agent key may have `capabilities`. Accounts get mount access
+  via `mounts.use`, so logging in at a gate works too.
+- **Expiry** (default suggested, e.g. 90 days), optional **source-IP/CIDR
+  allowlist**, last-used time + IP shown.
+- **Limits** (enforced in the gateway, per key and optionally per
+  model/mount; counters mesh-wide, §15): requests/min, max concurrent,
+  per-unit quotas per day/month (tokens in/out, images, audio seconds, GPU
+  seconds — §8), **spend cap** per day/month (from per-route `cost`),
+  soft-warning threshold. Exceeding → protocol-correct 429 naming the limit
+  and reset time. Usage visible per key.
+
+### 12.4 Ports, HTTPS & exposure
+
+- **Two own ports, plain HTTP.** The **llbox port** (admin UI, management
+  API, MCP, and `/mesh/…` for node-to-node traffic) and the **gateway port**
+  (model routes + mounts). Both configurable; never 80/443. llbox does **not**
+  do TLS/certificates itself.
+- **HTTPS = the user's reverse proxy** (Caddy, nginx, Traefik, Cloudflare
+  Tunnel, …) — the only supported way to expose llbox publicly. Docs ship
+  copy-paste configs for the common ones, including subdomain mounts.
+- **Trusted proxies:** a `trusted_proxies` CIDR list (default: loopback).
+  `X-Forwarded-For/-Proto/-Host` are honored only from those, so rate limits,
+  the request log, and Secure cookies see the real client and scheme.
+- **Binding:** each port binds separately (default `127.0.0.1` for both, so
+  nothing is exposed until the user chooses to). The UI/management paths on
+  the llbox port can be limited to CIDR allowlists while the gateway is
+  public; `/mesh/…` is authenticated by request signatures (§15) instead,
+  so peers can reach it without opening the UI.
+- **Exposure report** in the UI and `llbox doctor`: which ports bind
+  where, whether requests arrive over HTTPS (via the proxy), accounts and
+  keys without expiry/limits.
+
+### 12.5 HTTP hardening
+
+- Server timeouts (read-header, read, idle) against slowloris; per-IP
+  connection and pre-auth request caps; body size limits per route type.
+- Admin UI: strict CSP (no inline script), `frame-ancestors 'none'`,
+  `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`. No
+  CORS on the admin API. CSRF tokens + SameSite=Strict.
+- Gateway: CORS configurable per route/mount (off by default); llbox
+  credentials stripped before forwarding; upstream response headers that set
+  cookies for parent domains are dropped.
+- `/health` reveals nothing beyond "ok" to unauthenticated callers.
+
+### 12.6 Execution & supply chain
+
+- llbox never runs as root; `install --system` creates a dedicated
+  unprivileged user. Recipes run as that user; `sudo` in a recipe is flagged
+  and requires explicit approval per install.
+- Argv everywhere; `shell: true` flagged in review.
+- **Outbound allowlists:** `http` actions may only target their install's
+  upstream (or hosts the recipe declares, shown in review); custom widgets
+  can only reach their own install; catalog/recipe/share imports are HTTPS-only.
+- **Catalog integrity:** sha256 pins in the index. Release binaries ship with
+  checksums; `llbox update` verifies before replacing itself.
+- Parsers (recipe YAML, expressions, INI, protocol adapters, share bundles)
+  are fuzz-tested; `govulncheck` + dependency audit in CI; minimal deps.
+
+### 12.7 Data protection & privacy
+
+- Secrets (HF token, provider keys, ACME account) encrypted with a node master
+  key stored outside the DB (0600 / OS-protected). Protects leaked DBs and
+  backups, not a root compromise — documented honestly.
+- Secrets never logged (log redaction) and never included in shares/bundles.
+- Prompt/response bodies are **not stored** by default; analytics keep
+  metadata only (model, units, latency, key id). Opt-in request logging per
+  key for debugging, with retention.
+- No telemetry.
+- **Request history** (diagnostics + security): the last N requests
+  (configurable count / age) across admin, gateway, MCP, and mesh — time,
+  user or key, source IP, operation/route, target, status, duration, units,
+  and a short summary of what changed for mutations. Searchable in the UI
+  (Activity) and via MCP. No bodies.
+
+## 13. Install, uninstall, doctor (from the binary)
+
+- **`llbox install [--user | --system]`**
+  - Linux: systemd unit (user or system). macOS: launchd agent/daemon.
+    Windows: a real **Windows service** (no console window, no scheduled task).
+  - Copies the binary to a standard location and uses a standard data dir
+    (`~/.local/share/llbox`, `/var/lib/llbox`, `%ProgramData%\llbox`).
+    `--here` keeps a portable in-place install.
+  - Prints the URL and the first-run setup code.
+- **Running the binary never installs itself.** One persistence mechanism per
+  OS, created only by `install`.
+- **Single instance:** data-dir lock + port check; a second copy exits with
+  "llbox is already running (pid, service name)".
+- **`llbox uninstall [--purge]`**: stop + remove the service/autostart,
+  remove the installed binary; `--purge` also deletes data (asks to confirm).
+- **`llbox doctor [--fix]`**: checks llbox's own health — duplicate llbox
+  registrations, stale locks, port conflicts, data-dir permissions, missing
+  GPU tooling — and fixes what it can with `--fix`. No predecessor-specific
+  cleanup code.
+- Later: `llbox update` (self-update from releases, verified checksum).
+
+## 14. Storage, API, live updates
+
+- **config.yaml**: node identity, listen addresses, catalogs, rules
+  (human-editable; everything else lives in the DB).
+- **SQLite** (modernc.org/sqlite, pure Go → cross-compile intact), one file,
+  WAL mode, versioned migrations: accounts, sessions, keys + usage, installs,
+  locks, models, profiles, panel overlays, tasks, events, metrics (retention +
+  downsampling), request analytics, request history, encrypted secrets, peers.
+  No scattered JSON state files, marker files, or `.lock` files.
+- **REST** under `/api/v2`, OpenAPI-described; **one SSE stream**
+  (`/api/v2/stream`) for state, task progress, logs, metrics.
+- Gateway (§8) on its own port; MCP rebuilt (§11).
+
+## 15. Mesh
+
+A mesh = **one owner's nodes** (one trust domain). Friends run their own
+meshes; nothing links meshes. Node-to-node requests are **signed** with each
+node's ed25519 key (method, path, timestamp, nonce, body hash; short replay
+window) and verified against pinned peer keys. Signing works through any
+reverse proxy or VPN; confidentiality comes from the HTTPS proxy / VPN in
+between (the exposure report warns if mesh traffic crosses a non-private
+network unencrypted). Mesh endpoints live under `/mesh/…` on the llbox port;
+cross-node gateway traffic is forwarded through them too.
+
+### What is shared, and how
+
+Every piece of data falls in exactly one class:
+
+| Class | Data | Mechanism |
+|---|---|---|
+| **Node-local** (never copied) | installs, model configs, files, tasks, logs, raw metrics, secrets, sessions, panel overlays | Owned by that node. Viewing/editing another node = the API call is forwarded to it over the mesh with your identity; *that* node authorizes it. |
+| **Advertised** (one writer: the node itself) | liveness, route table entries (§8) + load state, hardware summary, live GPU/queue stats | Each node publishes a versioned **descriptor**. Peers hold a long-lived stream to each other (live deltas + heartbeat); a full re-fetch on reconnect or version gap. Replaces ping polling. |
+| **Mesh-replicated** (any node may write) | accounts, roles, API keys (**hashes only**) + scopes + limits, share records, catalog list, mesh membership & revocations | Small LWW map: every record carries `(hybrid-logical-clock, origin node, tombstone)`. Peers exchange "changes since HLC x" on connect and push changes live. Conflicts are rare (one owner) and resolve deterministically. |
+| **Counters** | per-key usage for limits | Each node counts its own usage; per-node counters replicate (G-counter). Enforcement uses the mesh-wide sum — eventually consistent, overshoot bounded by sync latency (≈1s on a live stream). Concurrency limits are per node. |
+
+- **Routing across nodes:** when several nodes can serve a route, prefer
+  already-loaded → least busy → configured node priority → local. Never
+  last-write-wins.
+- **Forwarding:** the receiving node authenticates the key (replicated
+  hashes), checks limits, and forwards a signed request with the key id attached so
+  the serving node attributes usage correctly.
+- **Join / leave:** pairing code → new node receives the replicated set.
+  Removing a node = replicated revocation; its signing key is rejected
+  everywhere.
+- **UI:** node switcher across your mesh, per-node hardware + live stats in the
+  network view, push recipes/bundles between your nodes.
+
+## 16. Frontend
+
+**Stack:** React 19 · TypeScript · Vite · Tailwind v4 · shadcn/ui (Radix) ·
+TanStack Query + Router · Motion · CodeMirror 6 (YAML/INI with schema
+completion) · cmdk (⌘K palette) · uPlot (fast charts). Embedded in the binary.
+
+**Navigation:**
+
+- **Home** — node overview + pinned panels
+- **Models** — library, load/unload, settings editor · *Files & Downloads*
+- **Engines** — installs (runners + services) with their panels · *Catalog*
+- **Activity** — tasks, events, logs, request history
+- **Network** — your nodes, pairing
+- **Access** — accounts, API keys, limits & usage
+- **Settings** — rules & groups, profiles, catalogs, secrets, appearance, simple/advanced
+
+Top bar: node switcher · loaded-model pill · ⌘K · task indicator.
+Light/dark themes, responsive down to phone width.
+
+## 17. Import & Migration
+
+Generic importers only:
+- **llama.cpp `models.ini` import/export** (§4).
+- Built-in recipes for common engines and services (llama.cpp, vLLM, SGLang,
+  ComfyUI, Unsloth Studio) are included in the default catalog.
+
+## 18. Phases
+
+0. ✅ Repo: git init, `.gitignore`, module layout.
+1. **Foundation:** module layout, config.yaml, SQLite + migrations, the two
+   ports + HTTP hardening + trusted proxies, accounts + login + sessions,
+   permission model, hashed keys, request history, SSE,
+   `install / uninstall / doctor` (incl. exposure report), single instance.
+2. **Recipes:** detect, recipe parser + expr, install pipeline + tasks, launch
+   + param mapping, lifecycle (free/stop/prefer). Port llama.cpp, vLLM,
+   sglang, ComfyUI recipes.
+3. **Models & files:** structured models/profiles, params catalog, `hf` picker
+   + progress.
+4. **Scheduling:** resources, groups, rules, planner, dry-run.
+5. **Gateway & access:** protocol adapters, route table, key scopes + limits
+   + usage units, metrics/TPS, share links.
+6. **Actions & widgets:** action kinds, built-in + declarative + custom widgets.
+7. **MCP.**
+8. **Frontend** (built against the API as phases land; starts after 2).
+9. **Mesh & sharing:** descriptors + replication + counters, share codes,
+   bundles, catalogs, trust review.
+10. Default catalog repo with recipes for the owner's current setup.
+
+## 19. Open questions
+
+1. Default catalog repo URL (owner's GitHub).
