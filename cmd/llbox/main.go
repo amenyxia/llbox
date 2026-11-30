@@ -179,6 +179,7 @@ func cmdInstall(args []string, stdout, stderr io.Writer) int {
 	user, system := scopeFlags(fs)
 	here := fs.Bool("here", false, "run the binary from its current location instead of copying it")
 	dir := fs.String("data-dir", "", "data directory (default: the standard location for the scope)")
+	runAs := fs.String("run-as", "", "Linux/macOS --system only: account the service runs as (default: the user who ran sudo)")
 	if fs.Parse(args) != nil {
 		return 2
 	}
@@ -187,7 +188,7 @@ func cmdInstall(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "llbox:", err)
 		return 2
 	}
-	res, err := svc.Install(svc.InstallOptions{Scope: scope, Here: *here, DataDir: *dir})
+	res, err := svc.Install(svc.InstallOptions{Scope: scope, Here: *here, DataDir: *dir, RunAs: *runAs})
 	if err != nil {
 		fmt.Fprintln(stderr, "llbox install:", err)
 		return 1

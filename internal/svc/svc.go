@@ -23,9 +23,6 @@ import (
 // ServiceName is the name under which llbox registers with the OS.
 const ServiceName = "llbox"
 
-// systemUser is the unprivileged account a Linux system service runs as.
-const systemUser = "llbox"
-
 // ErrAlreadyInstalled is returned by Install when a service named llbox
 // already exists in the requested scope.
 var ErrAlreadyInstalled = errors.New("llbox is already installed as a service")
@@ -40,6 +37,10 @@ type InstallOptions struct {
 	Scope   paths.Scope // User or System; Windows is always System (services are machine-wide)
 	Here    bool        // keep the binary where it is (portable install)
 	DataDir string      // "" = paths.DataDir(Scope)
+	// RunAs is the account a Linux/macOS system service runs as; "" = the
+	// user who invoked sudo. Ignored on Windows (LocalSystem) and for user
+	// installs (which run as the current user).
+	RunAs string
 }
 
 // Result describes a completed installation.
@@ -79,9 +80,8 @@ type env struct {
 	dataDir      func(paths.Scope) string
 	newCtl       func(*service.Config) (serviceCtl, error)
 	copyBinary   func(src, dst string) error
-	ensureUser   func() (created bool, err error) // linux system scope only
-	removeUser   func() error
-	chownTree    func(dir string) error
+	runAsUser    func(runAs string) (string, error) // system scope, non-windows
+	chownTree    func(dir, user string) error
 	secureDir    func(dir string) error
 }
 
@@ -97,9 +97,8 @@ func defaultEnv() *env {
 			return service.New(noopProgram{}, c)
 		},
 		copyBinary: atomicCopy,
-		ensureUser: ensureSystemUser,
-		removeUser: removeSystemUser,
-		chownTree:  chownToSystemUser,
+		runAsUser:  invokingUser,
+		chownTree:  chownTo,
 		secureDir:  fsperm.SecureDir,
 	}
 }
@@ -133,7 +132,7 @@ func privilegeError(goos string) error {
 
 // buildConfig is the kardianos configuration for llbox. It is pure so the
 // per-OS decisions can be unit-tested.
-func buildConfig(goos string, scope paths.Scope, exe, dataDir string) *service.Config {
+func buildConfig(goos string, scope paths.Scope, exe, dataDir, runAs string) *service.Config {
 	scope = effectiveScope(goos, scope)
 	opt := service.KeyValue{
 		"UserService": scope == paths.User && goos != "windows",
@@ -155,10 +154,13 @@ func buildConfig(goos string, scope paths.Scope, exe, dataDir string) *service.C
 	case "darwin":
 		opt["RunAtLoad"] = true
 		opt["KeepAlive"] = true
+		if scope == paths.System {
+			cfg.UserName = runAs
+		}
 	default:
 		opt["Restart"] = "on-failure"
 		if scope == paths.System {
-			cfg.UserName = systemUser
+			cfg.UserName = runAs
 		}
 	}
 	return cfg
@@ -215,7 +217,13 @@ func install(e *env, o InstallOptions) (res *Result, err error) {
 		binPath = e.binaryPath(scope)
 	}
 
-	cfg := buildConfig(e.goos, scope, binPath, dataDir)
+	runAs := ""
+	if scope == paths.System && e.goos != "windows" {
+		if runAs, err = e.runAsUser(o.RunAs); err != nil {
+			return nil, err
+		}
+	}
+	cfg := buildConfig(e.goos, scope, binPath, dataDir, runAs)
 	ctl, err := e.newCtl(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("service manager: %w", err)
@@ -264,17 +272,9 @@ func install(e *env, o InstallOptions) (res *Result, err error) {
 		return nil, fmt.Errorf("secure data dir: %w", err)
 	}
 
-	if e.goos == "linux" && scope == paths.System {
-		var created bool
-		created, err = e.ensureUser()
-		if err != nil {
-			return nil, err
-		}
-		if created {
-			undo = append(undo, func() { _ = e.removeUser() })
-		}
-		if err = e.chownTree(dataDir); err != nil {
-			return nil, fmt.Errorf("chown data dir to %s: %w", systemUser, err)
+	if runAs != "" {
+		if err = e.chownTree(dataDir, runAs); err != nil {
+			return nil, fmt.Errorf("chown data dir to %s: %w", runAs, err)
 		}
 	}
 
@@ -303,7 +303,7 @@ func uninstall(e *env, o UninstallOptions) error {
 		dataDir = e.dataDir(scope)
 	}
 	binPath := e.binaryPath(scope)
-	ctl, err := e.newCtl(buildConfig(e.goos, scope, binPath, dataDir))
+	ctl, err := e.newCtl(buildConfig(e.goos, scope, binPath, dataDir, ""))
 	if err != nil {
 		return fmt.Errorf("service manager: %w", err)
 	}
@@ -349,7 +349,7 @@ func QueryStatus(scope paths.Scope) (Status, error) { return queryStatus(default
 func queryStatus(e *env, scope paths.Scope) (Status, error) {
 	scope = effectiveScope(e.goos, scope)
 	st := Status{Manager: e.manager()}
-	ctl, err := e.newCtl(buildConfig(e.goos, scope, e.binaryPath(scope), e.dataDir(scope)))
+	ctl, err := e.newCtl(buildConfig(e.goos, scope, e.binaryPath(scope), e.dataDir(scope), ""))
 	if err != nil {
 		return st, fmt.Errorf("service manager: %w", err)
 	}

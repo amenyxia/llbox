@@ -583,12 +583,12 @@ for an exposed host.
 
 ### 12.6 Execution & supply chain
 
-- llbox never runs as root; `install --system` creates a dedicated
-  unprivileged user. *(Status: done on Linux. macOS and Windows system
-  services currently run as root / LocalSystem; dedicated service accounts
-  are planned for phase 2, when engines need GPU and toolchain access under
-  that account. Until then `--here` is refused for system installs so the
-  service binary is never user-writable.)* Recipes run as that user; `sudo` in a recipe is flagged
+- llbox never runs as root: on Linux/macOS a `--system` install runs the
+  service as the user who installed it (`sudo` → `$SUDO_USER`, or
+  `--run-as`), who already has the GPU, toolchain and model access engines
+  need. No dedicated service accounts. Windows services run as LocalSystem
+  (a named user would require storing its password). `--here` is refused
+  for system installs so the service binary is never user-writable. Recipes run as that user; `sudo` in a recipe is flagged
   and requires explicit approval per install.
 - Argv everywhere; `shell: true` flagged in review.
 - **Outbound allowlists:** `http` actions may only target their install's
@@ -618,11 +618,12 @@ for an exposed host.
 ## 13. Install, uninstall, doctor (from the binary)
 
 - **`llbox install [--user | --system]`**
-  - Linux: systemd unit (user or system). macOS: launchd agent/daemon.
+  - Linux: systemd unit (user or system; system runs as the installing
+    user). macOS: launchd agent/daemon (daemon runs as the installing user).
     Windows: a real **Windows service** (no console window, no scheduled task).
   - Copies the binary to a standard location and uses a standard data dir
     (`~/.local/share/llbox`, `/var/lib/llbox`, `%ProgramData%\llbox`).
-    `--here` keeps a portable in-place install.
+    `--here` keeps a portable in-place install (user scope only).
   - Prints the URL and the first-run setup code.
 - **Running the binary never installs itself.** One persistence mechanism per
   OS, created only by `install`.

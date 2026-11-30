@@ -46,15 +46,19 @@ func TestBuildConfig(t *testing.T) {
 		opts     map[string]any
 	}{
 		{"linux user", "linux", paths.User, true, "", map[string]any{"Restart": "on-failure"}},
-		{"linux system", "linux", paths.System, false, "llbox", map[string]any{"Restart": "on-failure"}},
+		{"linux system", "linux", paths.System, false, "alice", map[string]any{"Restart": "on-failure"}},
 		{"darwin user", "darwin", paths.User, true, "", map[string]any{"RunAtLoad": true, "KeepAlive": true}},
-		{"darwin system", "darwin", paths.System, false, "", map[string]any{"RunAtLoad": true}},
+		{"darwin system", "darwin", paths.System, false, "alice", map[string]any{"RunAtLoad": true}},
 		{"windows user->system", "windows", paths.User, false, "", map[string]any{"OnFailure": "restart"}},
 		{"windows system", "windows", paths.System, false, "", map[string]any{"OnFailure": "restart"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c := buildConfig(tc.goos, tc.scope, "/bin/llbox", "/data")
+			runAs := ""
+			if tc.scope == paths.System && tc.goos != "windows" {
+				runAs = "alice"
+			}
+			c := buildConfig(tc.goos, tc.scope, "/bin/llbox", "/data", runAs)
 			if c.Name != "llbox" || c.Executable != "/bin/llbox" {
 				t.Fatalf("bad name/exe: %+v", c)
 			}
@@ -150,14 +154,14 @@ func (f *fakeCtl) Status() (service.Status, error) {
 }
 
 type fixture struct {
-	e                *env
-	ctl              *fakeCtl
-	root, exe, bin   string
-	data             string
-	userMade, userRm bool
-	chowned          bool
-	priv             bool
-	cfg              *service.Config
+	e              *env
+	ctl            *fakeCtl
+	root, exe, bin string
+	data           string
+	runAs          string
+	chowned        string // user the data dir was chowned to
+	priv           bool
+	cfg            *service.Config
 }
 
 func newFixture(t *testing.T, goos string) *fixture {
@@ -186,10 +190,15 @@ func newFixture(t *testing.T, goos string) *fixture {
 		dataDir:      func(paths.Scope) string { return f.data },
 		newCtl:       func(c *service.Config) (serviceCtl, error) { f.cfg = c; return f.ctl, nil },
 		copyBinary:   atomicCopy,
-		ensureUser:   func() (bool, error) { f.userMade = true; return true, nil },
-		removeUser:   func() error { f.userRm = true; return nil },
-		chownTree:    func(string) error { f.chowned = true; return nil },
-		secureDir:    func(d string) error { return os.Chmod(d, 0o700) },
+		runAsUser: func(runAs string) (string, error) {
+			if runAs == "" {
+				runAs = "alice" // stands in for $SUDO_USER
+			}
+			f.runAs = runAs
+			return runAs, nil
+		},
+		chownTree: func(_, user string) error { f.chowned = user; return nil },
+		secureDir: func(d string) error { return os.Chmod(d, 0o700) },
 	}
 	return f
 }
@@ -205,7 +214,7 @@ func TestInstallSuccessLinuxSystem(t *testing.T) {
 	if res.BinaryPath != f.bin || res.DataDir != f.data || res.ServiceName != "llbox" || res.Manager != "fake" {
 		t.Fatalf("%+v", res)
 	}
-	if !exists(f.bin) || !exists(f.data) || !f.userMade || !f.chowned {
+	if !exists(f.bin) || !exists(f.data) || f.chowned != "alice" || f.cfg.UserName != "alice" {
 		t.Fatal("missing side effects")
 	}
 	if got := f.ctl.calls; len(got) != 2 || got[0] != "install" || got[1] != "start" {
@@ -228,7 +237,7 @@ func TestInstallHereKeepsBinary(t *testing.T) {
 	if res.BinaryPath != f.exe || exists(f.bin) {
 		t.Fatalf("Here must not copy: %+v", res)
 	}
-	if f.userMade || f.chowned {
+	if f.chowned != "" {
 		t.Fatal("user scope must not create system user")
 	}
 }
@@ -287,9 +296,6 @@ func TestInstallRollback(t *testing.T) {
 			if exists(f.data) {
 				t.Error("data dir not rolled back")
 			}
-			if !f.userRm {
-				t.Error("created user not removed")
-			}
 			last := f.ctl.calls[len(f.ctl.calls)-1]
 			if failOn == "start" && last != "uninstall" {
 				t.Errorf("service not unregistered: %v", f.ctl.calls)
@@ -303,16 +309,12 @@ func TestInstallRollbackKeepsPreexisting(t *testing.T) {
 	if err := os.MkdirAll(f.data, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	f.e.ensureUser = func() (bool, error) { return false, nil } // user pre-existed
 	f.ctl.failOn = "install"
 	if _, err := install(f.e, InstallOptions{Scope: paths.System}); err == nil {
 		t.Fatal("expected error")
 	}
 	if !exists(f.data) {
 		t.Error("pre-existing data dir was deleted")
-	}
-	if f.userRm {
-		t.Error("pre-existing user was removed")
 	}
 }
 
@@ -431,7 +433,7 @@ func TestForeignDataDirRefused(t *testing.T) {
 	os.MkdirAll(foreign, 0o755)
 	os.WriteFile(filepath.Join(foreign, "important"), []byte("x"), 0o644)
 
-	if _, err := install(f.e, InstallOptions{Scope: paths.System, DataDir: foreign}); err == nil || f.chowned {
+	if _, err := install(f.e, InstallOptions{Scope: paths.System, DataDir: foreign}); err == nil || f.chowned != "" {
 		t.Fatalf("install into foreign dir: err=%v chowned=%v", err, f.chowned)
 	}
 	f.ctl.statusErr = nil // pretend installed
@@ -445,5 +447,35 @@ func TestForeignDataDirRefused(t *testing.T) {
 	os.WriteFile(filepath.Join(foreign, "llbox.db"), nil, 0o600)
 	if err := uninstall(f.e, UninstallOptions{Scope: paths.System, Purge: true, DataDir: foreign}); err != nil {
 		t.Fatalf("purge real data dir: %v", err)
+	}
+}
+
+func TestInstallSystemRunAs(t *testing.T) {
+	f := newFixture(t, "linux")
+	if _, err := install(f.e, InstallOptions{Scope: paths.System, RunAs: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	if f.cfg.UserName != "alice" || f.chowned != "alice" {
+		t.Fatalf("UserName=%q chowned=%q, want alice", f.cfg.UserName, f.chowned)
+	}
+	// Windows ignores it (LocalSystem) and never asks for a user.
+	w := newFixture(t, "windows")
+	w.e.runAsUser = func(string) (string, error) { t.Fatal("runAsUser called on windows"); return "", nil }
+	if _, err := install(w.e, InstallOptions{Scope: paths.System}); err != nil {
+		t.Fatal(err)
+	}
+	if w.cfg.UserName != "" {
+		t.Fatalf("windows UserName=%q", w.cfg.UserName)
+	}
+}
+
+func TestInstallSystemNeedsRunAs(t *testing.T) {
+	f := newFixture(t, "linux")
+	f.e.runAsUser = func(string) (string, error) { return "", errors.New("no SUDO_USER") }
+	if _, err := install(f.e, InstallOptions{Scope: paths.System}); err == nil {
+		t.Fatal("expected error without a run-as user")
+	}
+	if len(f.ctl.calls) != 0 || exists(f.bin) {
+		t.Fatal("must fail before touching anything")
 	}
 }

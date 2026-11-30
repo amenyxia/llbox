@@ -31,7 +31,8 @@ proxy in `network.trusted_proxies`.
 
 ```text
 llbox [serve]            run the node
-llbox install            install as a service (--user default on Linux/macOS, --system; Windows is always system)
+llbox install            install as a service (--user default on Linux/macOS; --system runs as the
+                         installing user, override with --run-as; Windows is always system)
 llbox uninstall          remove the service (--purge also deletes data)
 llbox doctor [--fix]     check data dir, config, ports, database, service, exposure
 llbox setup-code         print a fresh first-run setup code
