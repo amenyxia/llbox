@@ -13,18 +13,25 @@ import (
 
 // OptionView is an option as shown in the UI.
 type OptionView struct {
-	Value     any
-	Label     string
-	Available bool
+	Value     any    `json:"value"`
+	Label     string `json:"label"`
+	Available bool   `json:"available"`
 }
 
 // InputView is one input as the UI renders it.
 type InputView struct {
-	Name, Type, Label, Help string
-	Value, Default          any
-	Options                 []OptionView
-	Min, Max, Step          *float64
-	Advanced, Visible       bool
+	Name     string       `json:"name"`
+	Type     string       `json:"type"`
+	Label    string       `json:"label"`
+	Help     string       `json:"help,omitempty"`
+	Value    any          `json:"value"`
+	Default  any          `json:"default"`
+	Options  []OptionView `json:"options,omitempty"`
+	Min      *float64     `json:"min,omitempty"`
+	Max      *float64     `json:"max,omitempty"`
+	Step     *float64     `json:"step,omitempty"`
+	Advanced bool         `json:"advanced"`
+	Visible  bool         `json:"visible"`
 }
 
 func fieldErr(in *Input, format string, a ...any) error {

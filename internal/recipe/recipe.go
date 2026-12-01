@@ -65,27 +65,33 @@ type Option struct {
 
 // Requirement is a precondition checked at plan time.
 type Requirement struct {
-	Check, Fix string
-	Line       int
+	Check string `json:"check"`
+	Fix   string `json:"fix"`
+	Line  int    `json:"-"`
 }
 
 // Source says where install content comes from; exactly one of Git/Release.
 type Source struct {
-	When    string
-	Git     *GitSource
-	Release *ReleaseSource
+	When    string         `json:"-"`
+	Git     *GitSource     `json:"git,omitempty"`
+	Release *ReleaseSource `json:"release,omitempty"`
 }
 
 // GitSource clones Repo at Ref.
-type GitSource struct{ Repo, Ref string }
+type GitSource struct {
+	Repo string `json:"repo"`
+	Ref  string `json:"ref"`
+}
 
 // ReleaseSource downloads GitHub release assets. An empty Tag means the
 // newest release that has matching assets. Asset is a template that yields
 // one glob or a list of globs (every one must match, e.g. a binary archive
 // plus a runtime archive); after planning, Assets holds the resolved globs.
 type ReleaseSource struct {
-	GitHub, Tag, Asset string
-	Assets             []string
+	GitHub string   `json:"github"`
+	Tag    string   `json:"tag,omitempty"`
+	Asset  string   `json:"-"`
+	Assets []string `json:"assets"`
 }
 
 // Step is one install/update step.

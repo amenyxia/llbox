@@ -11,24 +11,24 @@ import (
 // ResolvedStep is a Step with every template resolved and conditional
 // arguments applied.
 type ResolvedStep struct {
-	Name     string
-	Argv     []string // Shell: a single element (the script)
-	Shell    bool
-	Env      map[string]string
-	Dir      string
-	Progress string // regex or ""
+	Name     string            `json:"name"`
+	Argv     []string          `json:"argv"` // Shell: a single element (the script)
+	Shell    bool              `json:"shell,omitempty"`
+	Env      map[string]string `json:"env,omitempty"`
+	Dir      string            `json:"dir,omitempty"`
+	Progress string            `json:"progress,omitempty"` // regex or ""
 }
 
 // Plan is the fully resolved install description for one set of inputs.
 type Plan struct {
-	Inputs   map[string]any
-	Unmet    []Requirement // requirements whose check failed (Fix resolved)
-	Source   *Source       // first source whose When holds, templates resolved (When kept as written); nil if none
-	Install  []ResolvedStep
-	Update   []ResolvedStep // reuse: install -> the install steps, then update.steps
-	Pull     bool
-	Binary   string
-	Warnings []string // shell steps, sudo, non-GitHub download hosts
+	Inputs   map[string]any `json:"inputs"`
+	Unmet    []Requirement  `json:"unmet"`  // requirements whose check failed (Fix resolved)
+	Source   *Source        `json:"source"` // first source whose When holds, templates resolved (When kept as written); nil if none
+	Install  []ResolvedStep `json:"install"`
+	Update   []ResolvedStep `json:"update"` // reuse: install -> the install steps, then update.steps
+	Pull     bool           `json:"pull"`
+	Binary   string         `json:"binary"`
+	Warnings []string       `json:"warnings"` // shell steps, sudo, non-GitHub download hosts
 }
 
 // Plan resolves the recipe for the given facts and (already resolved)

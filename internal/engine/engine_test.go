@@ -256,4 +256,13 @@ func TestFailedBuildMarksInstallFailed(t *testing.T) {
 	if _, err := e.eng.Start(ctx, in.ID, StartRequest{}); !errors.Is(err, ErrNotReady) {
 		t.Fatalf("start of failed install: %v", err)
 	}
+	// Retrying a failed install under the same id works.
+	_, task2, err := e.inst.Start(ctx, src, map[string]any{"exe": exe(t)}, "bad", true)
+	if err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	e.tm.Wait(task2.ID)
+	if got, _ := e.inst.Get(ctx, "bad"); got.Status != installer.StatusReady {
+		t.Fatalf("retry result: %+v", got)
+	}
 }

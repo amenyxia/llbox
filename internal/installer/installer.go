@@ -233,6 +233,18 @@ func (s *Service) Start(ctx context.Context, ref Ref, given map[string]any, id s
 	if !s.claim(id) {
 		return nil, nil, ErrBusy
 	}
+	// A failed install can be retried under the same id: the record is
+	// replaced and the directory kept, so a partial clone/build is reused.
+	if prev, err := s.Get(ctx, id); err == nil {
+		if prev.Status != StatusFailed {
+			s.release(id)
+			return nil, nil, ErrExists
+		}
+		if _, err := s.d.DB.ExecContext(ctx, `DELETE FROM installs WHERE id=? AND status=?`, id, StatusFailed); err != nil {
+			s.release(id)
+			return nil, nil, err
+		}
+	}
 	now := store.Now()
 	inputsJSON, _ := json.Marshal(values)
 	_, err = s.d.DB.ExecContext(ctx, `INSERT INTO installs(id, recipe_id, recipe_version, recipe_hash, recipe_source,
