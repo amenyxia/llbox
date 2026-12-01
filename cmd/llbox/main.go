@@ -51,6 +51,7 @@ func commands() []command {
 		{"uninstall", "remove the llbox service", cmdUninstall},
 		{"doctor", "check this node's health and exposure", cmdDoctor},
 		{"setup-code", "print a fresh first-run setup code", cmdSetupCode},
+		{"mcp", "serve MCP over stdio for desktop AI clients (uses $LLBOX_API_KEY)", cmdMCP},
 		{"reset-password", "reset an account's password (local recovery)", cmdResetPassword},
 		{"version", "print the version", func(_ []string, out, _ io.Writer) int {
 			fmt.Fprintf(out, "llbox %s (%s/%s, %s)\n", version, runtime.GOOS, runtime.GOARCH, runtime.Version())

@@ -291,6 +291,7 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 	})
 	mux := http.NewServeMux()
 	mux.Handle("/api/", a)
+	mux.Handle("/mcp", a.MCPHandler(n.Version))
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		httpx.SetOp(r, "health", "")
 		httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -310,7 +311,7 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 	skipHistory := func(r *http.Request) bool {
 		// Record API and mesh calls; skip static UI assets and health probes.
 		p := r.URL.Path
-		return !(strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/mesh/"))
+		return !(strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/mesh/") || p == "/mcp")
 	}
 	return httpx.Chain(mux,
 		httpx.WithRequestInfo(ip, "llbox"),

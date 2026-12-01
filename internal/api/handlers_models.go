@@ -28,6 +28,9 @@ func (a *API) modelRoutes() {
 	a.handle("DELETE /api/v2/models/{id}", "models.delete", auth.ModelsEdit, a.deleteModel)
 	a.handle("GET /api/v2/models/{id}/effective", "models.effective", auth.ModelsRead, a.effectiveModel)
 	a.handle("POST /api/v2/models/{id}/start", "models.start", auth.ModelsLoad, a.startModel)
+	if a.d.Loader != nil {
+		a.handle("POST /api/v2/models/{id}/prompt", "models.prompt", auth.ModelsLoad, a.promptModel)
+	}
 
 	a.handle("GET /api/v2/param-layers", "layers.get", auth.ModelsRead, a.getLayer)
 	a.handle("PUT /api/v2/param-layers", "layers.put", auth.ModelsEdit, a.putLayer)

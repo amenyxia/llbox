@@ -181,3 +181,11 @@ func readLoadOptions(r *http.Request) (wait, force bool) {
 	q := r.URL.Query()
 	return q.Get("wait") == "1" || q.Get("wait") == "true", q.Get("force") == "1" || q.Get("force") == "true"
 }
+
+var emptyPlan = sched.Plan{}
+
+// isLoadErr reports errors from the scheduler/engine start path.
+func isLoadErr(err error) bool {
+	return errors.Is(err, sched.ErrWontFit) || errors.Is(err, sched.ErrFailed) ||
+		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+}
