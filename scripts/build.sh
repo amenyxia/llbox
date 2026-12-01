@@ -17,6 +17,10 @@ done
 (cd web && npm ci --no-audit --no-fund && npx tsc -b && npx vite build)
 
 ldflags="-s -w -X main.version=$version"
+# The default remote catalog (the repository's catalog/index.yaml, served raw).
+if [ -n "${LLBOX_CATALOG_URL:-}" ]; then
+  ldflags="$ldflags -X github.com/amenyxia/llbox/internal/catalog.defaultCatalog=$LLBOX_CATALOG_URL"
+fi
 if [ "$all" = 1 ]; then
   mkdir -p dist
   for os in linux darwin windows; do for arch in amd64 arm64; do

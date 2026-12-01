@@ -1,0 +1,106 @@
+recipe: 1
+id: vllm
+name: vLLM
+version: 2026.11.1
+kind: runner
+description: >-
+  High-throughput serving for NVIDIA and AMD GPUs on Linux (safetensors / AWQ /
+  GPTQ / FP8 models). Installs into its own Python environment.
+homepage: https://github.com/vllm-project/vllm
+
+inputs:
+  method:
+    type: choice
+    label: Install method
+    options:
+      - value: source
+        label: Build from source
+        when: ${{ tools.git != nil && (sdk.cuda != "" || sdk.rocm != "") }}
+      - value: wheels
+        label: Install release wheels (quickest)
+    default: ${{ first(available) }}
+    help: Compiles vLLM's CUDA/ROCm kernels for this GPU (30–90 min, needs the CUDA Toolkit or ROCm).
+  ref:
+    type: text
+    label: Git ref
+    default: main
+    advanced: true
+    when: ${{ inputs.method == "source" }}
+  version:
+    type: text
+    label: vLLM version
+    help: Leave empty for the latest release.
+    default: ""
+    advanced: true
+    when: ${{ inputs.method == "wheels" }}
+  python:
+    type: text
+    label: Python version
+    default: "3.12"
+    advanced: true
+
+requires:
+  - check: ${{ os == "linux" }}
+    fix: vLLM runs on Linux only. Use llama.cpp on this machine instead.
+  - check: ${{ any(gpus, .vendor in ["nvidia", "amd"]) }}
+    fix: vLLM needs an NVIDIA or AMD GPU.
+  - check: ${{ tools.uv != nil }}
+    fix: Install uv (https://docs.astral.sh/uv/getting-started/installation/).
+
+source:
+  - when: ${{ inputs.method == "source" }}
+    git:
+      repo: https://github.com/vllm-project/vllm
+      ref: ${{ inputs.ref }}
+
+install:
+  - name: Create Python environment
+    run: [uv, venv, --allow-existing, --python, "${{ inputs.python }}", .venv]
+  - name: Install vLLM
+    when: ${{ inputs.method == "wheels" }}
+    run: [uv, pip, install, --python, .venv/bin/python, --torch-backend, auto,
+          "${{ inputs.version == '' ? 'vllm' : 'vllm==' + inputs.version }}"]
+  - name: Build vllm from source
+    when: ${{ inputs.method == "source" }}
+    run: [uv, pip, install, --python, .venv/bin/python, --torch-backend, auto, -e, .]
+
+update:
+  pull: true
+  steps:
+    - name: Rebuild from source
+      when: ${{ inputs.method == "source" }}
+      run: [uv, pip, install, --python, .venv/bin/python, --torch-backend, auto, -e, .]
+    - name: Upgrade vLLM
+      when: ${{ inputs.method == "wheels" }}
+      run: [uv, pip, install, --python, .venv/bin/python, --torch-backend, auto, --upgrade,
+            "${{ inputs.version == '' ? 'vllm' : 'vllm==' + inputs.version }}"]
+
+binary: .venv/bin/vllm
+
+launch:
+  run: ["${{ binary }}", serve, --host, 127.0.0.1, --port, "${{ port }}",
+        --served-model-name, "${{ model.id }}"]
+  params:
+    style: gnu
+    positional: [model]
+  health:
+    http: http://127.0.0.1:${{ port }}/health
+  # First start compiles kernels and captures CUDA graphs.
+  ready_timeout: 25m
+
+provides:
+  - protocol: openai
+    features: [chat, completions, embeddings]
+  - protocol: anthropic
+    features: [messages]
+
+lifecycle:
+  # vLLM's sleep mode frees little host memory; stopping is the reliable path.
+  prefer: stop
+  stop: { signal: TERM, grace: 30s }
+
+panels:
+  - { widget: tps }
+  - { widget: prompt-tester, size: wide }
+  - { widget: models }
+  - { widget: logs, size: full }

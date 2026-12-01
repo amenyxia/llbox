@@ -1,0 +1,68 @@
+recipe: 1
+id: unsloth-studio
+name: Unsloth Studio
+version: 2026.12.1
+kind: service
+description: >-
+  Fine-tune and chat with models in your browser: train LoRAs on your own
+  data, export to GGUF, compare checkpoints. Installs into its own Python
+  environment and keeps its data inside the install folder.
+homepage: https://github.com/unslothai/unsloth
+
+inputs:
+  python:
+    type: text
+    label: Python version
+    default: "3.12"
+    advanced: true
+
+requires:
+  - check: ${{ tools.uv != nil }}
+    fix: Install uv (https://docs.astral.sh/uv/getting-started/installation/) — it manages Unsloth's Python environment.
+  - check: ${{ any(gpus, .vendor in ["nvidia", "amd", "apple"]) }}
+    fix: Unsloth trains on a GPU (NVIDIA, AMD or Apple). This machine has none that llbox can see.
+
+install:
+  - name: Create Python environment
+    run: [uv, venv, --allow-existing, --python, "${{ inputs.python }}", .venv]
+  - name: Install Unsloth
+    # uv picks the CUDA / ROCm / CPU / Apple PyTorch build for this machine.
+    run: [uv, pip, install, --python, "${{ os == 'windows' ? '.venv/Scripts/python.exe' : '.venv/bin/python' }}",
+          --torch-backend, auto, unsloth]
+  - name: Set up Studio
+    # Studio keeps its state under ~/.unsloth; point HOME at the install
+    # folder so it never touches another copy on this machine.
+    run: ["${{ os == 'windows' ? '.venv/Scripts/unsloth.exe' : '.venv/bin/unsloth' }}", studio, update]
+    env:
+      HOME: ${{ install_dir }}/home
+      USERPROFILE: ${{ install_dir }}/home
+
+update:
+  reuse: install
+
+binary: '${{ os == "windows" ? ".venv/Scripts/unsloth.exe" : ".venv/bin/unsloth" }}'
+
+launch:
+  # --no-cloudflare: never open a public tunnel; llbox's gateway is the way in.
+  run: ["${{ binary }}", studio, --host, 127.0.0.1, --port, "${{ port }}", --no-cloudflare]
+  env:
+    HOME: ${{ install_dir }}/home
+    USERPROFILE: ${{ install_dir }}/home
+  health:
+    http: http://127.0.0.1:${{ port }}/
+  ready_timeout: 5m
+
+mount:
+  path: unsloth
+  websocket: true
+  # Studio's frontend uses absolute paths, so it needs its own host name
+  # (<name>.<base_domain>); set network.base_domain to use it from a browser.
+  ui: subdomain
+
+lifecycle:
+  prefer: stop
+  stop: { signal: TERM, grace: 20s }
+
+panels:
+  - { widget: gpu }
+  - { widget: logs, size: full }
