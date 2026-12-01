@@ -263,11 +263,17 @@ func TestModelRoutes(t *testing.T) {
 	if !strings.Contains(string(b), "include_usage") {
 		t.Fatalf("include_usage not added: %s", b)
 	}
-	time.Sleep(50 * time.Millisecond)
+	// Metrics are recorded when the response body is closed, which can trail
+	// the client seeing EOF: wait for the third request instead of sleeping.
 	var stat Stat
-	for _, s := range e.gw.Metrics().Snapshot() {
-		if s.Target == "Qwen-9B" {
-			stat = s
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		for _, s := range e.gw.Metrics().Snapshot() {
+			if s.Target == "Qwen-9B" {
+				stat = s
+			}
+		}
+		if stat.Requests >= 3 {
+			break
 		}
 	}
 	if stat.Requests != 3 || stat.TokensIn != 5+5+7 || stat.TokensOut != 3+3+2 {

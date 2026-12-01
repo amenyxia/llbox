@@ -37,9 +37,18 @@ func (g Grants) AllowsModel(id string) bool { return matchAny(g.Models, id) }
 // AllowsMount reports whether name matches one of the mount patterns.
 func (g Grants) AllowsMount(name string) bool { return matchAny(g.Mounts, name) }
 
-// AllowsNode reports whether name is permitted; no node patterns means all.
-func (g Grants) AllowsNode(name string) bool {
-	return len(g.Nodes) == 0 || matchAny(g.Nodes, name)
+// AllowsNode reports whether a node known by any of names (its name, its
+// id) is permitted; no node patterns means all.
+func (g Grants) AllowsNode(names ...string) bool {
+	if len(g.Nodes) == 0 {
+		return true
+	}
+	for _, n := range names {
+		if n != "" && matchAny(g.Nodes, n) {
+			return true
+		}
+	}
+	return false
 }
 
 // APIKey is the stored (non-secret) description of a key.

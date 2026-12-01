@@ -266,10 +266,25 @@ func (m *meshRemote) live(ctx context.Context) []remotePeer {
 	return out
 }
 
+// reachable is live filtered to the nodes p may target (nil p: all).
+func (m *meshRemote) reachable(ctx context.Context, p *auth.Principal) []remotePeer {
+	all := m.live(ctx)
+	if p == nil || p.Grants == nil || len(p.Grants.Nodes) == 0 {
+		return all
+	}
+	var out []remotePeer
+	for _, rp := range all {
+		if p.AllowsNode(rp.peer.Name, rp.peer.ID) {
+			out = append(out, rp)
+		}
+	}
+	return out
+}
+
 // PickModel prefers, in order: a node that already has the model loaded
 // (least busy first; this node wins ties), then this node if it has the
 // route, then the least busy node that can load it. Never last-write-wins.
-func (m *meshRemote) PickModel(ctx context.Context, model, proto string, local bool) string {
+func (m *meshRemote) PickModel(ctx context.Context, p *auth.Principal, model, proto string, local bool) string {
 	if m.n.mesh.Revoked() {
 		return ""
 	}
@@ -292,7 +307,7 @@ func (m *meshRemote) PickModel(ctx context.Context, model, proto string, local b
 		busy   int
 	}
 	var cands []cand
-	for _, rp := range m.live(ctx) {
+	for _, rp := range m.reachable(ctx, p) {
 		for _, dm := range rp.desc.Models {
 			if dm.Model != model || !speaks(dm.Protocols, proto) {
 				continue
@@ -333,12 +348,12 @@ func speaks(protos []string, p string) bool {
 
 // PickMount serves locally when the install is here; otherwise a node
 // where it runs, else any node that has it.
-func (m *meshRemote) PickMount(ctx context.Context, name string, local bool) string {
+func (m *meshRemote) PickMount(ctx context.Context, p *auth.Principal, name string, local bool) string {
 	if local || m.n.mesh.Revoked() {
 		return ""
 	}
 	best, bestRunning := "", false
-	for _, rp := range m.live(ctx) {
+	for _, rp := range m.reachable(ctx, p) {
 		for _, dm := range rp.desc.Mounts {
 			if dm.Name == name && (best == "" || dm.Running && !bestRunning) {
 				best, bestRunning = rp.peer.ID, dm.Running
@@ -349,9 +364,9 @@ func (m *meshRemote) PickMount(ctx context.Context, name string, local bool) str
 }
 
 // Models lists other nodes' model routes.
-func (m *meshRemote) Models(ctx context.Context) []gateway.ModelRoute {
+func (m *meshRemote) Models(ctx context.Context, p *auth.Principal) []gateway.ModelRoute {
 	var out []gateway.ModelRoute
-	for _, rp := range m.live(ctx) {
+	for _, rp := range m.reachable(ctx, p) {
 		for _, dm := range rp.desc.Models {
 			out = append(out, gateway.ModelRoute{Model: dm.Model, Name: dm.Model, Install: dm.Install, Protocols: dm.Protocols})
 		}

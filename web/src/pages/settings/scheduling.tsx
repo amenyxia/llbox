@@ -92,7 +92,7 @@ function DryRun() {
       <CardBody className="space-y-3">
         <div className="flex flex-wrap gap-2">
           <div className="min-w-56 flex-1">
-            <Select value={id} onChange={setId} placeholder="Choose a model…" options={(models.data ?? []).map((x) => ({ value: x.id, label: x.name || x.id }))} />
+            <Select aria-label="Model to try" value={id} onChange={setId} placeholder="Choose a model…" options={(models.data ?? []).map((x) => ({ value: x.id, label: x.name || x.id }))} />
           </div>
           <Button variant="outline" disabled={!id} loading={m.isPending} onClick={() => m.mutate()}>
             Explain

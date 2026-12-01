@@ -54,13 +54,14 @@ export function TasksPanel() {
       <div className="flex flex-wrap gap-2">
         <div className="w-40">
           <Select
+            aria-label="Status"
             value={status}
             onChange={setStatus}
             options={[{ value: "all", label: "Any status" }, ...Object.entries(STATUS).map(([value, s]) => ({ value, label: s.label }))]}
           />
         </div>
         <div className="w-40">
-          <Select value={kind} onChange={setKind} options={[{ value: "all", label: "Any kind" }, ...kinds.map((k) => ({ value: k, label: kindLabel(k) }))]} />
+          <Select aria-label="Kind" value={kind} onChange={setKind} options={[{ value: "all", label: "Any kind" }, ...kinds.map((k) => ({ value: k, label: kindLabel(k) }))]} />
         </div>
       </div>
       <Card>

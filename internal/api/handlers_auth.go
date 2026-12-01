@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/amenyxia/llbox/internal/auth"
@@ -52,6 +53,10 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 		}
 		httpx.SetActor(r, "anonymous", "", name)
 		httpx.SetSummary(r, "failed sign-in")
+		if errors.Is(err, auth.ErrInvalidCredentials) {
+			httpx.WriteError(w, http.StatusUnauthorized, "invalid_credentials", "Wrong username or password.")
+			return
+		}
 		a.writeAuthErr(w, err)
 		return
 	}

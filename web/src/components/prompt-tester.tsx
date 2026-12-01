@@ -31,7 +31,7 @@ export function PromptTester({ models, defaultModel, compact }: { models: string
   const [prompt, setPrompt] = useState("Write a haiku about a small server humming at night.");
   const run = useMutation({
     mutationFn: (benchmark: boolean) =>
-      api.post<PromptResult>(`/models/${seg(model)}/prompt`, benchmark ? { benchmark: true } : { prompt, max_tokens: 256 }),
+      api.post<PromptResult>(`/models/${seg(model)}/prompt`, benchmark ? { benchmark: true } : { prompt, max_tokens: 2048 }),
   });
   const r = run.data;
   return (
@@ -77,7 +77,16 @@ export function PromptTester({ models, defaultModel, compact }: { models: string
               <p className="mt-1 whitespace-pre-wrap">{r.reasoning}</p>
             </details>
           ) : null}
-          <p className="text-[13.5px] leading-relaxed whitespace-pre-wrap">{r.text || <span className="text-muted">(empty reply)</span>}</p>
+          <p className="text-[13.5px] leading-relaxed whitespace-pre-wrap">
+            {r.text ||
+              (run.variables ? (
+                <span className="text-muted">A speed test stops after a short answer, so there may be no visible reply.</span>
+              ) : r.reasoning ? (
+                <span className="text-muted">The model used up its answer length while still thinking. Open “Thinking” to see how far it got.</span>
+              ) : (
+                <span className="text-muted">(empty reply)</span>
+              ))}
+          </p>
         </div>
       ) : null}
     </div>

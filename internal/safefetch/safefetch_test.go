@@ -58,7 +58,7 @@ func TestGet(t *testing.T) {
 		case "/404":
 			http.NotFound(w, r)
 		case "/slow":
-			time.Sleep(2 * time.Second)
+			<-r.Context().Done() // hold until the client gives up
 		case "/redir-ok":
 			http.Redirect(w, r, "/ok", http.StatusFound)
 		case "/redir-http":

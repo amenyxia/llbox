@@ -105,5 +105,6 @@ func (a *API) meshForward(w http.ResponseWriter, r *http.Request, p *auth.Princi
 		return
 	}
 	httpx.SetOp(r, "mesh.forward", r.PathValue("node"))
+	extendWrite(w, loadTimeout) // e.g. a model load on the other node
 	a.d.Mesh.Forward(w, r, r.PathValue("node"), rest, p)
 }

@@ -140,6 +140,7 @@ func (a *API) load(w http.ResponseWriter, r *http.Request, j *loader.Job, wait b
 		return
 	}
 	if wait {
+		extendWrite(w, loadTimeout)
 		plan, x, err := a.d.Loader.Ensure(ctx, j)
 		if err != nil {
 			a.writeLoadErr(w, err, plan)

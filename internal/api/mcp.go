@@ -48,6 +48,11 @@ func (a *API) MCPHandler(version string) http.Handler {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="llbox"`)
 			return
 		}
+		if !a.nodeAllowed(w, p) {
+			return
+		}
+		// Tool calls may load a model or wait for an action.
+		extendWrite(w, loadTimeout)
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, mcpMaxBody))
 		if err != nil {
 			writeRPC(w, rpcResponse{ID: nil, Error: &rpcError{Code: -32600, Message: "request too large"}})

@@ -13,6 +13,7 @@ export function Select({
   className,
   id,
   disabled,
+  "aria-label": ariaLabel,
 }: {
   value: string | undefined;
   onChange: (v: string) => void;
@@ -21,11 +22,13 @@ export function Select({
   className?: string;
   id?: string;
   disabled?: boolean;
+  "aria-label"?: string;
 }) {
   return (
     <S.Root value={value || undefined} onValueChange={onChange} disabled={disabled}>
       <S.Trigger
         id={id}
+        aria-label={ariaLabel}
         className={cn(
           "inline-flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-line bg-surface px-3 text-left",
           "hover:border-line-strong focus:border-accent focus:ring-3 focus:ring-accent/15 focus:outline-none data-[placeholder]:text-faint disabled:opacity-60",

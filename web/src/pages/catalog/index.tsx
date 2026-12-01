@@ -7,7 +7,7 @@ import { useCan } from "@/lib/auth";
 import { useInstalls } from "@/lib/queries";
 import type { Recipe } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonClass } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Empty, PageHeader, Skeleton } from "@/components/ui/misc";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -24,7 +24,8 @@ export function CatalogPage() {
   const [source, setSource] = useState("all");
   const all = q.data ?? [];
   const sources = useMemo(() => [...new Set(all.map((r) => r.source))], [all]);
-  const shown = source === "all" ? all : all.filter((r) => r.source === source);
+  const rank = (x: string) => (x === "builtin" ? 0 : 1);
+  const shown = (source === "all" ? all : all.filter((r) => r.source === source)).slice().sort((a, b) => rank(a.source) - rank(b.source) || a.source.localeCompare(b.source) || a.name.localeCompare(b.name));
 
   return (
     <>
@@ -59,7 +60,8 @@ export function CatalogPage() {
       ) : (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {shown.map((r) => {
-            const have = installs.filter((i) => i.recipe_id === r.id);
+            // Only count an install as "this" recipe when it came from the same kind of source.
+            const have = installs.filter((i) => i.recipe_id === r.id && (r.source === "builtin") === (i.recipe_source === "builtin"));
             return (
               <Card key={`${r.source}/${r.id}`} className="flex flex-col p-4">
                 <div className="flex items-start gap-3">
@@ -89,9 +91,7 @@ export function CatalogPage() {
                     </Button>
                   ) : null}
                   {have.length ? (
-                    <Link to="/engines/$id" params={{ id: have[0].id }}>
-                      <Button variant="ghost" tabIndex={-1}>Open <ArrowRight /></Button>
-                    </Link>
+                    <Link to="/engines/$id" params={{ id: have[0].id }} className={buttonClass("ghost")}>Open <ArrowRight /></Link>
                   ) : null}
                   {r.homepage ? (
                     <a href={r.homepage} target="_blank" rel="noopener noreferrer" className="ml-auto inline-flex items-center gap-1 text-xs text-muted hover:text-fg">

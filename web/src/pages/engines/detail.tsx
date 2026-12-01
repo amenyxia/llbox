@@ -288,10 +288,10 @@ function Overview({ id }: { id: string }) {
                     description={p.hidden ? "Hidden" : p.pinned ? "Shown on Home" : undefined}
                     actions={
                       <>
-                        <Button size="icon-sm" variant="ghost" aria-label="Move up" disabled={idx === 0} onClick={() => move(idx, -1)}><ArrowUp /></Button>
-                        <Button size="icon-sm" variant="ghost" aria-label="Move down" disabled={idx === draft.length - 1} onClick={() => move(idx, 1)}><ArrowDown /></Button>
-                        <Button size="icon-sm" variant="ghost" aria-label={p.hidden ? "Show panel" : "Hide panel"} onClick={() => patch(idx, { hidden: !p.hidden })}>{p.hidden ? <EyeOff /> : <Eye />}</Button>
-                        <Button size="icon-sm" variant="ghost" aria-label={p.pinned ? "Unpin from Home" : "Pin to Home"} onClick={() => patch(idx, { pinned: !p.pinned })}>{p.pinned ? <Pin className="text-accent" /> : <PinOff />}</Button>
+                        <Button size="icon-sm" variant="ghost" aria-label={`Move ${panelTitle(p)} up`} disabled={idx === 0} onClick={() => move(idx, -1)}><ArrowUp /></Button>
+                        <Button size="icon-sm" variant="ghost" aria-label={`Move ${panelTitle(p)} down`} disabled={idx === draft.length - 1} onClick={() => move(idx, 1)}><ArrowDown /></Button>
+                        <Button size="icon-sm" variant="ghost" aria-label={`${p.hidden ? "Show" : "Hide"} ${panelTitle(p)}`} onClick={() => patch(idx, { hidden: !p.hidden })}>{p.hidden ? <EyeOff /> : <Eye />}</Button>
+                        <Button size="icon-sm" variant="ghost" aria-label={`${p.pinned ? "Unpin" : "Pin"} ${panelTitle(p)} ${p.pinned ? "from" : "to"} Home`} onClick={() => patch(idx, { pinned: !p.pinned })}>{p.pinned ? <Pin className="text-accent" /> : <PinOff />}</Button>
                       </>
                     }
                   />
@@ -436,7 +436,9 @@ function InstallTab({ id }: { id: string }) {
             {inputs.length ? (
               <dl className="divide-y divide-line">
                 {inputs.map(([k, v]) => (
-                  <Row key={k} label={k}>{typeof v === "object" ? JSON.stringify(v) : String(v)}</Row>
+                  <Row key={k} label={k.replace(/[_-]+/g, " ").replace(/^./, (c) => c.toUpperCase())}>
+                    {typeof v === "object" ? JSON.stringify(v) : typeof v === "boolean" ? (v ? "Yes" : "No") : String(v)}
+                  </Row>
                 ))}
               </dl>
             ) : (

@@ -591,7 +591,7 @@ code{display:block;padding:.6rem .75rem;background:#eceff2;border-radius:6px;wor
 </style></head><body>
 <h1>{{.Heading}}</h1>
 {{if .Body}}<p>{{.Body}}</p>{{end}}
-{{if .Link}}<p>Paste this link into llbox &rarr; Engines &rarr; Import:</p><code>{{.Link}}</code>
+{{if .Link}}<p>Paste this link into llbox &rarr; Catalog &rarr; Import:</p><code>{{.Link}}</code>
 <p class="dim">{{.Detail}}</p>{{end}}
 <p class="dim">llbox &middot; shared by a node owner. Nothing here runs until you review and confirm it in llbox.</p>
 </body></html>`))
@@ -627,7 +627,7 @@ func (a *API) serveShare(w http.ResponseWriter, r *http.Request) {
 	httpx.SetPath(r, "/s/{token}")
 	if !a.shareLimit.Allow(httpx.Info(r).ClientIP) {
 		w.Header().Set("Retry-After", "2")
-		fail(http.StatusTooManyRequests, "rate_limited", "too many requests")
+		fail(http.StatusTooManyRequests, "rate_limited", "Too many requests. Try again in a moment.")
 		return
 	}
 	token := r.PathValue("token")
@@ -635,10 +635,10 @@ func (a *API) serveShare(w http.ResponseWriter, r *http.Request) {
 	rec, err := a.d.Shares.Open(r.Context(), token, count)
 	switch {
 	case errors.Is(err, share.ErrNotFound):
-		fail(http.StatusNotFound, "not_found", "no such share link")
+		fail(http.StatusNotFound, "not_found", "There is no such share link.")
 		return
 	case errors.Is(err, share.ErrGone):
-		fail(http.StatusGone, "gone", "this share link has expired, been revoked or reached its download limit")
+		fail(http.StatusGone, "gone", "This share link has expired, been revoked or reached its download limit.")
 		return
 	case err != nil:
 		a.log.Error("share open", "err", err)

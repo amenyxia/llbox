@@ -106,6 +106,11 @@ func (l *Loader) StartRequest(m *models.Model, cat *params.Catalog, eff []models
 		if err != nil {
 			return req, &models.ValidationError{Field: "files", Message: err.Error()}
 		}
+		// Refuse up front: the engine would only fail later with a wall of log.
+		if st, err := os.Stat(p); err != nil || st.IsDir() {
+			return req, &models.ValidationError{Message: fmt.Sprintf(
+				"%s can't load: its file %s isn't in the models folder (moved or deleted?). Fix the model's file list or download it again.", m.ID, f.Path)}
+		}
 		switch {
 		case f.Role == models.RoleModel && req.Model.Path == "":
 			req.Model.Path = p

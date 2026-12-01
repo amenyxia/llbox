@@ -5,8 +5,8 @@ import { Boxes, Cpu, Download, Gauge, ListChecks, MemoryStick, Play, Server, Sto
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
 import { useCan, useMe } from "@/lib/auth";
-import { isLive, useHardware, useInstalls, useInstances, useModels, useScheduler, useSystem, useTasks } from "@/lib/queries";
-import type { Hardware, Instance, SchedulerState, Stat } from "@/lib/types";
+import { isLive, useSystem, useTasks } from "@/lib/queries";
+import type { Hardware, Install, Instance, Model, SchedulerState, Stat } from "@/lib/types";
 import { formatBytes, formatDuration, formatNumber, timeAgo } from "@/lib/utils";
 import { Badge, StatusDot } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -314,15 +314,22 @@ export function HomePage() {
   const sys = useSystem();
   const canModels = useCan("models.read");
   const canInstalls = useCan("installs.read");
-  const sched = useScheduler();
-  const instances = useInstances();
-  const hw = useHardware();
-  const installs = useInstalls();
-  const models = useModels();
+  const canSystem = useCan("system.read");
+  // Same query keys as the shared hooks, but only asked for when the account may read them.
+  const sched = useQuery({ queryKey: ["scheduler"], queryFn: () => api.get<SchedulerState>("/scheduler"), refetchInterval: 15_000, enabled: canModels });
+  const instances = useQuery({
+    queryKey: ["instances"],
+    queryFn: async () => (await api.get<{ instances: Instance[] }>("/instances")).instances,
+    refetchInterval: 15_000,
+    enabled: canModels,
+  });
+  const hw = useQuery({ queryKey: ["status", "hardware"], queryFn: () => api.get<Hardware>("/system/hardware"), staleTime: 5 * 60_000, enabled: canSystem });
+  const installs = useQuery({ queryKey: ["installs"], queryFn: async () => (await api.get<{ installs: Install[] }>("/installs")).installs, enabled: canInstalls });
+  const models = useQuery({ queryKey: ["models", ""], queryFn: async () => (await api.get<{ models: Model[] }>("/models")).models, enabled: canModels });
 
   const live = useMemo(() => (instances.data ?? []).filter(isLive), [instances.data]);
   const name = me.account?.username ?? me.key?.name ?? "";
-  const loading = sched.isLoading || installs.isLoading;
+  const loading = (canModels && sched.isLoading) || (canInstalls && installs.isLoading);
   const empty = canInstalls && !installs.isLoading && (installs.data?.length ?? 0) === 0;
   const noModels = canModels && !models.isLoading && (models.data?.length ?? 0) === 0;
 

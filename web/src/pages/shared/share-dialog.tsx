@@ -188,6 +188,12 @@ function LinkTab({ kind, installId, modelId, withModels }: { kind: ShareKind; in
           <TriangleAlert className="mt-0.5 size-4 shrink-0" />
           <span>This link is shown only once. Copy it now. You can turn it off any time under Access → Shared links.</span>
         </p>
+        {isLocalOnly(made.url) ? (
+          <p className="text-[13px] text-muted">
+            This address only works on this computer. To share with other people, set <code>network.public_url</code> in
+            config.yaml to the address they reach llbox on.
+          </p>
+        ) : null}
         <Notes notes={made.notes} />
         <Button variant="ghost" onClick={() => setMade(null)}>Make another link</Button>
       </div>
@@ -213,4 +219,14 @@ function LinkTab({ kind, installId, modelId, withModels }: { kind: ShareKind; in
       </Button>
     </div>
   );
+}
+
+/** Whether a link points at a loopback address (unreachable from other machines). */
+function isLocalOnly(url: string): boolean {
+  try {
+    const h = new URL(url).hostname;
+    return h === "localhost" || h === "[::1]" || h.startsWith("127.");
+  } catch {
+    return false;
+  }
 }

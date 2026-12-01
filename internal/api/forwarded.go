@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/amenyxia/llbox/internal/auth"
 	"github.com/amenyxia/llbox/internal/httpx"
@@ -33,4 +34,11 @@ func (a *API) authForwarded(w http.ResponseWriter, r *http.Request, p *auth.Prin
 		return nil, false
 	}
 	return p, true
+}
+
+// extendWrite lifts the llbox port's write timeout (sized for ordinary API
+// calls) for a handler that may legitimately wait up to d, such as a cold
+// model load. The slack covers writing the answer.
+func extendWrite(w http.ResponseWriter, d time.Duration) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(d + 30*time.Second))
 }

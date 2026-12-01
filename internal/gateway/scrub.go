@@ -52,7 +52,7 @@ func (s *scrubber) Read(p []byte) (int, error) {
 	for len(s.out) == 0 {
 		if s.err != nil {
 			if len(s.pend) > 0 {
-				s.out, s.pend = s.replace(s.pend), nil
+				s.out, s.pend = s.process(s.pend, true)
 				break
 			}
 			return 0, s.err
@@ -61,39 +61,60 @@ func (s *scrubber) Read(p []byte) (int, error) {
 		n, err := s.src.Read(buf)
 		s.err = err
 		s.pend = append(s.pend, buf[:n]...)
-		data := s.replace(s.pend)
-		keep := s.partialTail(data)
-		s.out = append(s.out, data[:len(data)-keep]...)
-		s.pend = append(s.pend[:0], data[len(data)-keep:]...)
+		var rest []byte
+		s.out, rest = s.process(s.pend, false)
+		// Only unprocessed input is held back, so replacement text is never
+		// scanned again and the output doesn't depend on read sizes.
+		s.pend = append(s.pend[:0:0], rest...)
 	}
 	n := copy(p, s.out)
 	s.out = s.out[n:]
 	return n, nil
 }
 
-func (s *scrubber) replace(b []byte) []byte {
-	for _, pr := range s.pairs {
-		if bytes.Contains(b, pr[0]) {
-			b = bytes.ReplaceAll(b, pr[0], pr[1])
-		}
-	}
-	return b
-}
-
-// partialTail is the length of the longest suffix of b that is a proper
-// prefix of some search string.
-func (s *scrubber) partialTail(b []byte) int {
-	best := 0
-	for _, pr := range s.pairs {
-		old := pr[0]
-		for k := min(len(old)-1, len(b)); k > best; k-- {
-			if bytes.Equal(b[len(b)-k:], old[:k]) {
-				best = k
+// process replaces matches in raw, scanning left to right. Unless final, it
+// stops at the first position where a match could still begin once more
+// input arrives and returns the input from there as rest.
+func (s *scrubber) process(raw []byte, final bool) (out, rest []byte) {
+	out = make([]byte, 0, len(raw))
+	for i := 0; i < len(raw); {
+		matched, partial := false, false
+		for _, pr := range s.pairs {
+			old := pr[0]
+			if bytes.HasPrefix(raw[i:], old) {
+				out = append(out, pr[1]...)
+				i += len(old)
+				matched = true
 				break
 			}
+			if !final && len(raw)-i < len(old) && bytes.HasPrefix(old, raw[i:]) {
+				partial = true
+			}
+		}
+		if matched {
+			continue
+		}
+		if partial {
+			return out, raw[i:]
+		}
+		// Copy up to the next byte that could start a match.
+		j := i + 1
+		for j < len(raw) && !s.starts(raw[j]) {
+			j++
+		}
+		out = append(out, raw[i:j]...)
+		i = j
+	}
+	return out, nil
+}
+
+func (s *scrubber) starts(c byte) bool {
+	for _, pr := range s.pairs {
+		if pr[0][0] == c {
+			return true
 		}
 	}
-	return best
+	return false
 }
 
 func (s *scrubber) Close() error { return s.src.Close() }

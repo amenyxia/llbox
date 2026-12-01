@@ -99,6 +99,8 @@ export type Instance = {
   pid: number;
   state: "starting" | "ready" | "stopping" | "stopped" | "failed";
   error?: string;
+  /** Last output lines when it failed to start. */
+  output?: string;
   started: string;
   ready?: string;
   freed?: boolean;

@@ -259,7 +259,7 @@ func TestShareLinks(t *testing.T) {
 	body := string(html.Body)
 	if html.Status != 200 || !strings.HasPrefix(html.Header.Get("Content-Type"), "text/html") ||
 		strings.Contains(body, "<b>engine") || !strings.Contains(body, "My &lt;b&gt;engine&lt;/b&gt;") ||
-		!strings.Contains(body, "Engines") || strings.Contains(body, "http://cdn") || strings.Contains(body, "<script") || strings.Contains(body, "src=") {
+		!strings.Contains(body, "Catalog &rarr; Import") || strings.Contains(body, "http://cdn") || strings.Contains(body, "<script") || strings.Contains(body, "src=") {
 		t.Fatalf("landing: %d %s", html.Status, body)
 	}
 	list := owner.get("/api/v2/shares")

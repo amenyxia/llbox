@@ -182,7 +182,8 @@ func ParsePolicy(data []byte) (*Policy, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(p); err != nil && !errors.Is(err, io.EOF) {
-		return nil, err
+		detail := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(err.Error(), "yaml: "), "unmarshal errors:"))
+		return nil, fmt.Errorf("this isn't a valid policy (check the indentation and field names): %s", detail)
 	}
 	if err := p.Validate(); err != nil {
 		return nil, err

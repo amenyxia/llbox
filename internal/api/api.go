@@ -52,7 +52,8 @@ type Deps struct {
 	Config   *config.Config
 	System   func() SystemInfo // snapshot provider
 	Exposure func(r *http.Request) any
-	Log      *slog.Logger // internal errors; nil = slog.Default()
+	Self     func() []string // this node's name and id, for key node grants; nil = unchecked
+	Log      *slog.Logger    // internal errors; nil = slog.Default()
 
 	// Phase 2: engines. Optional so API tests can omit them.
 	Facts     *detect.Cache
@@ -153,6 +154,10 @@ func (a *API) handle(pattern, op string, c auth.Capability, h handlerFunc) {
 		if !ok {
 			return
 		}
+		// Forwarding is checked by the node it reaches.
+		if op != "mesh.forward" && !a.nodeAllowed(w, p) {
+			return
+		}
 		if c == accountOnly {
 			if p.Kind != "account" || forwardedPrincipal(r) != nil {
 				httpx.WriteError(w, http.StatusForbidden, "forbidden", "this endpoint requires a signed-in account, not an API key")
@@ -164,6 +169,15 @@ func (a *API) handle(pattern, op string, c auth.Capability, h handlerFunc) {
 		}
 		h(w, r, p)
 	})
+}
+
+// nodeAllowed refuses keys limited to other nodes (grants.nodes).
+func (a *API) nodeAllowed(w http.ResponseWriter, p *auth.Principal) bool {
+	if a.d.Self == nil || p.AllowsNode(a.d.Self()...) {
+		return true
+	}
+	httpx.WriteError(w, http.StatusForbidden, "forbidden", "this API key may not be used on this computer")
+	return false
 }
 
 // public registers an unauthenticated route.
@@ -286,7 +300,7 @@ func (a *API) writeAuthErr(w http.ResponseWriter, err error) {
 			secs = 1
 		}
 		w.Header().Set("Retry-After", strconv.Itoa(secs))
-		httpx.WriteError(w, http.StatusTooManyRequests, "locked", "too many failed attempts; retry in "+strconv.Itoa(secs)+"s")
+		httpx.WriteError(w, http.StatusTooManyRequests, "locked", "Too many failed attempts. Try again in "+strconv.Itoa(secs)+" seconds.")
 	case errors.As(err, &ve):
 		httpx.WriteError(w, http.StatusBadRequest, "invalid", ve.Error())
 	case errors.Is(err, auth.ErrInvalidCredentials):

@@ -19,6 +19,15 @@ const sizes: Record<Size, string> = {
   "icon-sm": "h-7 w-7 rounded-md",
 };
 
+/** Button styling for elements that aren't buttons (e.g. a router Link). */
+export const buttonClass = (variant: Variant = "secondary", size: Size = "md", className?: string) =>
+  cn(
+    "inline-flex shrink-0 items-center justify-center font-medium whitespace-nowrap transition-[background,filter,color] select-none [&_svg]:size-4 [&_svg]:shrink-0",
+    variants[variant],
+    sizes[size],
+    className,
+  );
+
 export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: Variant;
   size?: Size;

@@ -185,15 +185,18 @@ function TpsWidget({ install }: { install: string }) {
 
 function TesterWidget({ install }: { install: string }) {
   const models = useModels(install);
+  const instances = useInstances();
   if (models.isPending) return <Skeleton className="h-28" />;
   const ids = (models.data ?? []).map((m) => m.id);
+  // Start on a model that is actually loaded, so "Send" works straight away.
+  const loaded = (instances.data ?? []).find((x) => x.install_id === install && isLive(x) && x.model && ids.includes(x.model.id))?.model?.id;
   if (!ids.length)
     return (
       <Note>
         This engine has no models yet. <Link to="/models" className="text-accent underline underline-offset-2">Add a model</Link> to try it out.
       </Note>
     );
-  return <PromptTester models={ids} compact />;
+  return <PromptTester key={loaded ?? ""} models={ids} defaultModel={loaded} compact />;
 }
 
 // ---- models ----

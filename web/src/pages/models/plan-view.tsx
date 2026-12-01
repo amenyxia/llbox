@@ -19,7 +19,7 @@ function Bar({ label, cap, used, need }: { label: string; cap: number; used: num
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 text-xs">
         <span className="font-medium text-fg">{label}</span>
         <span className={cn("tabular", over ? "text-bad" : "text-muted")}>
-          {formatBytes(used + need)} needed of {formatBytes(cap)}
+          {formatBytes(used + need)} of {formatBytes(cap)} in use after loading
         </span>
       </div>
       <div className="relative flex h-2.5 w-full overflow-hidden rounded-full bg-raised">

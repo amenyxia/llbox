@@ -128,13 +128,16 @@ function LimitsTab({ id }: { id: string }) {
   }, [q.data]);
 
   const save = useMutation({
-    mutationFn: () =>
-      api.put(`/keys/${seg(id)}/limits`, {
-        rpm: Number(rpm) || 0,
-        concurrent: Number(conc) || 0,
-        warn_at: warn ? Number(warn) / 100 : 0,
+    mutationFn: () => {
+      if (quotas.some((x) => !(x.max >= 1))) throw new Error("Each quota needs a maximum of at least 1. Remove the quota if you don't want a limit.");
+      if (Number(warn) > 100) throw new Error("“Warn me at” is a percentage between 1 and 100.");
+      return api.put(`/keys/${seg(id)}/limits`, {
+        rpm: Math.max(0, Number(rpm) || 0),
+        concurrent: Math.max(0, Number(conc) || 0),
+        warn_at: warn ? Math.max(0, Number(warn)) / 100 : 0,
         quotas: quotas.map((x) => ({ ...x, target: x.target || undefined })),
-      }),
+      });
+    },
     onSuccess: () => {
       toast.success("Limits saved");
       qc.invalidateQueries({ queryKey: ["keys", "limits", id] });

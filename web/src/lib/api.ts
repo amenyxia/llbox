@@ -80,7 +80,11 @@ export const api = {
 
 /** A readable message for any thrown value. */
 export function errorMessage(e: unknown): string {
-  if (e instanceof ApiError) return e.message || `Request failed (${e.status})`;
+  if (e instanceof ApiError) {
+    const cap = /^missing capability (\S+)$/.exec(e.message ?? "");
+    if (e.status === 403 && cap) return `Your account isn't allowed to do this (it needs the "${cap[1]}" permission). Ask an admin.`;
+    return e.message || `Request failed (${e.status})`;
+  }
   if (e instanceof Error) return e.message;
   return String(e);
 }

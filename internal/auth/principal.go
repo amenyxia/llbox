@@ -12,6 +12,12 @@ type Principal struct {
 	Grants    *Grants // when Kind == "key"
 }
 
+// AllowsNode reports whether the principal may target the node known by
+// names (name, id). Only keys can be limited to nodes.
+func (p *Principal) AllowsNode(names ...string) bool {
+	return p != nil && (p.Grants == nil || p.Grants.AllowsNode(names...))
+}
+
 // Can reports whether the principal holds capability c.
 func (p *Principal) Can(c Capability) bool {
 	return p != nil && p.Caps.Has(c)

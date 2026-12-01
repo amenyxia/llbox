@@ -63,6 +63,7 @@ type Instance struct {
 	PID       int       `json:"pid"`
 	State     string    `json:"state"`
 	Error     string    `json:"error,omitempty"`
+	Output    string    `json:"output,omitempty"` // last output lines when it failed to start
 	Started   time.Time `json:"started"`
 	Ready     time.Time `json:"ready,omitzero"`
 	Freed     bool      `json:"freed,omitempty"` // free action ran; process still up
@@ -271,7 +272,8 @@ func (m *Manager) watch(x *Instance, url string, expect int, timeout time.Durati
 	m.mu.Lock()
 	if x.State == StateStarting {
 		if err != nil {
-			x.State, x.Error = StateFailed, err.Error()
+			x.State = StateFailed
+			x.Error, x.Output = startFailure(err)
 		} else {
 			x.State, x.Ready = StateReady, time.Now()
 		}
@@ -300,9 +302,29 @@ func (m *Manager) watch(x *Instance, url string, expect int, timeout time.Durati
 	m.publish(x)
 }
 
+// startFailure turns a start error into a short message for people plus the
+// engine's last output (when it exited on its own).
+func startFailure(err error) (msg, output string) {
+	var ee *proc.ExitedError
+	if !errors.As(err, &ee) {
+		return err.Error(), ""
+	}
+	msg = "The engine stopped while starting"
+	if ee.Exit != nil {
+		msg += " (" + ee.Exit.Error() + ")"
+	}
+	if r := ee.Reason(); r != "" {
+		msg += ": " + r
+	} else {
+		msg += "."
+	}
+	return msg, strings.Join(ee.Tail, "\n")
+}
+
 func (m *Manager) fail(x *Instance, err error) error {
+	msg, output := startFailure(err)
 	m.mu.Lock()
-	x.State, x.Error = StateFailed, err.Error()
+	x.State, x.Error, x.Output = StateFailed, msg, output
 	m.mu.Unlock()
 	m.publish(x)
 	return err

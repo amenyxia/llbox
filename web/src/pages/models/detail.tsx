@@ -189,9 +189,10 @@ export function ModelDetailPage({ id }: { id: string }) {
   const del = useMutation({
     mutationFn: () => api.del(`/models/${seg(id)}`),
     onSuccess: () => {
+      navigate({ to: "/models" });
+      qc.removeQueries({ queryKey: ["models", "one", id] });
       qc.invalidateQueries({ queryKey: ["models"] });
       toast.success(`Deleted ${id}`);
-      navigate({ to: "/models" });
     },
     onError: (e) => toast.error("Couldn't delete the model", { description: errorMessage(e) }),
   });
@@ -246,7 +247,17 @@ export function ModelDetailPage({ id }: { id: string }) {
               <Badge key={t}>{t}</Badge>
             ))}
           </div>
-          {run.state === "failed" && run.instance?.error ? <p className="mt-2 text-[13px] text-bad">{run.instance.error}</p> : null}
+          {run.state === "failed" && run.instance?.error ? (
+            <div className="mt-2 max-w-3xl space-y-1">
+              <p className="text-[13px] text-bad">{run.instance.error}</p>
+              {run.instance.output ? (
+                <details className="text-xs text-muted">
+                  <summary className="cursor-pointer select-none">Show the engine's output</summary>
+                  <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md bg-raised p-2 font-mono text-[11px] text-fg">{run.instance.output}</pre>
+                </details>
+              ) : null}
+            </div>
+          ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <LoadButton modelId={id} size="md" />

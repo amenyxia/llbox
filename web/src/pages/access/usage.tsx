@@ -34,9 +34,11 @@ export function UsagePanel() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end gap-3">
-        <div className="w-56">
-          <label className="mb-1 block text-xs text-muted">Count</label>
-          <Select value={unit} onChange={setUnit} options={UNITS.map((u) => ({ value: u.value, label: u.label }))} />
+        <div className="w-full sm:w-72">
+          <label htmlFor="u-unit" className="mb-1 block text-xs text-muted">
+            Measure
+          </label>
+          <Select id="u-unit" value={unit} onChange={setUnit} options={UNITS.map((u) => ({ value: u.value, label: u.label }))} />
         </div>
         <div>
           <label htmlFor="u-from" className="mb-1 block text-xs text-muted">

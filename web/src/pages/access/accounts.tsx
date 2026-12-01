@@ -33,7 +33,7 @@ export function AccountsPanel() {
   const qc = useQueryClient();
   const accounts = useQuery({ queryKey: ["accounts"], queryFn: async () => (await api.get<{ accounts: Account[] }>("/accounts")).accounts });
   const roles = useRoles();
-  const [dlg, setDlg] = useState<{ kind: "create" } | { kind: "role" | "password"; acc: Account } | null>(null);
+  const [dlg, setDlg] = useState<{ kind: "create" } | { kind: "role" | "password" | "delete"; acc: Account } | null>(null);
 
   const patch = useMutation({
     mutationFn: ({ id, body }: { id: string; body: { role?: string; disabled?: boolean } }) => api.patch(`/accounts/${seg(id)}`, body),
@@ -113,12 +113,9 @@ export function AccountsPanel() {
                               {a.disabled ? "Enable account" : "Disable account"}
                             </MenuItem>
                             <MenuSeparator />
-                            <ConfirmItem
-                              disabled={self}
-                              title={`Delete ${a.username}?`}
-                              description="Their account, sessions and API keys are removed for good."
-                              onConfirm={() => del.mutateAsync(a.id)}
-                            />
+                            <MenuItem danger disabled={self} icon={<Trash2 />} onSelect={() => setDlg({ kind: "delete", acc: a })}>
+                              Delete account
+                            </MenuItem>
                           </MenuContent>
                         </Menu>
                       </td>
@@ -135,42 +132,49 @@ export function AccountsPanel() {
         {dlg?.kind === "create" ? <CreateAccount roles={roles.data ?? []} onDone={() => setDlg(null)} /> : null}
         {dlg?.kind === "role" ? <ChangeRole acc={dlg.acc} roles={roles.data ?? []} onDone={() => setDlg(null)} /> : null}
         {dlg?.kind === "password" ? <ResetPassword acc={dlg.acc} onDone={() => setDlg(null)} /> : null}
+        {dlg?.kind === "delete" ? (
+          <DeleteAccount
+            acc={dlg.acc}
+            onDelete={() => del.mutateAsync(dlg.acc.id)}
+            onDone={() => setDlg(null)}
+          />
+        ) : null}
       </Dialog>
     </div>
   );
 }
 
-/** A menu item that opens a confirmation (the menu closes first, so the dialog is its own tree). */
-function ConfirmItem({ title, description, onConfirm, disabled }: { title: string; description: string; onConfirm: () => Promise<unknown>; disabled?: boolean }) {
-  const [open, setOpen] = useState(false);
+function DeleteAccount({ acc, onDelete, onDone }: { acc: Account; onDelete: () => Promise<unknown>; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
   return (
-    <>
-      <MenuItem danger disabled={disabled} icon={<Trash2 />} onSelect={() => setOpen(true)}>
-        Delete account
-      </MenuItem>
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent
-          title={title}
-          description={description}
-          footer={
-            <>
-              <Button variant="ghost" onClick={() => setOpen(false)}>
-                Cancel
-              </Button>
-              <Button
-                variant="danger"
-                onClick={async () => {
-                  await onConfirm();
-                  setOpen(false);
-                }}
-              >
-                Delete
-              </Button>
-            </>
-          }
-        />
-      </Dialog>
-    </>
+    <DialogContent
+      title={`Delete ${acc.username}?`}
+      description="Their account, sessions and API keys are removed for good."
+      footer={
+        <>
+          <Button variant="ghost" onClick={onDone}>
+            Cancel
+          </Button>
+          <Button
+            variant="danger"
+            loading={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await onDelete();
+                onDone();
+              } catch {
+                /* the mutation already toasted the error */
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            Delete
+          </Button>
+        </>
+      }
+    />
   );
 }
 
@@ -235,6 +239,7 @@ function ChangeRole({ acc, roles, onDone }: { acc: Account; roles: Role[]; onDon
   return (
     <DialogContent
       title={`Change role for ${acc.username}`}
+      description="Their permissions change the next time they use llbox."
       footer={
         <>
           <Button variant="ghost" onClick={onDone}>

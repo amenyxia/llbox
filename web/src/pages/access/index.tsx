@@ -10,6 +10,7 @@ import { UsagePanel } from "./usage";
 
 export function AccessPage() {
   const { me } = useMe();
+  const keys = useCan("keys.manage");
   const accounts = useCan("accounts.manage");
   const usage = useCan("keys.admin");
   const shares = useCan("shares.create");
@@ -17,11 +18,13 @@ export function AccessPage() {
   return (
     <div>
       <PageHeader title="Access" description="Who and what can use this node: API keys for apps, accounts for people, and your own sign-ins." />
-      <Tabs defaultValue="keys">
+      <Tabs defaultValue={keys ? "keys" : accounts ? "accounts" : shares ? "shared" : isAccount ? "sessions" : "usage"}>
         <TabsList>
-          <TabsTrigger value="keys">
-            <KeyRound /> API keys
-          </TabsTrigger>
+          {keys ? (
+            <TabsTrigger value="keys">
+              <KeyRound /> API keys
+            </TabsTrigger>
+          ) : null}
           {accounts ? (
             <TabsTrigger value="accounts">
               <Users /> People & roles
@@ -43,9 +46,11 @@ export function AccessPage() {
             </TabsTrigger>
           ) : null}
         </TabsList>
-        <TabsContent value="keys" className="pt-4">
-          <KeysPanel />
-        </TabsContent>
+        {keys ? (
+          <TabsContent value="keys" className="pt-4">
+            <KeysPanel />
+          </TabsContent>
+        ) : null}
         {accounts ? (
           <TabsContent value="accounts" className="pt-4">
             <AccountsPanel />

@@ -254,7 +254,7 @@ export function FileBrowser({
               <tr>
                 <th>Name</th>
                 <th className="text-right">Size</th>
-                <th>Used by</th>
+                <th className="hidden sm:table-cell">Used by</th>
                 <th className="hidden md:table-cell">Modified</th>
                 <th className="w-10" />
               </tr>
@@ -276,9 +276,10 @@ export function FileBrowser({
                         </span>
                       </span>
                     )}
+                    {e.refs?.length ? <div className="mt-1 truncate text-xs text-muted sm:hidden">Used by {e.refs.join(", ")}</div> : null}
                   </td>
                   <td className="text-right whitespace-nowrap tabular text-muted">{formatBytes(e.size)}</td>
-                  <td>
+                  <td className="hidden sm:table-cell">
                     {e.refs?.length ? (
                       <div className="flex flex-wrap gap-1">
                         {e.refs.slice(0, 3).map((id) => (

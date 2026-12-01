@@ -72,9 +72,12 @@ func modelAllowed(p *auth.Principal, model, proto string) bool {
 func (g *Gateway) listModels(w http.ResponseWriter, r *http.Request, proto string, p *auth.Principal) {
 	var out []protocol.ModelInfo
 	seen := map[string]bool{}
-	list := g.routes.get(r.Context()).Models
+	var list []ModelRoute
+	if g.selfAllowed(p) {
+		list = g.routes.get(r.Context()).Models
+	}
 	if g.d.Remote != nil && forwarded(r.Context()) == nil {
-		list = append(list, g.d.Remote.Models(r.Context())...)
+		list = append(list, g.d.Remote.Models(r.Context(), p)...)
 	}
 	for _, m := range list {
 		if !seen[m.Model] && m.speaks(proto) && modelAllowed(p, m.Model, proto) {
@@ -121,8 +124,9 @@ func (g *Gateway) serveModel(w http.ResponseWriter, r *http.Request, proto strin
 	// Unknown and forbidden models get the same answer, so keys can't probe
 	// which models exist.
 	mr, ok := g.routes.model(ctx, route.Model)
+	ok = ok && g.selfAllowed(p) // a key limited to other nodes can't use this one
 	if g.d.Remote != nil && forwarded(ctx) == nil && modelAllowed(p, route.Model, proto) {
-		if node := g.d.Remote.PickModel(ctx, route.Model, proto, ok && mr.speaks(proto)); node != "" {
+		if node := g.d.Remote.PickModel(ctx, p, route.Model, proto, ok && mr.speaks(proto)); node != "" {
 			g.d.Remote.Forward(w, r, node, r.URL.Path, body, p)
 			return
 		}

@@ -233,6 +233,7 @@ func (a *API) runAction(w http.ResponseWriter, r *http.Request, p *auth.Principa
 		httpx.WriteJSON(w, http.StatusAccepted, map[string]any{"task": t})
 		return
 	}
+	extendWrite(w, actionWait)
 	timer := time.NewTimer(actionWait)
 	defer timer.Stop()
 	select {

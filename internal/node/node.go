@@ -194,6 +194,7 @@ func Open(ctx context.Context, dataDir, version string, stderr io.Writer) (*Node
 		Auth: n.auth, Models: n.models, Installer: n.installer,
 		Runtime: gateway.LoaderRuntime(n.loader), Meter: n.meter, Pricing: n.pricing, Catalog: n.catalog,
 		Remote: n.meshRemote, Config: n.Config, Log: n.Log,
+		Self: func() []string { return []string{n.mesh.Name(), n.mesh.ID.ID} },
 	})
 
 	n.shares = share.NewStore(n.db, n.mesh.ID.ID, n.mesh.Clock.Stamp)
@@ -287,6 +288,7 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 		Config:     n.Config,
 		System:     n.systemInfo,
 		Exposure:   n.exposure,
+		Self:       func() []string { return []string{n.mesh.Name(), n.mesh.ID.ID} },
 		Log:        n.Log,
 		Facts:      n.facts,
 		Catalog:    n.catalog,

@@ -77,7 +77,8 @@ export function RequestsPanel() {
     refetchInterval: auto ? 5000 : false,
   });
   // The admin UI itself makes constant read-only calls; hide those unless asked.
-  const isUiNoise = (e: Entry) => e.port === "llbox" && e.method === "GET" && e.path.startsWith("/api/v2/") && e.status < 400;
+  // Background sync between linked nodes is noise too.
+  const isUiNoise = (e: Entry) => e.status < 400 && ((e.method === "GET" && e.port === "llbox" && e.path.startsWith("/api/v2/")) || e.path.startsWith("/mesh/"));
   const all = query.data ?? [];
   const rows = hideUi ? all.filter((e) => !isUiNoise(e)) : all;
 
@@ -92,10 +93,11 @@ export function RequestsPanel() {
       >
         <div className="relative min-w-48 flex-1 sm:max-w-72">
           <Search className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-faint" />
-          <Input aria-label="Search requests" className="pl-8" placeholder="Search who, what or which model" value={text} onChange={(e) => setText(e.target.value)} onBlur={() => setQ(text.trim())} />
+          <Input aria-label="Search requests" className="pl-8" placeholder="Search requests" value={text} onChange={(e) => setText(e.target.value)} onBlur={() => setQ(text.trim())} />
         </div>
         <div className="w-36">
           <Select
+            aria-label="Time range"
             value={range}
             onChange={setRange}
             options={[
@@ -108,6 +110,7 @@ export function RequestsPanel() {
         </div>
         <div className="w-36">
           <Select
+            aria-label="Who"
             value={actor}
             onChange={setActor}
             options={[
@@ -120,6 +123,7 @@ export function RequestsPanel() {
         </div>
         <div className="w-36">
           <Select
+            aria-label="Port"
             value={port}
             onChange={setPort}
             options={[
@@ -133,7 +137,7 @@ export function RequestsPanel() {
           <Switch checked={onlyErrors} onChange={setOnlyErrors} label="Only problems" /> Only problems
         </label>
         <label className="flex items-center gap-2 text-[13px]">
-          <Switch checked={hideUi} onChange={setHideUi} label="Hide page lookups" /> Hide page lookups
+          <Switch checked={hideUi} onChange={setHideUi} label="Hide background lookups" /> Hide background lookups
         </label>
         <label className="ml-auto flex items-center gap-2 text-[13px]">
           <Switch checked={auto} onChange={setAuto} label="Auto-refresh" /> Auto-refresh
@@ -150,7 +154,7 @@ export function RequestsPanel() {
           <Empty title="Couldn't load requests">{errorMessage(query.error)}</Empty>
         ) : rows.length === 0 ? (
           <Empty icon={<Globe />} title="No requests match">
-            Every sign-in, API call and model request is recorded here. Try a longer time range, clear the filters, or turn off “Hide page lookups”.
+            Every sign-in, API call and model request is recorded here. Try a longer time range, clear the filters, or turn off “Hide background lookups”.
           </Empty>
         ) : (
           <>

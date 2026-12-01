@@ -80,6 +80,7 @@ type Deps struct {
 	Meter     *usage.Meter
 	Pricing   func() usage.Pricing // nil = free
 	Remote    Remote               // other mesh nodes; nil = this node only
+	Self      func() []string      // this node's name and id, for key node grants; nil = no names
 	Config    *config.Config
 	Log       *slog.Logger
 }

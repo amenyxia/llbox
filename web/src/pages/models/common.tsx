@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Loader2, Play, Square } from "lucide-react";
+import { Loader2, Play, RotateCcw, Square } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, api, errorMessage, seg } from "@/lib/api";
 import { useCan } from "@/lib/auth";
@@ -124,7 +124,11 @@ export function LoadButton({ modelId, size = "sm" }: { modelId: string; size?: "
   const busy = run.state === "loading";
   return (
     <>
-      {run.state === "loaded" || run.state === "idle" || run.state === "failed" || (busy && run.instance) ? (
+      {run.state === "failed" ? (
+        <Button size={size} variant="primary" loading={load.isPending} onClick={() => load.mutate(false)}>
+          <RotateCcw /> Try again
+        </Button>
+      ) : run.state === "loaded" || run.state === "idle" || (busy && run.instance) ? (
         <Button
           size={size}
           variant="outline"

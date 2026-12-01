@@ -37,7 +37,7 @@ export const NAV: { section?: string; items: NavItem[] }[] = [
     section: "Manage",
     items: [
       { to: "/activity", label: "Activity", icon: <Activity /> },
-      { to: "/network", label: "Network", icon: <Network /> },
+      { to: "/network", label: "Network", icon: <Network />, cap: "system.read" },
       { to: "/access", label: "Access", icon: <KeyRound />, cap: "keys.manage" },
       { to: "/settings", label: "Settings", icon: <Settings /> },
     ],
@@ -82,7 +82,8 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
 }
 
 function Brand() {
-  const sys = useSystem();
+  const { can } = useMe();
+  const sys = useSystem(can("system.read"));
   return (
     <Link to="/" className="flex items-center gap-2.5 px-2.5">
       <div className="grid size-7 place-items-center rounded-lg bg-accent text-accent-fg shadow-sm">
@@ -99,7 +100,7 @@ function Brand() {
 /** Loaded models/services with one-click stop. */
 function LoadedPill() {
   const { can } = useMe();
-  const inst = useInstances();
+  const inst = useInstances(can("models.read"));
   const qc = useQueryClient();
   const stop = useMutation({
     mutationFn: (id: string) => api.post(`/instances/${id.split("/").map(seg).join("/")}/stop`),
@@ -151,7 +152,7 @@ function LoadedPill() {
 /** Running background tasks with progress. */
 function TaskIndicator() {
   const { can } = useMe();
-  const tasks = useTasks({ status: "running", limit: 20 });
+  const tasks = useTasks({ status: "running", limit: 20 }, can("installs.read"));
   if (!can("installs.read")) return null;
   const running = tasks.data ?? [];
   return (
@@ -250,9 +251,21 @@ export function Shell() {
   const [drawer, setDrawer] = useState(false);
   const path = useRouterState({ select: (s) => s.location.pathname });
   useEffect(() => setDrawer(false), [path]);
+  useEffect(() => {
+    if (!drawer) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setDrawer(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [drawer]);
 
   return (
     <div className="flex min-h-dvh">
+      <a
+        href="#main"
+        className="sr-only z-50 rounded-lg bg-surface px-3 py-2 shadow-pop focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
+      >
+        Skip to content
+      </a>
       {/* Sidebar (desktop) */}
       <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col gap-6 border-r border-line bg-bg px-3 py-4 lg:flex">
         <Brand />
@@ -299,7 +312,7 @@ export function Shell() {
             <AccountMenu />
           </div>
         </header>
-        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 lg:py-8">
+        <main id="main" tabIndex={-1} className="mx-auto outline-none  w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 lg:py-8">
           <Outlet />
         </main>
       </div>

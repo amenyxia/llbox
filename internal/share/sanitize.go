@@ -47,6 +47,8 @@ var (
 	winDrive   = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
 	// absPathInText finds absolute paths inside prose (notes). The path must
 	// start a word so URLs (https://host/x) are left alone.
+	// homeDir finds a home folder prefix (which names the user) anywhere.
+	homeDir       = regexp.MustCompile(`(?i)(?:/home|/Users|[A-Z]:[\\/](?:Users|Documents and Settings))[\\/][^\\/\s"'` + "`" + `),:\]]+`)
 	absPathInText = regexp.MustCompile("(^|[\\s\"'(\\[=,])((?:~|[A-Za-z]:)?[\\\\/][^\\s\"')\\],]*[\\\\/][^\\s\"')\\],]*|~[^\\s\"')\\],]*)")
 )
 
@@ -147,6 +149,11 @@ func redactTokens(s string) string {
 	return bearerRe.ReplaceAllString(s, "Bearer "+redacted)
 }
 
+// leaks reports whether a short label carries a credential or a local path.
+func leaks(s string) bool {
+	return LooksLikeToken(s) || redactTokens(s) != s || IsAbsPath(s) || homeDir.MatchString(s)
+}
+
 // cleanText redacts credential shapes and absolute paths in free text.
 func cleanText(s string) string {
 	s = redactTokens(s)
@@ -169,16 +176,47 @@ func Sanitize(b *Bundle) []string {
 		b.Recipe = cleaned
 		notes = append(notes, "recipe: credential-like text redacted")
 	}
+	// Recipes are kept working, so paths aren't shortened; only the home
+	// folder (which names the user) is replaced.
+	if cleaned := homeDir.ReplaceAllString(b.Recipe, "~"); cleaned != b.Recipe {
+		b.Recipe = cleaned
+		notes = append(notes, "recipe: home folder paths replaced with ~")
+	}
 	b.Note = cleanText(b.Note)
 	for i := range b.Models {
 		m := &b.Models[i]
 		m.Notes = cleanText(m.Notes)
 		m.Params = cleanParams("model "+m.ID, m.Params, &notes)
+		// Names and tags can't hold "[redacted]": drop what leaks instead.
+		if leaks(m.Name) {
+			m.Name = m.ID
+			notes = append(notes, "model "+m.ID+": name removed (looked like a credential or path)")
+		}
+		if leaks(m.Family) {
+			m.Family = ""
+			notes = append(notes, "model "+m.ID+": family removed (looked like a credential or path)")
+		}
+		tags := m.Tags[:0:0]
+		for _, t := range m.Tags {
+			if leaks(t) {
+				notes = append(notes, "model "+m.ID+": a tag was removed (looked like a credential or path)")
+				continue
+			}
+			tags = append(tags, t)
+		}
+		if len(m.Tags) > 0 {
+			m.Tags = tags
+		}
 		for j := range m.Files {
 			f := &m.Files[j]
 			if strings.ContainsAny(f.Name, `/\`) || IsAbsPath(f.Name) {
 				f.Name = BaseName(f.Name)
 			}
+			if IsAbsPath(f.File) {
+				f.File = BaseName(f.File)
+			}
+			f.File = redactTokens(f.File)
+			f.Repo = redactTokens(f.Repo)
 		}
 	}
 	if len(b.Profiles) > 0 {

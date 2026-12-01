@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -96,22 +97,32 @@ func Exposure(cfg *config.Config, keys []auth.APIKey, view *RequestView, now tim
 	}
 
 	var noExpiry, adminKeys int
+	var noExpiryNames []string
 	for _, k := range keys {
 		if k.RevokedAt != nil || (k.ExpiresAt != nil && k.ExpiresAt.Before(now)) {
 			continue
 		}
 		if k.ExpiresAt == nil {
 			noExpiry++
+			noExpiryNames = append(noExpiryNames, strconv.Quote(k.Name))
 		}
 		if len(k.Grants.Capabilities) > 0 && len(k.AllowCIDRs) == 0 {
 			adminKeys++
 		}
 	}
 	if noExpiry > 0 {
-		add(Warn, "keys_no_expiry", fmt.Sprintf("%d active API key(s) never expire.", noExpiry))
+		msg := fmt.Sprintf("%d API keys never expire: %s. Consider giving them an expiry date.", noExpiry, strings.Join(noExpiryNames, ", "))
+		if noExpiry == 1 {
+			msg = fmt.Sprintf("The API key %s never expires. Consider giving it an expiry date.", noExpiryNames[0])
+		}
+		add(Warn, "keys_no_expiry", msg)
 	}
 	if adminKeys > 0 {
-		add(Info, "keys_mgmt_unrestricted", fmt.Sprintf("%d key(s) carry management capabilities without an IP allowlist.", adminKeys))
+		msg := fmt.Sprintf("%d API keys with management permissions work from any address. Limiting them to known addresses is safer.", adminKeys)
+		if adminKeys == 1 {
+			msg = "1 API key with management permissions works from any address. Limiting it to known addresses is safer."
+		}
+		add(Info, "keys_mgmt_unrestricted", msg)
 	}
 	if cfg.Network.BaseDomain != "" {
 		add(Info, "subdomains", fmt.Sprintf("Subdomain mounts need wildcard DNS (*.%s) pointing at your reverse proxy, which must preserve the Host header.", cfg.Network.BaseDomain))

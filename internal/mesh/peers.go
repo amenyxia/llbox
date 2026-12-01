@@ -45,7 +45,7 @@ func CheckURL(raw string) (string, error) {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return "", errors.New("the node URL must look like https://host[:port]")
 	}
-	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") {
 		return "", errors.New("the node URL must not contain credentials, a query or a fragment")
 	}
 	return strings.TrimRight(u.String(), "/"), nil

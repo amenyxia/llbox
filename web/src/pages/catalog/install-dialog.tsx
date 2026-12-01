@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { api, errorMessage } from "@/lib/api";
 import { useHardware, useInstalls } from "@/lib/queries";
 import { cn } from "@/lib/utils";
-import { Button } from "@/components/ui/button";
+import { Button, buttonClass } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
@@ -129,10 +129,11 @@ function Flow({ recipe, onClose }: { recipe: RecipeRef; onClose: () => void }) {
   return (
     <DialogContent
       wide
-      title={p ? `Install ${p.name}` : "Install"}
-      description={p ? `Version ${p.version} · ${p.kind === "service" ? "a service with its own web page" : "a runner for your models"}` : "Checking this machine…"}
+      title={p ? `Install ${p.name}` : `Install ${recipeId}`}
+      description={p ? `Version ${p.version} · ${p.kind === "service" ? "a service with its own web page" : "a runner for your models"}` : q.isError ? "This recipe couldn't be loaded." : "Checking this machine…"}
       footer={
         <>
+          {p?.needs_confirm && !reviewed ? <span className="mr-auto self-center text-xs text-muted">Scroll down and tick &ldquo;I reviewed this recipe&rdquo; to continue.</span> : null}
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
           <Button variant="primary" loading={install.isPending} disabled={!p || blocked || q.isFetching} onClick={() => install.mutate()}>
             Install
@@ -342,11 +343,9 @@ function Progress({ started, title, bundle, onClose }: { started: { id: string; 
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>{done ? "Close" : "Hide"}</Button>
-          <Link to="/engines/$id" params={{ id: started.id }} onClick={onClose}>
-            <Button variant="primary" tabIndex={-1}>
+          <Link to="/engines/$id" params={{ id: started.id }} onClick={onClose} className={buttonClass("primary")}>
               {done ? <Check /> : null} Open engine <ArrowRight />
-            </Button>
-          </Link>
+            </Link>
         </>
       }
     >

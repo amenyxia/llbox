@@ -58,11 +58,8 @@ func (g *Gateway) serveMountName(w http.ResponseWriter, r *http.Request, name, r
 	ctx := r.Context()
 	httpx.SetOp(r, "gateway.mount", name)
 	m, ok := g.routes.mount(ctx, name)
-	node := ""
-	if g.d.Remote != nil && forwarded(ctx) == nil {
-		node = g.d.Remote.PickMount(ctx, name, ok)
-	}
-	if !ok && node == "" {
+	remote := g.d.Remote != nil && forwarded(ctx) == nil
+	if !ok && (!remote || g.d.Remote.PickMount(ctx, nil, name, false) == "") {
 		httpx.SetOp(r, "gateway.no_route", "")
 		httpx.WriteError(w, http.StatusNotFound, "no_route", "no model route or mount matches this request")
 		return
@@ -92,8 +89,16 @@ func (g *Gateway) serveMountName(w http.ResponseWriter, r *http.Request, name, r
 		httpx.WriteError(w, http.StatusForbidden, "forbidden", "this key or account may not use "+name)
 		return
 	}
-	if node != "" {
-		g.d.Remote.Forward(w, r, node, ForwardMountPath(name, rest, subdomain, r.URL.Path), nil, p)
+	// Pick again now that the caller is known: keys may be limited to nodes.
+	ok = ok && g.selfAllowed(p)
+	if remote {
+		if node := g.d.Remote.PickMount(ctx, p, name, ok); node != "" {
+			g.d.Remote.Forward(w, r, node, ForwardMountPath(name, rest, subdomain, r.URL.Path), nil, p)
+			return
+		}
+	}
+	if !ok {
+		httpx.WriteError(w, http.StatusForbidden, "forbidden", "this key may not use "+name+" on the computers it's allowed to reach")
 		return
 	}
 	adm, ok := g.admit(w, r, "", p.KeyID, "mount:"+name)

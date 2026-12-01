@@ -195,10 +195,10 @@ func TestExposureKeys(t *testing.T) {
 			mg = &r.Findings[i]
 		}
 	}
-	if noExp == nil || noExp.Level != Warn || !strings.HasPrefix(noExp.Message, "2 active") {
+	if noExp == nil || noExp.Level != Warn || !strings.HasPrefix(noExp.Message, "2 API keys never expire") {
 		t.Errorf("keys_no_expiry = %+v", noExp)
 	}
-	if mg == nil || mg.Level != Info || !strings.HasPrefix(mg.Message, "1 key") {
+	if mg == nil || mg.Level != Info || !strings.HasPrefix(mg.Message, "1 API key with") {
 		t.Errorf("keys_mgmt_unrestricted = %+v", mg)
 	}
 

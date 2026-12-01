@@ -27,7 +27,12 @@ var (
 // ValidationError reports a bad input field.
 type ValidationError struct{ Field, Message string }
 
-func (e *ValidationError) Error() string { return e.Field + ": " + e.Message }
+func (e *ValidationError) Error() string {
+	if e.Field == "" {
+		return e.Message
+	}
+	return e.Field + ": " + e.Message
+}
 
 // Canonicalizer maps parameter aliases (e.g. "c", "ngl") to canonical keys.
 // *params.Catalog satisfies it. A nil Canonicalizer means identity.

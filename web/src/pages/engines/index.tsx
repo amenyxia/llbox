@@ -7,7 +7,7 @@ import { useCan } from "@/lib/auth";
 import { isLive, useInstalls, useInstances } from "@/lib/queries";
 import type { Install, Instance } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonClass } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Empty, PageHeader, Skeleton } from "@/components/ui/misc";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -20,11 +20,9 @@ export function EnginesPage() {
   const canManage = useCan("installs.manage");
 
   const install = (
-    <Link to="/catalog">
-      <Button variant="primary" tabIndex={-1}>
+    <Link to="/catalog" className={buttonClass("primary")}>
         <Plus /> Install an engine
-      </Button>
-    </Link>
+      </Link>
   );
 
   if (installs.isPending) {
@@ -134,9 +132,7 @@ function EngineRow({ install, instances, mounts }: { install: Install; instances
               </Button>
             )
           ) : null}
-          <Link to="/engines/$id" params={{ id: install.id }}>
-            <Button variant="outline" tabIndex={-1}>Open</Button>
-          </Link>
+          <Link to="/engines/$id" params={{ id: install.id }} className={buttonClass("outline")}>Open</Link>
         </div>
       </div>
 

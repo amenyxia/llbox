@@ -120,7 +120,7 @@ export function KeysPanel() {
                         {k.name}
                         {all && !mine(k) ? <Badge className="ml-2">someone else's</Badge> : null}
                       </div>
-                      <div className="truncate font-mono text-xs text-faint">{k.prefix}…</div>
+                      <div className="truncate font-mono text-xs text-faint">{k.prefix.replace(/…+$/, "")}…</div>
                     </td>
                     <td className="hidden max-w-64 md:table-cell">
                       <div className="truncate text-muted">{r.length ? r.join(" · ") : "Nothing"}</div>
@@ -268,7 +268,10 @@ function CreateKeyDialog({ onCreated }: { onCreated: (r: { key: ApiKey; secret: 
       api.post<{ key: ApiKey; secret: string }>("/keys", {
         name: name.trim(),
         grants: { models, protocols, mounts, nodes: [], capabilities: manage ? caps : [] },
-        allow_cidrs: cidrs.split(/[\s,]+/).filter(Boolean),
+        allow_cidrs: cidrs
+          .split(/[\s,]+/)
+          .filter(Boolean)
+          .map((a) => (a.includes("/") ? a : `${a}/${a.includes(":") ? 128 : 32}`)),
         expires_at: expiry === "never" ? null : new Date(Date.now() + Number(expiry) * 86400e3).toISOString(),
       }),
     onSuccess: (r) => {
@@ -277,7 +280,10 @@ function CreateKeyDialog({ onCreated }: { onCreated: (r: { key: ApiKey; secret: 
       reset();
       onCreated(r);
     },
-    onError: (e) => toast.error(errorMessage(e)),
+    onError: (e) => {
+      const m = errorMessage(e);
+      toast.error(m.startsWith("allow_cidrs") ? "One of the addresses isn't valid. Use something like 192.168.1.0/24 or 10.0.0.5." : m);
+    },
   });
 
   const nothing = models.length === 0 && mounts.length === 0 && !(manage && caps.length);

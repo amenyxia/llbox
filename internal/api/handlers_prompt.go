@@ -139,6 +139,7 @@ func (a *API) promptModel(w http.ResponseWriter, r *http.Request, _ *auth.Princi
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), loadTimeout)
 	defer cancel()
+	extendWrite(w, loadTimeout)
 	res, err := a.runPrompt(ctx, r.PathValue("id"), in.System, in.Prompt, in.MaxTokens, in.Temperature)
 	if err != nil {
 		a.writePromptErr(w, err)

@@ -372,10 +372,10 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
         </CardBody>
       </Card>
 
-      {canEdit ? (
+      {canEdit && (dirty || errors.length > 0 || save.isPending) ? (
         <div className={cn("sticky bottom-3 z-10 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface px-3 py-2.5 shadow-pop")}>
           <span className="min-w-0 flex-1 text-[13px] text-muted">
-            {errors.length ? <span className="text-bad">Fix {errors.length} invalid value{errors.length === 1 ? "" : "s"} to save.</span> : dirty ? `${changedKeys.length} unsaved change${changedKeys.length === 1 ? "" : "s"}` : "No unsaved changes"}
+            {errors.length ? <span className="text-bad">Fix {errors.length} invalid value{errors.length === 1 ? "" : "s"} to save.</span> : `${changedKeys.length} unsaved change${changedKeys.length === 1 ? "" : "s"}`}
           </span>
           <Button variant="ghost" disabled={!dirty || save.isPending} onClick={discard}>
             Discard

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -249,8 +250,7 @@ func WaitHealthy(ctx context.Context, p *Process, url string, expect int, timeou
 		done = p.done
 	}
 	exited := func() error {
-		return fmt.Errorf("process %s exited before becoming healthy (%v); last output:\n%s",
-			p.name, p.ExitErr(), strings.Join(p.Tail(20), "\n"))
+		return &ExitedError{Name: p.name, Exit: p.ExitErr(), Tail: p.Tail(40)}
 	}
 	var last string
 	tick := time.NewTicker(healthPoll)
@@ -314,4 +314,44 @@ func FreePort(exclude map[int]bool) (int, error) {
 		return port, nil
 	}
 	return 0, errors.New("proc: no free port found")
+}
+
+// ExitedError is returned by WaitHealthy when the process exits before it
+// becomes healthy. Tail holds its last output lines.
+type ExitedError struct {
+	Name string
+	Exit error
+	Tail []string
+}
+
+func (e *ExitedError) Error() string {
+	return fmt.Sprintf("process %s exited before becoming healthy (%v); last output:\n%s",
+		e.Name, e.Exit, strings.Join(e.Tail, "\n"))
+}
+
+var (
+	logPrefixRE = regexp.MustCompile(`^\s*(\[[^\]]*\]\s*|[\d.:T-]+\s+([A-Z]\s+)?)*`)
+	specificRE  = regexp.MustCompile(`(?i)no such file|out of memory|cuda error|not enough memory|permission denied|address already in use|unknown argument|invalid argument|not found|unsupported|invalid magic|unknown model architecture|corrupt|truncated`)
+	errorRE     = regexp.MustCompile(`(?i)\berror\b|failed|exception|traceback|fatal`)
+)
+
+// Reason picks the line of the output most likely to explain the failure,
+// with timestamps and level markers stripped ("" if none stands out).
+func (e *ExitedError) Reason() string {
+	pick := func(re *regexp.Regexp) string {
+		for _, l := range e.Tail {
+			if re.MatchString(l) {
+				l = strings.TrimSpace(logPrefixRE.ReplaceAllString(l, ""))
+				if len(l) > 300 {
+					l = l[:300] + "…"
+				}
+				return l
+			}
+		}
+		return ""
+	}
+	if r := pick(specificRE); r != "" {
+		return r
+	}
+	return pick(errorRE)
 }

@@ -14,11 +14,12 @@ import (
 type Remote interface {
 	// PickModel returns the mesh node that should serve model over proto,
 	// or "" for this node. local says whether this node has the route.
-	PickModel(ctx context.Context, model, proto string, local bool) string
+	// Only nodes p may target (key node grants) are considered.
+	PickModel(ctx context.Context, p *auth.Principal, model, proto string, local bool) string
 	// PickMount is PickModel for mounts.
-	PickMount(ctx context.Context, name string, local bool) string
-	// Models lists model routes other nodes serve.
-	Models(ctx context.Context) []ModelRoute
+	PickMount(ctx context.Context, p *auth.Principal, name string, local bool) string
+	// Models lists model routes the other nodes p may target serve.
+	Models(ctx context.Context, p *auth.Principal) []ModelRoute
 	// Forward proxies the request to node as p, streaming the answer.
 	// path is the gateway path to request there ("/v1/…" or a mount path
 	// from ForwardMountPath). body, when non-nil, replaces r.Body.
@@ -32,7 +33,15 @@ func (g *Gateway) mountExists(ctx context.Context, name string) bool {
 	if _, ok := g.routes.mount(ctx, name); ok {
 		return true
 	}
-	return g.d.Remote != nil && forwarded(ctx) == nil && g.d.Remote.PickMount(ctx, name, false) != ""
+	return g.d.Remote != nil && forwarded(ctx) == nil && g.d.Remote.PickMount(ctx, nil, name, false) != ""
+}
+
+// selfAllowed reports whether p may use this node (key node grants).
+func (g *Gateway) selfAllowed(p *auth.Principal) bool {
+	if g.d.Self == nil {
+		return p != nil
+	}
+	return p.AllowsNode(g.d.Self()...)
 }
 
 // forwarded returns the principal of a request a peer forwarded to us.

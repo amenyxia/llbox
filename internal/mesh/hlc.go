@@ -64,7 +64,7 @@ func format(wall, counter int64) string { return fmt.Sprintf("%015d.%06d", wall,
 // ParseStamp splits a stamp into wall ms and counter.
 func ParseStamp(s string) (wall, counter int64, ok bool) {
 	a, b, found := strings.Cut(s, ".")
-	if !found || len(a) != 15 || len(b) != 6 {
+	if !found || len(a) != 15 || len(b) != 6 || !digits(a) || !digits(b) {
 		return 0, 0, false
 	}
 	w, err1 := strconv.ParseInt(a, 10, 64)
@@ -73,6 +73,17 @@ func ParseStamp(s string) (wall, counter int64, ok bool) {
 		return 0, 0, false
 	}
 	return w, n, true
+}
+
+// digits reports whether s is ASCII digits only (no sign), so string order
+// matches numeric order.
+func digits(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // Newer reports whether stamp (h1, o1) wins over (h2, o2): higher HLC, ties

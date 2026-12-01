@@ -35,8 +35,8 @@ export function CommandPalette({ state }: { state: { open: boolean; setOpen: (v:
   const nav = useNavigate();
   const qc = useQueryClient();
   const [, setTheme] = useTheme();
-  const models = useModels();
-  const installs = useInstalls();
+  const models = useModels(undefined, can("models.read"));
+  const installs = useInstalls(can("installs.read"));
   const go = (to: string) => {
     state.setOpen(false);
     nav({ to });
