@@ -71,11 +71,43 @@ llbox install            install as a service (--user default on Linux/macOS; --
                          installing user, override with --run-as; Windows is always system)
 llbox uninstall          remove the service (--purge also deletes data)
 llbox doctor [--fix]     check data dir, config, ports, database, service, exposure
+llbox init               first-time setup: name, address other computers use, web access
+                         (asks questions on a terminal; flags for scripts)
+llbox status [--json]    this node, linked computers, loaded models, running tasks
+llbox link invite        make a one-time code for another computer
+llbox link join CODE     join the computers behind a code
+llbox link list|remove   see or remove linked computers
+llbox ui [on|local|off]  show or set who can open the web interface
 llbox setup-code         print a fresh first-run setup code
 llbox reset-password U   reset an account's password (needs access to the data dir)
 llbox mcp                MCP over stdio for desktop AI clients ($LLBOX_API_KEY)
 llbox version
 ```
+
+## Managing from a terminal
+
+Everything basic works without the web interface, including over SSH:
+
+```sh
+llbox init                      # name, address, web access (flags: --name --address --ui --yes ...)
+llbox status                    # is it up, who is linked, what is loaded
+llbox link invite               # on the first computer: prints a code
+llbox link join <code>          # on the second computer
+llbox ui off                    # turn the web interface off on this computer
+```
+
+A running node listens on a control socket, `control.sock` in its data
+folder (mode 0600; only the owner of that folder can use it). `status`,
+`link` and `ui` talk to it as the owner, and show up in the activity log as
+"console". If the node isn't running they say so. The data folder path must
+be short enough for a Unix socket (about 100 characters).
+
+Web interface modes (`ui.mode` in `config.yaml`, or `llbox ui`): `on` is the
+default, `local` answers only requests made from this computer (a reverse
+proxy in front doesn't count), `off` serves no web interface or management
+API on the network. Linking with other computers, `/health` and share links
+work in every mode, and a node with the interface off can still be managed
+from any linked computer or from its own console.
 
 Data directory (`--data-dir` or `$LLBOX_DATA_DIR` override):
 

@@ -285,6 +285,10 @@ func (o *optionalTime) UnmarshalJSON(b []byte) error {
 }
 
 func (a *API) createKey(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
+	if p.Kind == consoleKind {
+		httpx.WriteError(w, http.StatusForbidden, "forbidden", "API keys belong to an account: sign in to the web interface to create one")
+		return
+	}
 	var in keyInput
 	if httpx.DecodeJSON(w, r, &in, maxBody) != nil {
 		return

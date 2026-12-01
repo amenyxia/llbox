@@ -460,6 +460,10 @@ func cleanTitle(s string) string {
 
 // createShare snapshots and stores a share; it is shared by REST and MCP.
 func (a *API) createShare(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
+	if p.Kind == consoleKind {
+		httpx.WriteError(w, http.StatusForbidden, "forbidden", "share links belong to an account: sign in to the web interface to create one")
+		return
+	}
 	var in shareInput
 	if httpx.DecodeJSON(w, r, &in, maxBody) != nil {
 		return

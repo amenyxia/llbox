@@ -97,6 +97,10 @@ type Deps struct {
 	Fetcher      catalog.Fetcher // safe fetcher for URL imports and catalog URL validation
 	Remote       *catalog.Remote
 	SaveCatalogs func(ctx context.Context, urls []string) error
+
+	// Phase 12: web access mode (config ui.mode). Optional.
+	UIMode    func() string
+	SetUIMode func(ctx context.Context, mode string) error
 }
 
 // API is the /api/v2 handler.
@@ -192,6 +196,9 @@ func (a *API) public(pattern, op string, h http.HandlerFunc) {
 // cookie. Cookie-authenticated unsafe requests must carry the session's CSRF
 // token in X-CSRF-Token.
 func (a *API) authenticate(w http.ResponseWriter, r *http.Request) (*auth.Principal, bool) {
+	if isConsole(r) {
+		return a.authConsole(w, r)
+	}
 	if fp := forwardedPrincipal(r); fp != nil {
 		return a.authForwarded(w, r, fp)
 	}
@@ -355,6 +362,8 @@ func (a *API) routes() {
 	a.handle("GET /api/v2/stream", "stream", anyAuthenticated, a.stream)
 	a.handle("GET /api/v2/system/info", "system.info", auth.SystemRead, a.systemInfo)
 	a.handle("GET /api/v2/system/exposure", "system.exposure", auth.SettingsManage, a.exposure)
+	a.handle("GET /api/v2/system/ui", "system.ui", auth.SystemRead, a.getUI)
+	a.handle("PUT /api/v2/system/ui", "system.ui.set", auth.SettingsManage, a.putUI)
 
 	a.engineRoutes()
 	a.fileRoutes()

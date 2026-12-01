@@ -479,3 +479,26 @@ func TestRunCorruptDatabase(t *testing.T) {
 		t.Errorf("database = %+v", c)
 	}
 }
+
+func TestExposureWebAccessMode(t *testing.T) {
+	has := func(r ExposureReport, code string) bool {
+		for _, f := range r.Findings {
+			if f.Code == code {
+				return true
+			}
+		}
+		return false
+	}
+	cfg := config.Default()
+	cfg.Listen.Llbox = "0.0.0.0:8470"
+	if r := Exposure(cfg, nil, nil, time.Now()); !has(r, "admin_open") {
+		t.Fatal("ui on: want admin_open")
+	}
+	for mode, code := range map[string]string{config.UIOff: "ui_off", config.UILocal: "ui_local"} {
+		cfg.UI.Mode = mode
+		r := Exposure(cfg, nil, nil, time.Now())
+		if has(r, "admin_open") || !has(r, code) {
+			t.Errorf("%s: %+v", mode, r.Findings)
+		}
+	}
+}

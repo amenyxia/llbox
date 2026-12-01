@@ -856,7 +856,7 @@ Generic importers only:
 11. ✅ **Portable settings:** models-folder-relative paths, macros in settings
     and `.ini`, Hugging Face references with on-demand downloads, portable
     INI/share paths, path autocomplete, Problems check.
-12. **Console lifecycle:** control socket, `llbox init`, `status`, `link …`,
+12. ✅ **Console lifecycle:** control socket, `llbox init`, `status`, `link …`,
     UI modes (`on/local/off`).
 13. **Addresses:** address lists, per-peer addresses, probing, net-wide
     public address.

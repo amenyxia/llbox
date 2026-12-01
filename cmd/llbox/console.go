@@ -1,0 +1,481 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"sort"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"github.com/amenyxia/llbox/internal/node"
+)
+
+// ---- control-socket client ---------------------------------------------------
+
+// console talks to the running node of one data directory over its control
+// socket, as the owner.
+type console struct {
+	dataDir string
+	hc      *http.Client
+}
+
+func newConsole(dataDir string) *console {
+	sock := node.ControlSocketPath(dataDir)
+	return &console{dataDir: dataDir, hc: &http.Client{
+		Timeout: 5 * time.Minute, // joining another computer can take a while
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, "unix", sock)
+			},
+			DisableKeepAlives: true,
+		},
+	}}
+}
+
+// notRunningError is returned when no node answers on the control socket.
+type notRunningError struct{ dataDir, why string }
+
+func (e *notRunningError) Error() string {
+	if e.why != "" {
+		return e.why
+	}
+	return fmt.Sprintf("llbox isn't running for %s. Start it with `llbox serve` (or the installed service).", e.dataDir)
+}
+
+// do sends a request to /api/v2<path>. in is JSON-encoded when non-nil; the
+// reply is decoded into out when non-nil.
+func (c *console) do(method, path string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, "http://llbox-console/api/v2"+path, body)
+	if err != nil {
+		return err
+	}
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return c.dialError(err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if resp.StatusCode/100 != 2 {
+		var e struct {
+			Error struct{ Message string } `json:"error"`
+		}
+		if json.Unmarshal(data, &e) == nil && e.Error.Message != "" {
+			return errors.New(e.Error.Message)
+		}
+		return fmt.Errorf("unexpected answer from llbox: %s", resp.Status)
+	}
+	if out != nil && len(data) > 0 {
+		return json.Unmarshal(data, out)
+	}
+	return nil
+}
+
+func (c *console) dialError(err error) error {
+	sock := node.ControlSocketPath(c.dataDir)
+	if len(sock) > 100 {
+		return &notRunningError{why: fmt.Sprintf("The data directory path is too long for llbox's control socket (%s). Use a shorter --data-dir.", sock)}
+	}
+	var ne *net.OpError
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) || (errors.As(err, &ne) && ne.Op == "dial") {
+		return &notRunningError{dataDir: c.dataDir}
+	}
+	return err
+}
+
+// runConsole parses flags (plus --data-dir), then runs the command the
+// setup function returns against the node's control socket.
+func runConsole(name string, args []string, stderr io.Writer, setup func(fs *flag.FlagSet) func(c *console) error) int {
+	fs := newFlags(name, stderr)
+	dataDir := dataDirFlag(fs)
+	run := setup(fs)
+	if fs.Parse(args) != nil {
+		return 2
+	}
+	if err := run(newConsole(dataDir())); err != nil {
+		fmt.Fprintln(stderr, "llbox "+name+":", err)
+		return 1
+	}
+	return 0
+}
+
+// ---- status ------------------------------------------------------------------
+
+type statusReport struct {
+	Node    string `json:"node"`
+	Version string `json:"version"`
+	Uptime  int64  `json:"uptime_seconds"`
+	DataDir string `json:"data_dir"`
+	UI      struct {
+		Mode string `json:"mode"`
+		URL  string `json:"url"`
+	} `json:"web_ui"`
+	GatewayURL string        `json:"gateway_url"`
+	MeshURL    string        `json:"mesh_url"`
+	Computers  []linkedPeer  `json:"linked_computers"`
+	Models     []string      `json:"loaded_models"`
+	Tasks      []runningTask `json:"running_tasks"`
+}
+
+type linkedPeer struct {
+	ID       string     `json:"id"`
+	Name     string     `json:"name"`
+	URL      string     `json:"url,omitempty"`
+	Online   bool       `json:"online"`
+	LastSeen *time.Time `json:"last_seen,omitempty"`
+}
+
+type runningTask struct {
+	Title    string   `json:"title"`
+	Step     string   `json:"step,omitempty"`
+	Progress *float64 `json:"progress,omitempty"`
+}
+
+func cmdStatus(args []string, stdout, stderr io.Writer) int {
+	return runConsole("status", args, stderr, func(fs *flag.FlagSet) func(*console) error {
+		asJSON := fs.Bool("json", false, "print the raw data as JSON")
+		return func(c *console) error {
+			rep, err := c.status()
+			if err != nil {
+				return err
+			}
+			if *asJSON {
+				enc := json.NewEncoder(stdout)
+				enc.SetIndent("", "  ")
+				return enc.Encode(rep)
+			}
+			printStatus(stdout, rep)
+			return nil
+		}
+	})
+}
+
+func (c *console) status() (*statusReport, error) {
+	var info struct {
+		Node    string `json:"node"`
+		Version string `json:"version"`
+		Uptime  int64  `json:"uptime_seconds"`
+		Listen  struct{ Llbox, Gateway string }
+	}
+	if err := c.do("GET", "/system/info", nil, &info); err != nil {
+		return nil, err
+	}
+	var ui struct{ Mode string }
+	if err := c.do("GET", "/system/ui", nil, &ui); err != nil {
+		return nil, err
+	}
+	var m struct {
+		URL   string `json:"url"`
+		Peers []struct {
+			ID        string `json:"id"`
+			Name      string `json:"name"`
+			URL       string `json:"url"`
+			RevokedAt *int64 `json:"revoked_at"`
+			LastSeen  *int64 `json:"last_seen"`
+		} `json:"peers"`
+		Self struct {
+			Models []struct {
+				Model  string `json:"model"`
+				Loaded bool   `json:"loaded"`
+			} `json:"models"`
+		} `json:"self"`
+	}
+	if err := c.do("GET", "/mesh", nil, &m); err != nil {
+		return nil, err
+	}
+	var tasks struct {
+		Tasks []runningTask `json:"tasks"`
+	}
+	if err := c.do("GET", "/tasks?status=running", nil, &tasks); err != nil {
+		return nil, err
+	}
+
+	r := &statusReport{Node: info.Node, Version: info.Version, Uptime: info.Uptime, DataDir: c.dataDir, MeshURL: m.URL, Tasks: tasks.Tasks}
+	r.UI.Mode = ui.Mode
+	if ui.Mode != "off" {
+		r.UI.URL = "http://" + info.Listen.Llbox
+	}
+	r.GatewayURL = "http://" + info.Listen.Gateway
+	now := time.Now()
+	for _, p := range m.Peers {
+		if p.RevokedAt != nil {
+			continue
+		}
+		lp := linkedPeer{ID: p.ID, Name: p.Name, URL: p.URL}
+		if p.LastSeen != nil {
+			t := time.UnixMilli(*p.LastSeen)
+			lp.LastSeen = &t
+			lp.Online = now.Sub(t) < 30*time.Second
+		}
+		r.Computers = append(r.Computers, lp)
+	}
+	for _, mo := range m.Self.Models {
+		if mo.Loaded {
+			r.Models = append(r.Models, mo.Model)
+		}
+	}
+	sort.Strings(r.Models)
+	return r, nil
+}
+
+var uiModeWords = map[string]string{
+	"on":    "on (anyone who can reach this address sees the sign-in page)",
+	"local": "only from this computer",
+	"off":   "off (manage it from another linked computer or this console)",
+}
+
+func printStatus(w io.Writer, r *statusReport) {
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	row := func(k, v string) { fmt.Fprintf(tw, "%s\t%s\n", k, v) }
+	row("Computer:", r.Node)
+	row("llbox version:", r.Version)
+	row("Running for:", (time.Duration(r.Uptime) * time.Second).String())
+	row("Data folder:", r.DataDir)
+	web := uiModeWords[r.UI.Mode]
+	if r.UI.URL != "" {
+		web += " at " + r.UI.URL
+	}
+	row("Web interface:", web)
+	row("Model address:", r.GatewayURL+" (apps connect here with an API key)")
+	if r.MeshURL != "" {
+		row("Other computers use:", r.MeshURL)
+	} else {
+		row("Other computers use:", "not set (run `llbox init` to let other computers link to this one)")
+	}
+	tw.Flush()
+
+	fmt.Fprintln(w, "\nLinked computers:")
+	if len(r.Computers) == 0 {
+		fmt.Fprintln(w, "  none")
+	}
+	tw = tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	for _, p := range r.Computers {
+		state := "offline"
+		switch {
+		case p.Online:
+			state = "online"
+		case p.LastSeen != nil:
+			state = "offline, last seen " + ago(*p.LastSeen)
+		}
+		fmt.Fprintf(tw, "  %s\t%s\n", p.Name, state)
+	}
+	tw.Flush()
+
+	fmt.Fprintln(w, "\nLoaded models:")
+	if len(r.Models) == 0 {
+		fmt.Fprintln(w, "  none")
+	}
+	for _, m := range r.Models {
+		fmt.Fprintln(w, "  "+m)
+	}
+
+	fmt.Fprintln(w, "\nRunning tasks:")
+	if len(r.Tasks) == 0 {
+		fmt.Fprintln(w, "  none")
+	}
+	for _, t := range r.Tasks {
+		line := "  " + t.Title
+		if t.Progress != nil {
+			line += fmt.Sprintf(" (%d%%)", int(*t.Progress*100))
+		}
+		if t.Step != "" {
+			line += " - " + t.Step
+		}
+		fmt.Fprintln(w, line)
+	}
+}
+
+func ago(t time.Time) string {
+	d := time.Since(t).Round(time.Second)
+	switch {
+	case d < time.Minute:
+		return "moments ago"
+	case d < time.Hour:
+		return fmt.Sprintf("%d min ago", int(d.Minutes()))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%d h ago", int(d.Hours()))
+	}
+	return fmt.Sprintf("%d days ago", int(d.Hours()/24))
+}
+
+// ---- link ----------------------------------------------------------------------
+
+func cmdLink(args []string, stdout, stderr io.Writer) int {
+	usage := func() int {
+		fmt.Fprintln(stderr, "usage: llbox link invite | join <code> | list | remove <computer>")
+		return 2
+	}
+	if len(args) == 0 {
+		return usage()
+	}
+	rest := args[1:]
+	switch args[0] {
+	case "invite":
+		return runConsole("link invite", rest, stderr, func(fs *flag.FlagSet) func(*console) error {
+			return func(c *console) error {
+				var out struct {
+					Code    string    `json:"code"`
+					Expires time.Time `json:"expires_at"`
+				}
+				if err := c.do("POST", "/mesh/invite", nil, &out); err != nil {
+					return err
+				}
+				fmt.Fprintf(stdout, "One-time code (valid until %s):\n\n    %s\n\nOn the other computer, run:\n\n    llbox link join %s\n",
+					out.Expires.Local().Format("15:04"), out.Code, out.Code)
+				return nil
+			}
+		})
+	case "join":
+		return linkJoin(rest, stdout, stderr)
+	case "list":
+		return runConsole("link list", rest, stderr, func(fs *flag.FlagSet) func(*console) error {
+			return func(c *console) error {
+				r, err := c.status()
+				if err != nil {
+					return err
+				}
+				if len(r.Computers) == 0 {
+					fmt.Fprintln(stdout, "No linked computers. Make a code with `llbox link invite`.")
+					return nil
+				}
+				tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
+				fmt.Fprintln(tw, "NAME\tSTATE\tADDRESS")
+				for _, p := range r.Computers {
+					state := "offline"
+					if p.Online {
+						state = "online"
+					} else if p.LastSeen != nil {
+						state += ", last seen " + ago(*p.LastSeen)
+					}
+					fmt.Fprintf(tw, "%s\t%s\t%s\n", p.Name, state, p.URL)
+				}
+				return tw.Flush()
+			}
+		})
+	case "remove":
+		return linkRemove(rest, stdout, stderr)
+	}
+	return usage()
+}
+
+func linkJoin(args []string, stdout, stderr io.Writer) int {
+	// Flags may follow the code: `link join <code> --yes`.
+	code, flags := splitFirstArg(args)
+	return runConsole("link join", flags, stderr, func(fs *flag.FlagSet) func(*console) error {
+		yes := fs.Bool("yes", false, "don't ask for confirmation")
+		return func(c *console) error {
+			if code == "" && fs.NArg() == 1 {
+				code = fs.Arg(0)
+			}
+			if code == "" || fs.NArg() > 1 {
+				return errors.New("usage: llbox link join <code> [--yes]")
+			}
+			fmt.Fprintln(stdout, "This computer will use the accounts, keys and settings of the computers you join. Its own accounts are replaced.\nYou'll sign in again with an account from the other computer.")
+			if !*yes && !confirm(stdout, "Join now?") {
+				return errors.New("cancelled")
+			}
+			if err := c.do("POST", "/mesh/join", map[string]string{"code": strings.TrimSpace(code)}, nil); err != nil {
+				return err
+			}
+			fmt.Fprintln(stdout, "Joined. Open the web interface and sign in with an account from the other computer.")
+			return nil
+		}
+	})
+}
+
+func linkRemove(args []string, stdout, stderr io.Writer) int {
+	target, flags := splitFirstArg(args)
+	return runConsole("link remove", flags, stderr, func(fs *flag.FlagSet) func(*console) error {
+		yes := fs.Bool("yes", false, "don't ask for confirmation")
+		return func(c *console) error {
+			if target == "" && fs.NArg() == 1 {
+				target = fs.Arg(0)
+			}
+			if target == "" || fs.NArg() > 1 {
+				return errors.New("usage: llbox link remove <computer> [--yes]")
+			}
+			r, err := c.status()
+			if err != nil {
+				return err
+			}
+			var found *linkedPeer
+			for i, p := range r.Computers {
+				if p.ID == target || strings.EqualFold(p.Name, target) {
+					found = &r.Computers[i]
+				}
+			}
+			if found == nil {
+				return fmt.Errorf("no linked computer called %q (see `llbox link list`)", target)
+			}
+			q := fmt.Sprintf("%s will stop being able to use or reach this computer. To link it again, reset it. Remove it?", found.Name)
+			if !*yes && !confirm(stdout, q) {
+				return errors.New("cancelled")
+			}
+			if err := c.do("DELETE", "/mesh/peers/"+url.PathEscape(found.ID), nil, nil); err != nil {
+				return err
+			}
+			fmt.Fprintf(stdout, "Removed %s.\n", found.Name)
+			return nil
+		}
+	})
+}
+
+// splitFirstArg takes a leading positional argument (not a flag) off args,
+// so flags may come after it.
+func splitFirstArg(args []string) (string, []string) {
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		return args[0], args[1:]
+	}
+	return "", args
+}
+
+// ---- ui --------------------------------------------------------------------------
+
+func cmdUI(args []string, stdout, stderr io.Writer) int {
+	mode, flags := splitFirstArg(args)
+	return runConsole("ui", flags, stderr, func(fs *flag.FlagSet) func(*console) error {
+		return func(c *console) error {
+			if mode == "" && fs.NArg() == 1 {
+				mode = fs.Arg(0)
+			}
+			if mode == "" {
+				var ui struct{ Mode string }
+				if err := c.do("GET", "/system/ui", nil, &ui); err != nil {
+					return err
+				}
+				fmt.Fprintf(stdout, "Web interface: %s\n", uiModeWords[ui.Mode])
+				return nil
+			}
+			if _, ok := uiModeWords[mode]; !ok || fs.NArg() > 1 {
+				return errors.New("usage: llbox ui [on|local|off]")
+			}
+			if err := c.do("PUT", "/system/ui", map[string]string{"mode": mode}, nil); err != nil {
+				return err
+			}
+			fmt.Fprintf(stdout, "Web interface: %s\n", uiModeWords[mode])
+			return nil
+		}
+	})
+}

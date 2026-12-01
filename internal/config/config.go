@@ -33,7 +33,24 @@ type Config struct {
 	History History `yaml:"history"`
 	Models  Models  `yaml:"models"`
 	Mesh    Mesh    `yaml:"mesh"`
+	UI      UI      `yaml:"ui"`
 }
+
+// Web interface modes (ui.mode).
+const (
+	UIOn    = "on"    // the web UI and management API answer anyone who can reach the port
+	UILocal = "local" // only requests made from this machine (no proxy in between)
+	UIOff   = "off"   // no web UI or management API over the network at all
+)
+
+// UI controls who can reach the web interface on the llbox port. The mesh
+// endpoints, /health and share links are always served.
+type UI struct {
+	Mode string `yaml:"mode"`
+}
+
+// ValidUIMode reports whether m is one of on, local, off.
+func ValidUIMode(m string) bool { return m == UIOn || m == UILocal || m == UIOff }
 
 // Mesh configures linking this node with the owner's other nodes.
 type Mesh struct {
@@ -141,6 +158,9 @@ func (c *Config) applyDefaults() {
 	if c.Network.TrustedProxies == nil {
 		c.Network.TrustedProxies = []string{"127.0.0.1/32", "::1/128"}
 	}
+	if c.UI.Mode == "" {
+		c.UI.Mode = UIOn
+	}
 	if c.Session.IdleTimeout.Duration == 0 {
 		c.Session.IdleTimeout.Duration = 7 * 24 * time.Hour
 	}
@@ -197,6 +217,9 @@ func (c *Config) Validate() error {
 		} else {
 			c.Mesh.URL = strings.TrimRight(u, "/")
 		}
+	}
+	if !ValidUIMode(c.UI.Mode) {
+		errs = append(errs, fmt.Errorf("ui.mode %q: want on, local or off", c.UI.Mode))
 	}
 	if c.Session.IdleTimeout.Duration > c.Session.Lifetime.Duration {
 		errs = append(errs, errors.New("sessions.idle_timeout must not exceed sessions.lifetime"))

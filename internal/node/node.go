@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/amenyxia/llbox/internal/api"
@@ -92,6 +93,9 @@ type Node struct {
 	pricingCache usage.Pricing
 	pricingAt    time.Time
 
+	uiMode      atomic.Pointer[string]
+	controlPath string
+
 	servers []*http.Server
 	cancel  context.CancelFunc
 	wg      sync.WaitGroup
@@ -129,6 +133,8 @@ func Open(ctx context.Context, dataDir, version string, stderr io.Writer) (*Node
 	if n.Config, err = config.Load(l.Config); err != nil {
 		return nil, err
 	}
+	mode := n.Config.UI.Mode
+	n.uiMode.Store(&mode)
 	if _, err := os.Stat(l.Config); errors.Is(err, os.ErrNotExist) {
 		// Write the defaults once so users have a file to edit.
 		if err := n.Config.Save(l.Config); err != nil {
@@ -259,6 +265,20 @@ func (n *Node) Start(ctx context.Context) error {
 	})
 	n.servers = []*http.Server{llboxSrv, gatewaySrv}
 
+	// llboxHandler (above) built n.api, which the control socket serves.
+	ctlSrv, ctlLn, err := n.startControl()
+	if err != nil {
+		llboxLn.Close()
+		gatewayLn.Close()
+		return fmt.Errorf("control socket: %w", err)
+	}
+	if ctlSrv != nil {
+		n.servers = append(n.servers, ctlSrv)
+		n.controlPath = ControlSocketPath(n.Layout.Dir)
+		n.wg.Add(1)
+		go func() { defer n.wg.Done(); n.serve(ctlSrv, ctlLn, "control") }()
+	}
+
 	n.wg.Add(2)
 	go func() { defer n.wg.Done(); n.remote.Run(ctx) }()
 	go func() { defer n.wg.Done(); n.mesh.Run(ctx) }()
@@ -325,6 +345,8 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 		Fetcher:      n.fetcher,
 		Remote:       n.remote,
 		SaveCatalogs: n.saveCatalogURLs,
+		UIMode:       n.UIMode,
+		SetUIMode:    n.SetUIMode,
 		GetApproval: func(ctx context.Context, installID string) (bool, error) {
 			v, err := n.db.Setting(ctx, sudoApprovalKey(installID))
 			return v == "1", err
@@ -362,6 +384,7 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 	return httpx.Chain(mux,
 		httpx.WithRequestInfo(ip, "llbox"),
 		httpx.WithHistory(noiseFilter{n.history}, skipHistory),
+		uiGate(n.UIMode),
 		unless(isMeshGateway, httpx.SecurityHeaders),
 		httpx.AllowCIDRs(n.Config.Network.AdminAllowPrefixes(), exempt),
 		// Generous per-IP ceiling for everything on this port; login/setup
@@ -436,7 +459,9 @@ func (n *Node) systemInfo() api.SystemInfo {
 func (n *Node) exposure(r *http.Request) any {
 	keys, _ := n.auth.ListKeys(r.Context(), "")
 	info := httpx.Info(r)
-	return doctor.Exposure(n.Config, keys, &doctor.RequestView{Scheme: info.Scheme, ClientIP: info.ClientIP}, time.Now())
+	cfg := *n.Config // the web access mode can change while running
+	cfg.UI.Mode = n.UIMode()
+	return doctor.Exposure(&cfg, keys, &doctor.RequestView{Scheme: info.Scheme, ClientIP: info.ClientIP}, time.Now())
 }
 
 // catalogURLs returns the configured remote catalogs (setting
@@ -508,6 +533,9 @@ func (n *Node) Shutdown(ctx context.Context) error {
 	n.wg.Wait()
 	if err := n.history.Flush(ctx); err != nil {
 		errs = append(errs, err)
+	}
+	if n.controlPath != "" {
+		os.Remove(n.controlPath)
 	}
 	n.Log.Info("llbox stopped")
 	n.closeResources()

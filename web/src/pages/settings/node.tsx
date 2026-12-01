@@ -7,6 +7,7 @@ import { formatDate, formatDuration } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/misc";
+import { WebAccessCard } from "./web-access";
 
 type Bind = { addr: string; loopback: boolean };
 type Exposure = { llbox: Bind; gateway: Bind; findings: { level: "ok" | "info" | "warn" | "fail"; code: string; message: string }[] };
@@ -59,6 +60,7 @@ export function NodePanel() {
           )}
         </CardBody>
       </Card>
+      <WebAccessCard />
       {canExpose ? (
         <Card>
           <CardHeader title="Who can reach this node?" description="A quick safety check of how the node is exposed." />

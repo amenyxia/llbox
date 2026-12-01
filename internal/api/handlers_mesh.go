@@ -56,7 +56,7 @@ func (a *API) meshInvite(w http.ResponseWriter, r *http.Request, p *auth.Princip
 }
 
 func (a *API) meshJoin(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
-	if p.Kind != "account" {
+	if p.Kind != "account" && p.Kind != consoleKind {
 		httpx.WriteError(w, http.StatusForbidden, "forbidden", "joining a mesh needs a signed-in account")
 		return
 	}
@@ -102,6 +102,12 @@ func (a *API) meshForward(w http.ResponseWriter, r *http.Request, p *auth.Princi
 	}
 	if forwardedPrincipal(r) != nil {
 		httpx.WriteError(w, http.StatusNotFound, "not_found", "no nested forwarding")
+		return
+	}
+	if p.Kind == consoleKind {
+		// The other computer only knows accounts and keys; it can't tell who
+		// the console is. Run the command on that computer instead.
+		httpx.WriteError(w, http.StatusForbidden, "forbidden", "the console can manage this computer only; run the command on the other computer, or use the web interface")
 		return
 	}
 	httpx.SetOp(r, "mesh.forward", r.PathValue("node"))

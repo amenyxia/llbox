@@ -50,6 +50,10 @@ func commands() []command {
 		{"install", "install llbox as a background service", cmdInstall},
 		{"uninstall", "remove the llbox service", cmdUninstall},
 		{"doctor", "check this node's health and exposure", cmdDoctor},
+		{"init", "set this computer up: name, address for other computers, web access", cmdInit},
+		{"status", "show this node, linked computers, loaded models and tasks", cmdStatus},
+		{"link", "link computers: invite | join <code> | list | remove <computer>", cmdLink},
+		{"ui", "show or set web access: on | local | off", cmdUI},
 		{"setup-code", "print a fresh first-run setup code", cmdSetupCode},
 		{"mcp", "serve MCP over stdio for desktop AI clients (uses $LLBOX_API_KEY)", cmdMCP},
 		{"reset-password", "reset an account's password (local recovery)", cmdResetPassword},
@@ -189,6 +193,11 @@ func cmdInstall(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "llbox:", err)
 		return 2
 	}
+	dd := *dir
+	if dd == "" {
+		dd = paths.DataDir(scope)
+	}
+	offerInit(stdout, dd)
 	res, err := svc.Install(svc.InstallOptions{Scope: scope, Here: *here, DataDir: *dir, RunAs: *runAs})
 	if err != nil {
 		fmt.Fprintln(stderr, "llbox install:", err)

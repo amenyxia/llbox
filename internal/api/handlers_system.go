@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/amenyxia/llbox/internal/auth"
+	"github.com/amenyxia/llbox/internal/config"
 	"github.com/amenyxia/llbox/internal/events"
 	"github.com/amenyxia/llbox/internal/history"
 	"github.com/amenyxia/llbox/internal/httpx"
@@ -133,7 +134,9 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request, p *auth.Principal) 
 	cur.Store(p)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	go a.revalidateStream(ctx, cancel, r, &cur)
+	if p.Kind != consoleKind { // the console has no credential to re-check
+		go a.revalidateStream(ctx, cancel, r, &cur)
+	}
 
 	a.d.Events.ServeSSE(w, r.WithContext(ctx), func(e events.Event) bool {
 		return eventVisible(cur.Load(), e.Type)
@@ -196,4 +199,35 @@ func eventVisible(p *auth.Principal, typ string) bool {
 		}
 	}
 	return false
+}
+
+func (a *API) getUI(w http.ResponseWriter, _ *http.Request, _ *auth.Principal) {
+	mode := config.UIOn
+	if a.d.UIMode != nil {
+		mode = a.d.UIMode()
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]string{"mode": mode})
+}
+
+func (a *API) putUI(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	if a.d.SetUIMode == nil {
+		httpx.WriteError(w, http.StatusNotImplemented, "unsupported", "this node can't change its web access mode")
+		return
+	}
+	var in struct {
+		Mode string `json:"mode"`
+	}
+	if httpx.DecodeJSON(w, r, &in, 1<<10) != nil {
+		return
+	}
+	if !config.ValidUIMode(in.Mode) {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid", "mode must be on, local or off")
+		return
+	}
+	if err := a.d.SetUIMode(r.Context(), in.Mode); err != nil {
+		a.internal(w, err)
+		return
+	}
+	httpx.SetSummary(r, "set web access to "+in.Mode)
+	httpx.WriteJSON(w, http.StatusOK, map[string]string{"mode": in.Mode})
 }

@@ -58,7 +58,14 @@ func Exposure(cfg *config.Config, keys []auth.APIKey, view *RequestView, now tim
 	if r.Llbox.Loopback && r.Gateway.Loopback {
 		add(OK, "loopback_only", "Both ports listen on loopback only; nothing is reachable from the network.")
 	}
-	if !r.Llbox.Loopback {
+	uiHidden := cfg.UI.Mode == config.UIOff || cfg.UI.Mode == config.UILocal
+	if !r.Llbox.Loopback && uiHidden {
+		if cfg.UI.Mode == config.UIOff {
+			add(OK, "ui_off", "The web interface is turned off: the sign-in page isn't reachable from the network. Only linking with other computers is served on the llbox port.")
+		} else {
+			add(OK, "ui_local", "The web interface only answers requests made from this machine; the sign-in page isn't reachable from the network.")
+		}
+	} else if !r.Llbox.Loopback {
 		if len(cfg.Network.AdminAllow) == 0 {
 			add(Warn, "admin_open", fmt.Sprintf("The llbox port (%s) accepts admin/UI connections from any address. Consider network.admin_allow (e.g. your LAN/VPN ranges).", cfg.Listen.Llbox))
 		} else {
