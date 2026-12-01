@@ -1,0 +1,301 @@
+// Package files manages the node's model directory: listing, folders,
+// moves and deletes. Every operation goes through an os.Root, so no path —
+// however it is spelled — can reach outside the directory (DESIGN §12.1).
+package files
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Errors.
+var (
+	ErrNotFound = errors.New("no such file or folder")
+	ErrExists   = errors.New("already exists")
+	ErrInvalid  = errors.New("invalid path")
+)
+
+// Entry is one file or folder.
+type Entry struct {
+	Name     string    `json:"name"`
+	Path     string    `json:"path"` // slash-separated, relative to the root
+	Dir      bool      `json:"dir"`
+	Size     int64     `json:"size"` // files: bytes; folders: total of contents (from the usage cache)
+	Modified time.Time `json:"modified"`
+	Refs     []string  `json:"refs,omitempty"` // model ids using this path (filled by the caller)
+}
+
+// Manager serves one root directory.
+type Manager struct {
+	dir string
+
+	mu       sync.Mutex
+	usage    map[string]int64 // rel dir → total bytes
+	usageAt  time.Time
+	usageTTL time.Duration
+}
+
+// New creates the root directory if needed and returns a Manager for it.
+func New(dir string) (*Manager, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(abs, 0o755); err != nil {
+		return nil, err
+	}
+	return &Manager{dir: abs, usageTTL: time.Minute}, nil
+}
+
+// Dir returns the absolute root.
+func (m *Manager) Dir() string { return m.dir }
+
+func (m *Manager) root() (*os.Root, error) { return os.OpenRoot(m.dir) }
+
+// clean normalizes a user-supplied relative path ("" = root). It rejects
+// absolute paths and anything that climbs out; os.Root enforces the same
+// for symlinks at access time.
+func clean(rel string) (string, error) {
+	rel = strings.ReplaceAll(rel, `\`, "/")
+	if strings.HasPrefix(rel, "/") || filepath.VolumeName(rel) != "" {
+		return "", fmt.Errorf("%w: %q must be relative to the models folder", ErrInvalid, rel)
+	}
+	c := path.Clean("/" + rel)[1:]
+	if c == "" {
+		return ".", nil
+	}
+	for _, part := range strings.Split(c, "/") {
+		if part == ".." {
+			return "", fmt.Errorf("%w: %q", ErrInvalid, rel)
+		}
+	}
+	return c, nil
+}
+
+// Abs returns the absolute path of rel inside the root (for engines).
+func (m *Manager) Abs(rel string) (string, error) {
+	c, err := clean(rel)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(m.dir, filepath.FromSlash(c)), nil
+}
+
+// Rel converts an absolute path inside the root to a relative one; ok is
+// false for paths outside it.
+func (m *Manager) Rel(abs string) (string, bool) {
+	r, err := filepath.Rel(m.dir, abs)
+	if err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) || filepath.IsAbs(r) {
+		return "", false
+	}
+	return filepath.ToSlash(r), true
+}
+
+// List returns the entries of a folder, folders first, then by name.
+func (m *Manager) List(rel string) ([]Entry, error) {
+	c, err := clean(rel)
+	if err != nil {
+		return nil, err
+	}
+	r, err := m.root()
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	f, err := r.Open(c)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer f.Close()
+	des, err := f.ReadDir(-1)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	usage := m.usageMap()
+	out := make([]Entry, 0, len(des))
+	for _, d := range des {
+		name := d.Name()
+		if strings.HasPrefix(name, ".") {
+			continue // hf's .cache etc.
+		}
+		info, err := d.Info()
+		if err != nil {
+			continue
+		}
+		p := name
+		if c != "." {
+			p = c + "/" + name
+		}
+		e := Entry{Name: name, Path: p, Dir: d.IsDir(), Modified: info.ModTime()}
+		if e.Dir {
+			e.Size = usage[p]
+		} else {
+			e.Size = info.Size()
+		}
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Dir != out[j].Dir {
+			return out[i].Dir
+		}
+		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	})
+	return out, nil
+}
+
+// Stat returns one entry.
+func (m *Manager) Stat(rel string) (*Entry, error) {
+	c, err := clean(rel)
+	if err != nil {
+		return nil, err
+	}
+	r, err := m.root()
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	info, err := r.Stat(c)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	e := &Entry{Name: info.Name(), Path: c, Dir: info.IsDir(), Size: info.Size(), Modified: info.ModTime()}
+	if e.Dir {
+		e.Size = m.usageMap()[c]
+	}
+	return e, nil
+}
+
+// Mkdir creates a folder (and parents).
+func (m *Manager) Mkdir(rel string) error {
+	c, err := clean(rel)
+	if err != nil || c == "." {
+		return fmt.Errorf("%w: folder name required", ErrInvalid)
+	}
+	r, err := m.root()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	defer m.invalidate()
+	return mapErr(r.MkdirAll(c, 0o755))
+}
+
+// Move renames a file or folder within the root.
+func (m *Manager) Move(from, to string) error {
+	f, err := clean(from)
+	if err != nil {
+		return err
+	}
+	t, err := clean(to)
+	if err != nil {
+		return err
+	}
+	if f == "." || t == "." {
+		return fmt.Errorf("%w: can't move the models folder itself", ErrInvalid)
+	}
+	if t == f || strings.HasPrefix(t, f+"/") {
+		return fmt.Errorf("%w: can't move a folder into itself", ErrInvalid)
+	}
+	r, err := m.root()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	if _, err := r.Lstat(t); err == nil {
+		return ErrExists
+	}
+	if dir := path.Dir(t); dir != "." {
+		if err := r.MkdirAll(dir, 0o755); err != nil {
+			return mapErr(err)
+		}
+	}
+	defer m.invalidate()
+	return mapErr(r.Rename(f, t))
+}
+
+// Delete removes a file or a folder with everything in it.
+func (m *Manager) Delete(rel string) error {
+	c, err := clean(rel)
+	if err != nil {
+		return err
+	}
+	if c == "." {
+		return fmt.Errorf("%w: can't delete the models folder itself", ErrInvalid)
+	}
+	r, err := m.root()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	if _, err := r.Lstat(c); err != nil {
+		return mapErr(err)
+	}
+	defer m.invalidate()
+	return mapErr(r.RemoveAll(c))
+}
+
+// Usage returns total bytes under the root.
+func (m *Manager) Usage() int64 { return m.usageMap()["."] }
+
+func (m *Manager) invalidate() {
+	m.mu.Lock()
+	m.usage = nil
+	m.mu.Unlock()
+}
+
+// usageMap returns cached folder sizes (recomputed at most once a minute;
+// model folders are large but have few files, so a walk is cheap).
+func (m *Manager) usageMap() map[string]int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.usage != nil && time.Since(m.usageAt) < m.usageTTL {
+		return m.usage
+	}
+	u := map[string]int64{}
+	_ = filepath.WalkDir(m.dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			return nil
+		}
+		rel, _ := filepath.Rel(m.dir, p)
+		dir := filepath.ToSlash(filepath.Dir(rel))
+		for {
+			u[dir] += info.Size()
+			if dir == "." {
+				break
+			}
+			dir = path.Dir(dir)
+		}
+		return nil
+	})
+	m.usage, m.usageAt = u, time.Now()
+	return u
+}
+
+func mapErr(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, fs.ErrNotExist):
+		return ErrNotFound
+	case errors.Is(err, fs.ErrExist):
+		return ErrExists
+	case strings.Contains(err.Error(), "path escapes"):
+		return fmt.Errorf("%w: path escapes the models folder", ErrInvalid)
+	}
+	return err
+}
