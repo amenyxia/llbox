@@ -11,7 +11,6 @@ import (
 	"github.com/amenyxia/llbox/internal/hf"
 	"github.com/amenyxia/llbox/internal/models"
 	"github.com/amenyxia/llbox/internal/params"
-	"github.com/amenyxia/llbox/internal/recipe"
 	"github.com/amenyxia/llbox/internal/secrets"
 	"github.com/amenyxia/llbox/internal/store"
 	"github.com/amenyxia/llbox/internal/tasks"
@@ -112,49 +111,6 @@ func TestModelsAPI(t *testing.T) {
 	owner.expect(owner.post("/api/v2/models/Qwen-9B/start", nil), 404, "not_found")
 	owner.expect(owner.del("/api/v2/models/Qwen-9B"), 204, "")
 	owner.expect(owner.get("/api/v2/models/Qwen-9B"), 404, "not_found")
-}
-
-func TestStartArgs(t *testing.T) {
-	dir := t.TempDir()
-	fm, _ := files.New(dir)
-	a := &API{d: Deps{Files: fm}}
-	cat, err := catalog.Params("llama-server")
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := &models.Model{ID: "q", Files: []models.File{
-		{Path: "q/model.gguf", Role: "model"},
-		{Path: "/abs/mm.gguf", Role: "mmproj"},
-	}}
-	eff := []models.Effective{
-		{Key: "ctx-size", Value: "4096"},
-		{Key: "jinja", Value: "true"},
-		{Key: "kv-unified", Value: ""},
-		{Key: "cont-batching", Value: "false"},
-		{Key: "mmproj", Value: "/other.gguf"}, // the model's file wins
-		{Key: "model", Value: "/ignored.gguf"},
-	}
-	req, err := a.startArgs(m, cat, eff)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if req.Model.Path != filepath.Join(dir, "q", "model.gguf") {
-		t.Fatalf("model path = %q", req.Model.Path)
-	}
-	want := []recipe.Param{
-		{Key: "mmproj", Value: "/abs/mm.gguf"},
-		{Key: "ctx-size", Value: "4096"},
-		{Key: "jinja", Flag: true},
-		{Key: "kv-unified", Flag: true},
-	}
-	if len(req.Params) != len(want) {
-		t.Fatalf("params = %+v", req.Params)
-	}
-	for i := range want {
-		if req.Params[i] != want[i] {
-			t.Fatalf("params[%d] = %+v, want %+v", i, req.Params[i], want[i])
-		}
-	}
 }
 
 func TestHFTokenAndStatus(t *testing.T) {

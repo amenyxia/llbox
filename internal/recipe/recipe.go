@@ -37,8 +37,11 @@ type Recipe struct {
 	Params      *ParamsSpec
 	Lifecycle   Lifecycle
 
+	Provides []Provide // protocols a runner serves through the gateway
+	Mount    *Mount    // web UI / API path a service exposes on the gateway
+
 	// Later-phase sections, kept as raw YAML (zero Node when absent).
-	Actions, Panels, Provides, Mount, Metrics yaml.Node
+	Actions, Panels, Metrics yaml.Node
 
 	Raw []byte // original bytes
 }
@@ -143,6 +146,23 @@ type Health struct {
 	HTTP   string // URL template; empty means no probe
 	Expect int    // expected status; default 200
 }
+
+// Provide is one protocol a runner speaks (DESIGN §8).
+type Provide struct {
+	Protocol string   // openai | anthropic
+	Features []string // chat, completions, embeddings, rerank, ... (informational)
+}
+
+// Mount exposes an install under a gateway path (DESIGN §8).
+type Mount struct {
+	Path      string // top-level path segment, e.g. "comfyui"
+	Upstream  string // URL template; default http://127.0.0.1:${{ port }}
+	WebSocket bool
+	UI        string // prefix | subdomain | none (API only); default prefix
+}
+
+// ReservedMounts are gateway paths that can't be mount names.
+var ReservedMounts = map[string]bool{"v1": true, "anthropic": true, "s": true, "mcp": true, "_llbox": true, "health": true}
 
 // ParamsSpec points at the parameter catalog and discovery command.
 type ParamsSpec struct {

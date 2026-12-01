@@ -87,6 +87,10 @@ launch:
     http: http://127.0.0.1:${{ port }}/health
   ready_timeout: 25m
 
+provides:
+  - protocol: openai
+    features: [chat, completions, embeddings]
+
 lifecycle:
   prefer: stop
   stop: { signal: TERM, grace: 30s }

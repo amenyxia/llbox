@@ -314,9 +314,9 @@ func (p *parser) recipe(n *yaml.Node, r *Recipe) {
 		case "panels":
 			r.Panels = *v
 		case "provides":
-			r.Provides = *v
+			r.Provides = p.provides(v)
 		case "mount":
-			r.Mount = *v
+			r.Mount = p.mount(v)
 		case "metrics":
 			r.Metrics = *v
 		}
@@ -857,4 +857,78 @@ func (p *parser) lifecycle(n *yaml.Node) Lifecycle {
 		}
 	}
 	return lc
+}
+
+var mountPathRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
+func (p *parser) provides(n *yaml.Node) []Provide {
+	if n.Kind != yaml.SequenceNode {
+		p.add(n, "provides", "expected a list")
+		return nil
+	}
+	var out []Provide
+	seen := map[string]bool{}
+	for i, item := range n.Content {
+		f := fmt.Sprintf("provides[%d]", i)
+		pairs, _ := p.mapping(item, f, "protocol", "features")
+		var pr Provide
+		for _, kv := range pairs {
+			switch kv.key {
+			case "protocol":
+				pr.Protocol, _ = p.scalar(kv.val, f+".protocol")
+			case "features":
+				if kv.val.Kind != yaml.SequenceNode {
+					p.add(kv.val, f+".features", "expected a list")
+					continue
+				}
+				for _, fe := range kv.val.Content {
+					s, _ := p.scalar(fe, f+".features")
+					pr.Features = append(pr.Features, s)
+				}
+			}
+		}
+		switch pr.Protocol {
+		case "openai", "anthropic":
+		default:
+			p.add(item, f+".protocol", "must be openai or anthropic")
+		}
+		if seen[pr.Protocol] {
+			p.add(item, f+".protocol", "listed twice")
+		}
+		seen[pr.Protocol] = true
+		out = append(out, pr)
+	}
+	return out
+}
+
+func (p *parser) mount(n *yaml.Node) *Mount {
+	pairs, ok := p.mapping(n, "mount", "path", "upstream", "websocket", "ui")
+	if !ok {
+		return nil
+	}
+	m := &Mount{UI: "prefix", Upstream: "http://127.0.0.1:${{ port }}"}
+	for _, kv := range pairs {
+		switch kv.key {
+		case "path":
+			m.Path, _ = p.scalar(kv.val, "mount.path")
+			if !mountPathRe.MatchString(m.Path) || ReservedMounts[m.Path] {
+				p.add(kv.val, "mount.path", "must be lowercase letters, digits and '-', and not one of v1, anthropic, s, mcp, _llbox, health")
+			}
+		case "upstream":
+			m.Upstream = p.tmpl(kv.val, "mount.upstream")
+		case "websocket":
+			m.WebSocket = p.boolean(kv.val, "mount.websocket")
+		case "ui":
+			m.UI, _ = p.scalar(kv.val, "mount.ui")
+			switch m.UI {
+			case "prefix", "subdomain", "none":
+			default:
+				p.add(kv.val, "mount.ui", "must be prefix, subdomain or none")
+			}
+		}
+	}
+	if m.Path == "" {
+		p.add(n, "mount.path", "required field is missing")
+	}
+	return m
 }

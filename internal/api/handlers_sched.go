@@ -9,6 +9,7 @@ import (
 	"github.com/amenyxia/llbox/internal/auth"
 	"github.com/amenyxia/llbox/internal/engine"
 	"github.com/amenyxia/llbox/internal/httpx"
+	"github.com/amenyxia/llbox/internal/loader"
 	"github.com/amenyxia/llbox/internal/sched"
 )
 
@@ -17,7 +18,7 @@ const loadTimeout = 15 * time.Minute
 
 // schedRoutes registers the scheduling policy, state and dry-run.
 func (a *API) schedRoutes() {
-	if a.d.Sched == nil {
+	if a.d.Sched == nil || a.d.Loader == nil {
 		return
 	}
 	a.handle("GET /api/v2/scheduler", "sched.state", auth.ModelsRead, a.schedState)
@@ -87,55 +88,38 @@ type loadRequest struct {
 	InstallID string `json:"install_id"`
 }
 
-// target builds the scheduler target for a model or an install.
-func (a *API) target(ctx context.Context, in loadRequest) (sched.Target, error) {
-	if in.ModelID != "" {
-		m, err := a.d.Models.Get(ctx, in.ModelID)
-		if err != nil {
-			return sched.Target{}, err
-		}
-		t := sched.Target{InstallID: m.InstallID, ModelID: m.ID, Kind: "runner"}
-		if a.d.Claims != nil {
-			t.Claims = a.d.Claims(ctx, m.ID)
-		}
-		return t, nil
-	}
-	if in.InstallID == "" {
-		return sched.Target{}, errBadRequest("model_id or install_id is required")
-	}
-	if a.d.Installer == nil {
-		return sched.Target{InstallID: in.InstallID, Kind: "service"}, nil
-	}
-	inst, err := a.d.Installer.Get(ctx, in.InstallID)
-	if err != nil {
-		return sched.Target{}, err
-	}
-	return sched.Target{InstallID: inst.ID, Kind: inst.Kind}, nil
-}
-
 type badRequest string
 
 func (e badRequest) Error() string { return string(e) }
 
-func errBadRequest(s string) error { return badRequest(s) }
+// job prepares a load for a dry-run request.
+func (a *API) job(ctx context.Context, in loadRequest) (*loader.Job, error) {
+	switch {
+	case in.ModelID != "":
+		return a.d.Loader.PrepareModel(ctx, in.ModelID, loader.Options{})
+	case in.InstallID != "":
+		return a.d.Loader.PrepareInstall(ctx, in.InstallID, engine.StartRequest{}, false)
+	}
+	return nil, badRequest("model_id or install_id is required")
+}
 
 func (a *API) dryRun(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
 	var in loadRequest
 	if httpx.DecodeJSON(w, r, &in, maxBody) != nil {
 		return
 	}
-	t, err := a.target(r.Context(), in)
+	j, err := a.job(r.Context(), in)
 	if err != nil {
 		a.writeSchedErr(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, a.d.Sched.DryRun(r.Context(), t))
+	httpx.WriteJSON(w, http.StatusOK, a.d.Loader.DryRun(r.Context(), j))
 }
 
 func (a *API) writeSchedErr(w http.ResponseWriter, err error) {
 	var br badRequest
 	switch {
-	case errors.As(err, &br):
+	case errors.As(err, &br), errors.Is(err, engine.ErrBadRequest):
 		httpx.WriteError(w, http.StatusBadRequest, "invalid", err.Error())
 	default:
 		a.writeModelsErr(w, err)
@@ -145,10 +129,10 @@ func (a *API) writeSchedErr(w http.ResponseWriter, err error) {
 // load runs a scheduled load. With wait, it blocks until the target is ready
 // (or fails); otherwise it checks the plan fits, starts the load in the
 // background and returns the plan at once (progress arrives as events).
-func (a *API) load(w http.ResponseWriter, r *http.Request, t sched.Target, force, wait bool, start func(ctx context.Context) error) {
+func (a *API) load(w http.ResponseWriter, r *http.Request, j *loader.Job, wait bool) {
 	ctx := r.Context()
-	plan := a.d.Sched.DryRun(ctx, t)
-	if !plan.Loaded && !plan.Fits && !force {
+	plan := a.d.Loader.DryRun(ctx, j)
+	if !plan.Loaded && !plan.Fits && !j.Force {
 		httpx.WriteJSON(w, http.StatusConflict, map[string]any{
 			"error": map[string]any{"code": "wont_fit", "message": sched.ErrWontFit.Error() + ". " + plan.Summary},
 			"plan":  plan,
@@ -156,22 +140,21 @@ func (a *API) load(w http.ResponseWriter, r *http.Request, t sched.Target, force
 		return
 	}
 	if wait {
-		plan, err := a.d.Sched.Ensure(ctx, t, force, start)
+		plan, x, err := a.d.Loader.Ensure(ctx, j)
 		if err != nil {
 			a.writeLoadErr(w, err, plan)
 			return
 		}
-		x, _ := a.d.Engines.Get(plan.Target.ID)
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"plan": plan, "instance": x})
 		return
 	}
 	go func() {
 		bg, cancel := context.WithTimeout(context.Background(), loadTimeout)
 		defer cancel()
-		if p, err := a.d.Sched.Ensure(bg, t, force, start); err != nil {
-			a.log.Warn("load failed", "target", p.Target.ID, "err", err)
+		if _, _, err := a.d.Loader.Ensure(bg, j); err != nil {
+			a.log.Warn("load failed", "target", j.ID(), "err", err)
 			if a.d.Events != nil {
-				a.d.Events.Publish("sched.load_failed", map[string]any{"target": p.Target.ID, "error": err.Error()})
+				a.d.Events.Publish("sched.load_failed", map[string]any{"target": j.ID(), "error": err.Error()})
 			}
 		}
 	}()
@@ -190,14 +173,6 @@ func (a *API) writeLoadErr(w http.ResponseWriter, err error, plan sched.Plan) {
 		httpx.WriteError(w, http.StatusGatewayTimeout, "timeout", "still loading; check the instance")
 	default:
 		a.writeEngineErr(w, err)
-	}
-}
-
-// startFunc adapts engine.Start for the scheduler.
-func (a *API) startFunc(installID string, req engine.StartRequest) func(ctx context.Context) error {
-	return func(ctx context.Context) error {
-		_, err := a.d.Engines.Start(ctx, installID, req)
-		return err
 	}
 }
 

@@ -4,15 +4,13 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"path/filepath"
 	"strings"
 
 	"github.com/amenyxia/llbox/internal/auth"
-	"github.com/amenyxia/llbox/internal/engine"
 	"github.com/amenyxia/llbox/internal/httpx"
+	"github.com/amenyxia/llbox/internal/loader"
 	"github.com/amenyxia/llbox/internal/models"
 	"github.com/amenyxia/llbox/internal/params"
-	"github.com/amenyxia/llbox/internal/recipe"
 )
 
 // maxINI bounds an imported models.ini.
@@ -237,60 +235,8 @@ func (a *API) effectiveModel(w http.ResponseWriter, r *http.Request, _ *auth.Pri
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"params": eff})
 }
 
-// absModelPath resolves a stored model file path: relative paths are inside
-// the models folder.
-func (a *API) absModelPath(p string) (string, error) {
-	if filepath.IsAbs(p) || a.d.Files == nil {
-		return p, nil
-	}
-	return a.d.Files.Abs(p)
-}
-
-// startArgs turns a model and its effective params into a start request.
-// Bool params set to "true" (or bare) become flags, "false" is omitted.
-func (a *API) startArgs(m *models.Model, cat *params.Catalog, eff []models.Effective) (engine.StartRequest, error) {
-	req := engine.StartRequest{Model: &engine.Model{ID: m.ID}}
-	fileParam := map[string]string{models.RoleMMProj: "mmproj", models.RoleDraft: "model-draft"}
-	fromFiles := map[string]bool{}
-	for _, f := range m.Files {
-		p, err := a.absModelPath(f.Path)
-		if err != nil {
-			return req, &models.ValidationError{Field: "files", Message: err.Error()}
-		}
-		switch {
-		case f.Role == models.RoleModel && req.Model.Path == "":
-			req.Model.Path = p
-		case fileParam[f.Role] != "" && !fromFiles[fileParam[f.Role]]:
-			key := fileParam[f.Role]
-			fromFiles[key] = true
-			req.Params = append(req.Params, recipe.Param{Key: key, Value: p})
-		}
-	}
-	for _, e := range eff {
-		if e.Key == "model" && req.Model.Path != "" || fromFiles[e.Key] {
-			continue // the model's files win
-		}
-		isBool := false
-		if cat != nil {
-			if p, ok := cat.Lookup(e.Key); ok && p.Type == "bool" {
-				isBool = true
-			}
-		}
-		switch {
-		case e.Value == "":
-			req.Params = append(req.Params, recipe.Param{Key: e.Key, Flag: true})
-		case isBool && strings.EqualFold(e.Value, "true"):
-			req.Params = append(req.Params, recipe.Param{Key: e.Key, Flag: true})
-		case isBool && strings.EqualFold(e.Value, "false"):
-		default:
-			req.Params = append(req.Params, recipe.Param{Key: e.Key, Value: e.Value})
-		}
-	}
-	return req, nil
-}
-
 func (a *API) startModel(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
-	if a.d.Engines == nil {
+	if a.d.Loader == nil {
 		httpx.WriteError(w, http.StatusNotFound, "not_found", "no such endpoint")
 		return
 	}
@@ -303,34 +249,14 @@ func (a *API) startModel(w http.ResponseWriter, r *http.Request, _ *auth.Princip
 			return
 		}
 	}
-	ctx := r.Context()
-	m, cat, eff, err := a.resolve(ctx, r.PathValue("id"), in.Profile, in.Params)
+	wait, force := readLoadOptions(r)
+	job, err := a.d.Loader.PrepareModel(r.Context(), r.PathValue("id"), loader.Options{Profile: in.Profile, Params: in.Params, Force: force})
 	if err != nil {
 		a.writeModelsErr(w, err)
 		return
 	}
-	req, err := a.startArgs(m, cat, eff)
-	if err != nil {
-		a.writeModelsErr(w, err)
-		return
-	}
-	httpx.SetOp(r, "models.start", m.ID)
-	if a.d.Sched != nil {
-		t, err := a.target(ctx, loadRequest{ModelID: m.ID})
-		if err != nil {
-			a.writeSchedErr(w, err)
-			return
-		}
-		wait, force := readLoadOptions(r)
-		a.load(w, r, t, force, wait, a.startFunc(m.InstallID, req))
-		return
-	}
-	x, err := a.d.Engines.Start(ctx, m.InstallID, req)
-	if err != nil {
-		a.writeEngineErr(w, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusAccepted, x)
+	httpx.SetOp(r, "models.start", job.Target.ModelID)
+	a.load(w, r, job, wait)
 }
 
 // ---- layers & profiles -----------------------------------------------------

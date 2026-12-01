@@ -88,6 +88,12 @@ launch:
   # First start compiles kernels and captures CUDA graphs.
   ready_timeout: 25m
 
+provides:
+  - protocol: openai
+    features: [chat, completions, embeddings]
+  - protocol: anthropic
+    features: [messages]
+
 lifecycle:
   # vLLM's sleep mode frees little host memory; stopping is the reliable path.
   prefer: stop

@@ -305,11 +305,15 @@ func TestPortsAreSeparateOrigins(t *testing.T) {
 	}
 
 	// gateway port: no UI, no management API.
-	for _, p := range []string{"/", "/api/v2/setup", "/v1/models", "/mesh/x"} {
+	for _, p := range []string{"/", "/api/v2/setup", "/mesh/x"} {
 		status, _, body = httpDo(t, "GET", "http://"+gateway+p, nil, "")
 		if status != 404 || errCode(body) != "no_route" {
 			t.Errorf("gateway %s: %d %s", p, status, body)
 		}
+	}
+	// Model routes exist on the gateway and need a key.
+	if status, _, body = httpDo(t, "GET", "http://"+gateway+"/v1/models", nil, ""); status != 401 {
+		t.Errorf("gateway /v1/models without key: %d %s", status, body)
 	}
 }
 

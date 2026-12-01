@@ -54,6 +54,11 @@ launch:
     http: http://127.0.0.1:${{ port }}/system_stats
   ready_timeout: 5m
 
+mount:
+  path: comfyui
+  websocket: true
+  ui: prefix   # the ComfyUI frontend derives its API base from the page path
+
 lifecycle:
   # ComfyUI can drop its models from VRAM and keep running.
   prefer: free

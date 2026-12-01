@@ -149,6 +149,12 @@ launch:
 params:
   catalog: llama-server
 
+provides:
+  - protocol: openai
+    features: [chat, completions, embeddings, rerank]
+  - protocol: anthropic
+    features: [messages]
+
 lifecycle:
   # One model per llama-server process: freeing VRAM means stopping it.
   prefer: stop

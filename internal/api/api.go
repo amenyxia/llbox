@@ -21,15 +21,18 @@ import (
 	"github.com/amenyxia/llbox/internal/engine"
 	"github.com/amenyxia/llbox/internal/events"
 	"github.com/amenyxia/llbox/internal/files"
+	"github.com/amenyxia/llbox/internal/gateway"
 	"github.com/amenyxia/llbox/internal/hf"
 	"github.com/amenyxia/llbox/internal/history"
 	"github.com/amenyxia/llbox/internal/httpx"
 	"github.com/amenyxia/llbox/internal/installer"
+	"github.com/amenyxia/llbox/internal/loader"
 	"github.com/amenyxia/llbox/internal/models"
 	"github.com/amenyxia/llbox/internal/params"
 	"github.com/amenyxia/llbox/internal/sched"
 	"github.com/amenyxia/llbox/internal/secrets"
 	"github.com/amenyxia/llbox/internal/tasks"
+	"github.com/amenyxia/llbox/internal/usage"
 )
 
 // SessionCookie is the name of the login session cookie.
@@ -68,7 +71,13 @@ type Deps struct {
 	// Phase 4: scheduling. Optional; without it starts go straight to the engine.
 	Sched     *sched.Scheduler
 	SchedSave func(ctx context.Context, yaml []byte) (*sched.Policy, error) // validate, store, apply
-	Claims    func(ctx context.Context, modelID string) sched.Resources     // estimate for a model
+	Loader    *loader.Loader                                                // model/service loads (scheduled when Sched is set)
+
+	// Phase 5: gateway & access. Optional.
+	Gateway    *gateway.Gateway
+	Meter      *usage.Meter
+	Pricing    func() usage.Pricing
+	SetPricing func(ctx context.Context, p usage.Pricing) error
 }
 
 // API is the /api/v2 handler.
@@ -316,6 +325,7 @@ func (a *API) routes() {
 	a.modelRoutes()
 	a.hfRoutes()
 	a.schedRoutes()
+	a.gatewayRoutes()
 
 	a.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusNotFound, "not_found", "no such endpoint")

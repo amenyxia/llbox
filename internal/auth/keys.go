@@ -374,18 +374,12 @@ func (s *Service) ResolveKey(ctx context.Context, presented, ip string) (*Princi
 	if revoked != nil || ownerDis != 0 || (expires != nil && now.UnixMilli() >= *expires) {
 		return fail()
 	}
-	key, err := s.GetKey(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if !ipAllowed(key.AllowCIDRs, ip) {
+	p, err := s.keyPrincipal(ctx, id, ownerName, ownerRole, ip)
+	if errors.Is(err, ErrInvalidCredentials) {
 		return fail()
-	}
-	roleCaps, err := s.RoleCaps(ctx, ownerRole)
-	if err != nil {
+	} else if err != nil {
 		return nil, err
 	}
-	gcaps := NewCapSet(key.Grants.Capabilities...)
 	s.lim.Success(limKey)
 	if lastUsed == nil || now.Sub(msToTime(*lastUsed)) >= touchInterval {
 		if _, err := s.db.ExecContext(ctx, `UPDATE api_keys SET last_used_at=?, last_used_ip=? WHERE id=?`,
@@ -393,6 +387,24 @@ func (s *Service) ResolveKey(ctx context.Context, presented, ip string) (*Princi
 			return nil, err
 		}
 	}
+	return p, nil
+}
+
+// keyPrincipal builds the principal for a valid key id (ip must pass the
+// key's allowlist).
+func (s *Service) keyPrincipal(ctx context.Context, id, ownerName, ownerRole, ip string) (*Principal, error) {
+	key, err := s.GetKey(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !ipAllowed(key.AllowCIDRs, ip) {
+		return nil, ErrInvalidCredentials
+	}
+	roleCaps, err := s.RoleCaps(ctx, ownerRole)
+	if err != nil {
+		return nil, err
+	}
+	gcaps := NewCapSet(key.Grants.Capabilities...)
 	g := key.Grants
 	return &Principal{
 		Kind: "key", AccountID: key.OwnerID, Username: ownerName, Role: ownerRole,

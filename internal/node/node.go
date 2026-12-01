@@ -34,12 +34,14 @@ import (
 	"github.com/amenyxia/llbox/internal/httpx"
 	"github.com/amenyxia/llbox/internal/installer"
 	"github.com/amenyxia/llbox/internal/instance"
+	"github.com/amenyxia/llbox/internal/loader"
 	"github.com/amenyxia/llbox/internal/models"
 	"github.com/amenyxia/llbox/internal/paths"
 	"github.com/amenyxia/llbox/internal/sched"
 	"github.com/amenyxia/llbox/internal/secrets"
 	"github.com/amenyxia/llbox/internal/store"
 	"github.com/amenyxia/llbox/internal/tasks"
+	"github.com/amenyxia/llbox/internal/usage"
 	"github.com/amenyxia/llbox/internal/webui"
 )
 
@@ -67,6 +69,13 @@ type Node struct {
 	models    *models.Store
 	secrets   *secrets.Store
 	sched     *sched.Scheduler
+	loader    *loader.Loader
+	meter     *usage.Meter
+	gw        *gateway.Gateway
+
+	pricingMu    sync.Mutex
+	pricingCache usage.Pricing
+	pricingAt    time.Time
 
 	servers []*http.Server
 	cancel  context.CancelFunc
@@ -155,9 +164,20 @@ func Open(ctx context.Context, dataDir, version string, stderr io.Writer) (*Node
 	if n.secrets, err = secrets.Open(n.db, l.Secret); err != nil {
 		return nil, err
 	}
+	n.loader = loader.New(loader.Deps{
+		Models: n.models, Files: n.files, Installer: n.installer, Engines: n.engines,
+		Facts: n.facts, Params: n.paramsCatalog,
+	})
 	if err := n.openScheduler(ctx); err != nil {
 		return nil, err
 	}
+	n.loader.SetScheduler(n.sched)
+	n.meter = usage.NewMeter(n.db, nil)
+	n.gw = gateway.New(gateway.Deps{
+		Auth: n.auth, Models: n.models, Installer: n.installer,
+		Runtime: gateway.LoaderRuntime(n.loader), Meter: n.meter, Pricing: n.pricing, Catalog: n.catalog,
+		Config: n.Config, Log: n.Log,
+	})
 
 	if needed, err := n.auth.SetupNeeded(ctx); err != nil {
 		return nil, err
@@ -210,7 +230,8 @@ func (n *Node) Start(ctx context.Context) error {
 	})
 	n.servers = []*http.Server{llboxSrv, gatewaySrv}
 
-	n.wg.Add(5)
+	n.wg.Add(6)
+	go func() { defer n.wg.Done(); n.meter.Run(ctx) }()
 	go func() { defer n.wg.Done(); n.history.Run(ctx) }()
 	go func() { defer n.wg.Done(); n.sched.Run(ctx, 30*time.Second) }()
 	go func() { defer n.wg.Done(); n.housekeeping(ctx) }()
@@ -232,27 +253,31 @@ func (n *Node) serve(srv *http.Server, ln net.Listener, name string) {
 // llboxHandler builds the llbox port: UI, /api/v2, /mesh (later), /health.
 func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 	a := api.New(api.Deps{
-		Auth:      n.auth,
-		History:   n.history,
-		Events:    n.events,
-		Config:    n.Config,
-		System:    n.systemInfo,
-		Exposure:  n.exposure,
-		Log:       n.Log,
-		Facts:     n.facts,
-		Catalog:   n.catalog,
-		Installer: n.installer,
-		Engines:   n.engines,
-		Tasks:     n.tasks,
-		Files:     n.files,
-		FileRefs:  modelFileRefs{n.models, n.files},
-		Models:    n.models,
-		Params:    n.paramsCatalog,
-		Secrets:   n.secrets,
-		HF:        hf.NewClient(nil, n.hfToken),
-		Sched:     n.sched,
-		SchedSave: n.saveSchedPolicy,
-		Claims:    n.modelClaims,
+		Auth:       n.auth,
+		History:    n.history,
+		Events:     n.events,
+		Config:     n.Config,
+		System:     n.systemInfo,
+		Exposure:   n.exposure,
+		Log:        n.Log,
+		Facts:      n.facts,
+		Catalog:    n.catalog,
+		Installer:  n.installer,
+		Engines:    n.engines,
+		Tasks:      n.tasks,
+		Files:      n.files,
+		FileRefs:   modelFileRefs{n.models, n.files},
+		Models:     n.models,
+		Params:     n.paramsCatalog,
+		Secrets:    n.secrets,
+		HF:         hf.NewClient(nil, n.hfToken),
+		Sched:      n.sched,
+		SchedSave:  n.saveSchedPolicy,
+		Loader:     n.loader,
+		Gateway:    n.gw,
+		Meter:      n.meter,
+		Pricing:    n.pricing,
+		SetPricing: n.setPricing,
 	})
 	mux := http.NewServeMux()
 	mux.Handle("/api/", a)
@@ -290,7 +315,7 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 
 func (n *Node) gatewayHandler(ip *httpx.ClientIP) http.Handler {
 	skipHealth := func(r *http.Request) bool { return r.URL.Path == "/health" }
-	return httpx.Chain(gateway.Handler(),
+	return httpx.Chain(n.gw,
 		httpx.WithRequestInfo(ip, "gateway"),
 		httpx.WithHistory(noiseFilter{n.history}, skipHealth),
 		httpx.NewIPRateLimiter(50, 200).Middleware,
@@ -347,6 +372,9 @@ func (n *Node) housekeeping(ctx context.Context) {
 		case <-t.C:
 			if err := n.auth.PruneSessions(ctx); err != nil && ctx.Err() == nil {
 				n.Log.Warn("prune sessions", "err", err)
+			}
+			if err := n.auth.PruneGatewaySessions(ctx); err != nil && ctx.Err() == nil {
+				n.Log.Warn("prune gateway sessions", "err", err)
 			}
 		}
 	}

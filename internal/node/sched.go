@@ -2,13 +2,13 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
+	"time"
 
 	"github.com/amenyxia/llbox/internal/engine"
-	"github.com/amenyxia/llbox/internal/models"
 	"github.com/amenyxia/llbox/internal/sched"
+	"github.com/amenyxia/llbox/internal/usage"
 )
 
 // schedPolicyKey is the settings key holding the scheduling policy YAML.
@@ -33,7 +33,15 @@ func (n *Node) openScheduler(ctx context.Context) error {
 			if x.Model == nil {
 				return nil
 			}
-			return n.modelClaims(ctx, x.Model.ID)
+			return n.loader.Claims(ctx, x.Model.ID)
+		},
+		// Let in-flight requests finish before evicting (bounded: websockets
+		// and long streams would otherwise block a switch forever).
+		Drain: func(ctx context.Context, id string) error {
+			if n.gw == nil {
+				return nil
+			}
+			return n.gw.Drain(ctx, id, time.Minute)
 		},
 		Events: n.events,
 		Log:    n.Log,
@@ -54,42 +62,43 @@ func (n *Node) saveSchedPolicy(ctx context.Context, src []byte) (*sched.Policy, 
 	return p, nil
 }
 
-// modelClaims estimates what a model needs from its files' sizes and
-// whether it offloads to the GPU (n-gpu-layers resolved to anything but 0).
-// Unknown models or sizes give nil (never evicted for room).
-func (n *Node) modelClaims(ctx context.Context, modelID string) sched.Resources {
-	m, err := n.models.Get(ctx, modelID)
+// pricingKey is the settings key holding gateway pricing (JSON).
+const pricingKey = "gateway.pricing"
+
+// pricing returns the configured per-unit prices (cached briefly: it's read
+// on every gateway request).
+func (n *Node) pricing() usage.Pricing {
+	n.pricingMu.Lock()
+	defer n.pricingMu.Unlock()
+	if n.pricingCache != nil && time.Since(n.pricingAt) < 10*time.Second {
+		return n.pricingCache
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	p := usage.Pricing{}
+	if src, err := n.db.Setting(ctx, pricingKey); err == nil && src != "" {
+		if err := json.Unmarshal([]byte(src), &p); err != nil {
+			n.Log.Error("pricing setting is invalid", "err", err)
+		}
+	}
+	n.pricingCache, n.pricingAt = p, time.Now()
+	return p
+}
+
+// setPricing stores per-unit prices.
+func (n *Node) setPricing(ctx context.Context, p usage.Pricing) error {
+	b, err := json.Marshal(p)
 	if err != nil {
-		return nil
+		return err
 	}
-	var size int64
-	for _, f := range m.Files {
-		if f.Role == models.RoleOther {
-			continue
-		}
-		p := f.Path
-		if !filepath.IsAbs(p) {
-			if p, err = n.files.Abs(p); err != nil {
-				continue
-			}
-		}
-		if st, err := os.Stat(p); err == nil {
-			size += st.Size()
-		}
+	if len(p) == 0 {
+		b = nil
 	}
-	offload := true
-	if cat, err := n.paramsCatalog(ctx, m.InstallID); err == nil {
-		var c models.Canonicalizer
-		if cat != nil {
-			c = cat
-		}
-		if eff, err := n.models.Resolve(ctx, m, c, "", nil); err == nil {
-			for _, e := range eff {
-				if e.Key == "n-gpu-layers" && e.Value == "0" {
-					offload = false
-				}
-			}
-		}
+	if err := n.db.SetSetting(ctx, pricingKey, string(b)); err != nil {
+		return err
 	}
-	return sched.Estimate(size, n.facts.Get(ctx), offload)
+	n.pricingMu.Lock()
+	n.pricingCache = nil
+	n.pricingMu.Unlock()
+	return nil
 }

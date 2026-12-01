@@ -728,8 +728,8 @@ kind: service
 launch: { run: [bin] }
 actions:
   - { id: x, anything: [1, 2, { deep: true }] }
-mount: { foo: bar }
-provides: [openai]
+mount: { path: app, websocket: true }
+provides: [{ protocol: openai, features: [chat] }]
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -738,8 +738,12 @@ provides: [openai]
 		r.Launch.ReadyTimeout.Minutes() != 10 || r.Launch.Params.Style != "gnu" || r.Launch.Health.Expect != 200 {
 		t.Fatalf("defaults: %+v", r)
 	}
-	if r.Actions.IsZero() || r.Mount.IsZero() || r.Provides.IsZero() || !r.Panels.IsZero() {
+	if r.Actions.IsZero() || !r.Panels.IsZero() {
 		t.Fatal("raw nodes")
+	}
+	if r.Mount == nil || r.Mount.Path != "app" || r.Mount.UI != "prefix" || !r.Mount.WebSocket ||
+		r.Mount.Upstream != "http://127.0.0.1:${{ port }}" || len(r.Provides) != 1 || r.Provides[0].Protocol != "openai" {
+		t.Fatalf("mount/provides: %+v %+v", r.Mount, r.Provides)
 	}
 	pl, err := r.Plan(nil, nil, "/x")
 	if err != nil || pl.Source != nil || len(pl.Install) != 0 {
@@ -787,4 +791,21 @@ func FuzzParse(f *testing.F) {
 		_, _, _ = r.HealthURL(expr.Env{"port": 1})
 		_ = r.Hash()
 	})
+}
+
+func TestMountProvidesErrors(t *testing.T) {
+	for _, extra := range []string{
+		"mount: { path: v1 }",
+		"mount: { path: Bad_Name }",
+		"mount: { ui: prefix }",
+		"mount: { path: x, ui: port }",
+		"mount: { path: x, bogus: 1 }",
+		"provides: [{ protocol: grpc }]",
+		"provides: [{ protocol: openai }, { protocol: openai }]",
+		"provides: openai",
+	} {
+		if _, err := Parse([]byte("recipe: 1\nid: m\nkind: service\nlaunch: { run: [bin] }\n" + extra + "\n")); err == nil {
+			t.Errorf("accepted %q", extra)
+		}
+	}
 }
