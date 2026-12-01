@@ -94,6 +94,7 @@ type Node struct {
 	pricingAt    time.Time
 
 	uiMode      atomic.Pointer[string]
+	meshAddrs   atomic.Pointer[[]string] // this node's advertised addresses (can change while running)
 	controlPath string
 
 	servers []*http.Server
@@ -340,13 +341,16 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 			}
 			return n.db.SetSetting(ctx, sudoApprovalKey(installID), v)
 		},
-		Mesh:         meshAPI{n},
-		Shares:       n.shares,
-		Fetcher:      n.fetcher,
-		Remote:       n.remote,
-		SaveCatalogs: n.saveCatalogURLs,
-		UIMode:       n.UIMode,
-		SetUIMode:    n.SetUIMode,
+		Mesh:             meshAPI{n},
+		Shares:           n.shares,
+		Fetcher:          n.fetcher,
+		Remote:           n.remote,
+		SaveCatalogs:     n.saveCatalogURLs,
+		UIMode:           n.UIMode,
+		SetUIMode:        n.SetUIMode,
+		SetMeshAddresses: n.SetMeshAddresses,
+		NetPublicURL:     n.NetPublicURL,
+		SetNetPublicURL:  n.SetNetPublicURL,
 		GetApproval: func(ctx context.Context, installID string) (bool, error) {
 			v, err := n.db.Setting(ctx, sudoApprovalKey(installID))
 			return v == "1", err
@@ -461,6 +465,7 @@ func (n *Node) exposure(r *http.Request) any {
 	info := httpx.Info(r)
 	cfg := *n.Config // the web access mode can change while running
 	cfg.UI.Mode = n.UIMode()
+	cfg.Mesh.Addresses = n.MeshAddresses()
 	return doctor.Exposure(&cfg, keys, &doctor.RequestView{Scheme: info.Scheme, ClientIP: info.ClientIP}, time.Now())
 }
 

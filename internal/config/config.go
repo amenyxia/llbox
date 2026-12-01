@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/amenyxia/llbox/internal/mesh"
 )
 
 // Default ports. llbox always uses its own ports, never 80/443.
@@ -54,11 +56,18 @@ func ValidUIMode(m string) bool { return m == UIOn || m == UILocal || m == UIOff
 
 // Mesh configures linking this node with the owner's other nodes.
 type Mesh struct {
-	// URL is how the other nodes reach this node's llbox port (e.g.
-	// http://10.0.0.5:8470 over a VPN). Empty means network.public_url.
-	// Mesh traffic is signed; use HTTPS or a private network for privacy.
+	// Addresses are how the other nodes may reach this node's llbox port, in
+	// order of preference (e.g. the home network first, then a VPN, then a
+	// public address). Mesh traffic is signed; use HTTPS or a private
+	// network for privacy.
+	Addresses []string `yaml:"addresses"`
+	// URL is the older single-address form, used as the only address when
+	// Addresses is empty. New writes use Addresses.
 	URL string `yaml:"url"`
 }
+
+// MaxMeshAddresses bounds mesh.addresses.
+const MaxMeshAddresses = 8
 
 // Models configures where model files live.
 type Models struct {
@@ -200,22 +209,28 @@ func (c *Config) Validate() error {
 		errs = append(errs, fmt.Errorf("network.base_domain %q: want a bare domain like llm.example.com", d))
 	}
 	if u := c.Network.PublicURL; u != "" {
-		pu, err := url.Parse(u)
-		if err != nil || (pu.Scheme != "https" && pu.Scheme != "http") || pu.Host == "" || pu.User != nil ||
-			(pu.Path != "" && pu.Path != "/") || pu.RawQuery != "" || pu.Fragment != "" {
-			errs = append(errs, fmt.Errorf("network.public_url %q: want an origin like https://llbox.example.com", u))
+		if v, err := CheckPublicURL(u); err != nil {
+			errs = append(errs, fmt.Errorf("network.public_url %q: %w", u, err))
 		} else {
-			c.Network.PublicURL = strings.TrimRight(u, "/")
+			c.Network.PublicURL = v
 		}
 	}
 	if u := c.Mesh.URL; u != "" {
 		// A path prefix is allowed (llbox behind a reverse proxy under /x).
-		pu, err := url.Parse(u)
-		if err != nil || (pu.Scheme != "https" && pu.Scheme != "http") || pu.Host == "" || pu.User != nil ||
-			pu.RawQuery != "" || pu.Fragment != "" {
+		if v, err := mesh.CheckURL(u); err != nil {
 			errs = append(errs, fmt.Errorf("mesh.url %q: want an address like http://10.0.0.5:8470", u))
 		} else {
-			c.Mesh.URL = strings.TrimRight(u, "/")
+			c.Mesh.URL = v
+		}
+	}
+	if len(c.Mesh.Addresses) > MaxMeshAddresses {
+		errs = append(errs, fmt.Errorf("mesh.addresses: at most %d addresses", MaxMeshAddresses))
+	}
+	for i, u := range c.Mesh.Addresses {
+		if v, err := mesh.CheckURL(u); err != nil {
+			errs = append(errs, fmt.Errorf("mesh.addresses[%d] %q: want an address like http://10.0.0.5:8470", i, u))
+		} else {
+			c.Mesh.Addresses[i] = v
 		}
 	}
 	if !ValidUIMode(c.UI.Mode) {
@@ -309,10 +324,39 @@ func sanitizeName(s string) string {
 	return b.String()
 }
 
-// MeshURL is the address other mesh nodes use for this node ("" = none).
-func (c *Config) MeshURL() string {
-	if c.Mesh.URL != "" {
-		return c.Mesh.URL
+// CheckPublicURL validates a public address: an origin like
+// https://llbox.example.com (no path, query or credentials). It returns the
+// address without a trailing slash.
+func CheckPublicURL(u string) (string, error) {
+	u = strings.TrimSpace(u)
+	pu, err := url.Parse(u)
+	if err != nil || (pu.Scheme != "https" && pu.Scheme != "http") || pu.Host == "" || pu.User != nil ||
+		(pu.Path != "" && pu.Path != "/") || pu.RawQuery != "" || pu.Fragment != "" {
+		return "", errors.New("want an address like https://llbox.example.com")
 	}
-	return c.Network.PublicURL
+	return strings.TrimRight(u, "/"), nil
+}
+
+// MeshAddresses are the addresses other mesh nodes may use for this node,
+// preferred first: mesh.addresses, else the older mesh.url, else
+// network.public_url.
+func (c *Config) MeshAddresses() []string {
+	switch {
+	case len(c.Mesh.Addresses) > 0:
+		return append([]string(nil), c.Mesh.Addresses...)
+	case c.Mesh.URL != "":
+		return []string{c.Mesh.URL}
+	case c.Network.PublicURL != "":
+		return []string{c.Network.PublicURL}
+	}
+	return nil
+}
+
+// MeshURL is the preferred address other mesh nodes use for this node
+// ("" = none).
+func (c *Config) MeshURL() string {
+	if a := c.MeshAddresses(); len(a) > 0 {
+		return a[0]
+	}
+	return ""
 }

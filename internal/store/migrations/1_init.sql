@@ -1,4 +1,11 @@
--- Schema v1: identity, access, and request history.
+-- llbox database schema. llbox is unreleased, so this one file is the whole
+-- schema: change it in place (and recreate or hand-migrate test databases)
+-- rather than adding numbered migrations. Timestamps are Unix milliseconds;
+-- JSON columns hold small documents.
+
+-- ==== init ==================================================
+
+-- identity, access, and request history.
 -- Timestamps are Unix milliseconds. JSON columns hold small documents.
 
 CREATE TABLE settings (
@@ -73,3 +80,243 @@ CREATE TABLE request_history (
 );
 CREATE INDEX request_history_ts ON request_history(ts);
 CREATE INDEX request_history_actor ON request_history(actor_kind, actor_id, ts);
+
+-- ==== tasks =================================================
+
+-- small task tracking (downloads, builds, ...). Timestamps are Unix ms.
+
+CREATE TABLE tasks (
+    id         TEXT PRIMARY KEY,
+    kind       TEXT NOT NULL,
+    title      TEXT NOT NULL DEFAULT '',
+    target     TEXT NOT NULL DEFAULT '',
+    status     TEXT NOT NULL,                -- running | done | failed | canceled | interrupted
+    progress   REAL,                         -- 0..1, NULL when unknown
+    step       TEXT NOT NULL DEFAULT '',
+    error      TEXT NOT NULL DEFAULT '',
+    started_at INTEGER NOT NULL,
+    ended_at   INTEGER
+);
+CREATE INDEX tasks_started ON tasks(started_at);
+CREATE INDEX tasks_target ON tasks(target);
+
+-- ==== installs ==============================================
+
+-- engine/service installs (DESIGN.md §2 "Install").
+
+CREATE TABLE installs (
+    id             TEXT PRIMARY KEY,            -- user-chosen or derived from recipe id
+    recipe_id      TEXT NOT NULL,
+    recipe_version TEXT NOT NULL,
+    recipe_hash    TEXT NOT NULL,
+    recipe_source  TEXT NOT NULL,               -- builtin | import
+    recipe_yaml    TEXT NOT NULL,               -- exact recipe used (reproducible rebuilds)
+    kind           TEXT NOT NULL,               -- runner | service
+    inputs         TEXT NOT NULL,               -- JSON
+    lock           TEXT NOT NULL DEFAULT '{}',  -- JSON: source revision, assets, binary, facts snapshot
+    status         TEXT NOT NULL,               -- installing | ready | failed | updating
+    error          TEXT NOT NULL DEFAULT '',
+    dir            TEXT NOT NULL,
+    task_id        TEXT NOT NULL DEFAULT '',    -- last install/update task
+    created_at     INTEGER NOT NULL,
+    updated_at     INTEGER NOT NULL
+);
+
+-- ==== models ================================================
+
+-- models, parameter layers, and active profiles (DESIGN.md §4).
+-- Timestamps are Unix milliseconds. JSON columns hold small documents.
+
+CREATE TABLE models (
+    id         TEXT PRIMARY KEY,                -- routing id, unique per node
+    install_id TEXT NOT NULL,                   -- runner install that serves it
+    name       TEXT NOT NULL,
+    family     TEXT NOT NULL,
+    files      TEXT NOT NULL DEFAULT '[]',      -- JSON array of {path, role}
+    params     TEXT NOT NULL DEFAULT '{}',      -- JSON object, canonical key -> value
+    tags       TEXT NOT NULL DEFAULT '[]',      -- JSON array
+    notes      TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX models_install ON models(install_id);
+
+-- One row per stored layer: "install:<id>", "family:<install>/<family>",
+-- "profile:<name>". Empty layers are deleted rather than stored.
+CREATE TABLE param_layers (
+    scope      TEXT PRIMARY KEY,
+    params     TEXT NOT NULL,                   -- JSON object
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE active_profiles (
+    install_id TEXT PRIMARY KEY,
+    profile    TEXT NOT NULL
+);
+
+-- ==== secrets ===============================================
+
+-- secrets encrypted at rest (AES-256-GCM; name is the AAD).
+-- The master key lives outside the database.
+
+CREATE TABLE secrets (
+    name       TEXT PRIMARY KEY,
+    nonce      BLOB NOT NULL,
+    ciphertext BLOB NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+-- ==== usage =================================================
+
+-- per-key limits and daily usage counters.
+-- key_id '' means signed-in accounts (recorded, never limited).
+
+CREATE TABLE key_limits (
+    key_id     TEXT PRIMARY KEY,
+    limits     TEXT NOT NULL,      -- JSON usage.Limits
+    updated_at INTEGER NOT NULL    -- Unix ms
+);
+
+CREATE TABLE usage_daily (
+    key_id TEXT NOT NULL,
+    target TEXT NOT NULL,          -- model id or "mount:<name>"
+    unit   TEXT NOT NULL,          -- requests, tokens_in, ..., cost
+    day    INTEGER NOT NULL,       -- yyyymmdd, UTC
+    amount REAL NOT NULL,
+    PRIMARY KEY (key_id, target, unit, day)
+);
+
+CREATE INDEX usage_daily_day ON usage_daily(day);
+
+-- ==== gateway_sessions ======================================
+
+-- gateway sessions (browser access to mounts after the gate page).
+-- The cookie holds a random token; only its hash is stored. A session acts
+-- as its key (re-checked on every use) or its account, for one mount.
+
+CREATE TABLE gateway_sessions (
+    token_hash TEXT PRIMARY KEY,
+    id         TEXT NOT NULL UNIQUE,
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    key_id     TEXT,                       -- NULL: signed in with an llbox account
+    mount      TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+CREATE INDEX gateway_sessions_expiry ON gateway_sessions(expires_at);
+
+-- ==== panels ================================================
+
+-- install page panels (DESIGN.md section 6).
+-- Timestamps are Unix milliseconds. The overlay column holds a small JSON
+-- document {order, hidden, pinned} of panel ids; widget_kv is the per-widget
+-- storage behind llbox.storage (limits are enforced by internal/panel).
+
+CREATE TABLE panel_overlays (
+    install_id TEXT PRIMARY KEY,
+    overlay    TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE widget_kv (
+    install_id TEXT NOT NULL,
+    panel_id   TEXT NOT NULL,
+    key        TEXT NOT NULL,
+    value      TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (install_id, panel_id, key)
+);
+
+-- ==== shares ================================================
+
+-- temporary share links (DESIGN.md section 3.4).
+-- Timestamps are Unix milliseconds. Content is snapshotted at creation:
+-- blob is the bundle (secrets and local absolute paths already stripped),
+-- sha256 its hex digest. Only the sha256 of the 128-bit token is stored.
+-- Share records are mesh-replicated (section 15): hlc + origin are the
+-- last-writer-wins stamp, deleted_at a tombstone. downloads is node-local.
+
+CREATE TABLE shares (
+    id            TEXT PRIMARY KEY,
+    token_hash    TEXT NOT NULL UNIQUE,
+    kind          TEXT NOT NULL,              -- recipe | bundle | model
+    title         TEXT NOT NULL,
+    blob          BLOB NOT NULL,
+    sha256        TEXT NOT NULL,
+    created_by    TEXT NOT NULL,              -- account id
+    created_at    INTEGER NOT NULL,
+    expires_at    INTEGER NOT NULL,
+    max_downloads INTEGER NOT NULL DEFAULT 0, -- 0 = unlimited
+    downloads     INTEGER NOT NULL DEFAULT 0,
+    revoked_at    INTEGER,
+    hlc           TEXT NOT NULL DEFAULT '',
+    origin        TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX shares_expires ON shares(expires_at);
+
+-- ==== mesh =================================================
+
+-- mesh (DESIGN.md section 15).
+-- Timestamps are Unix milliseconds.
+
+-- Pinned peers. A revoked peer's key is rejected everywhere; membership and
+-- revocations themselves replicate as mesh_records of kind "peer".
+CREATE TABLE mesh_peers (
+    id         TEXT PRIMARY KEY,             -- node id (derived from public key)
+    name       TEXT NOT NULL,
+    url        TEXT NOT NULL,                -- base URL of the peer's llbox port
+    public_key TEXT NOT NULL,                -- base64 ed25519
+    added_at   INTEGER NOT NULL,
+    revoked_at INTEGER,
+    last_seen  INTEGER,
+    last_error TEXT NOT NULL DEFAULT '',
+    descriptor TEXT NOT NULL DEFAULT '{}',   -- latest advertised descriptor (JSON)
+    addresses  TEXT NOT NULL DEFAULT '[]'    -- every address it advertises (JSON list; the first is also url)
+);
+
+-- Mesh-replicated records: one LWW register per (kind, id). hlc is the
+-- hybrid-logical-clock stamp (sortable text), origin the writing node; a
+-- higher (hlc, origin) wins. deleted = tombstone. seq is this node's local
+-- change order: the sync cursor (a merged record keeps its old hlc, so hlc
+-- can't be the cursor).
+CREATE TABLE mesh_records (
+    kind    TEXT NOT NULL,
+    id      TEXT NOT NULL,
+    hlc     TEXT NOT NULL,
+    origin  TEXT NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    data    TEXT NOT NULL DEFAULT '',
+    seq     INTEGER NOT NULL,
+    PRIMARY KEY (kind, id)
+);
+CREATE INDEX mesh_records_seq ON mesh_records(seq);
+
+-- Per-node usage counters of other nodes (G-counter shards): each node
+-- only ever increases its own; merging takes the max.
+CREATE TABLE mesh_counters (
+    node_id TEXT NOT NULL,
+    key_id  TEXT NOT NULL,
+    target  TEXT NOT NULL,
+    unit    TEXT NOT NULL,
+    day     INTEGER NOT NULL,                -- yyyymmdd, UTC
+    amount  REAL NOT NULL,
+    PRIMARY KEY (node_id, key_id, target, unit, day)
+);
+
+-- One-time pairing codes (hash only).
+CREATE TABLE mesh_pairing (
+    secret_hash TEXT PRIMARY KEY,
+    created_by  TEXT NOT NULL,
+    created_at  INTEGER NOT NULL,
+    expires_at  INTEGER NOT NULL
+);
+
+-- How this node reaches each peer. Node-local: never replicated (links are
+-- directed; a peer may be reached differently from every node).
+CREATE TABLE mesh_routes (
+    peer_id    TEXT PRIMARY KEY,
+    pinned     TEXT NOT NULL DEFAULT '[]',   -- addresses chosen for this peer (JSON list; empty = use advertised)
+    in_use     TEXT NOT NULL DEFAULT '',     -- the address that last answered with a valid signature
+    checked_at INTEGER,                      -- when the preferred addresses were last tried (Unix ms)
+    errors     TEXT NOT NULL DEFAULT '{}'    -- address -> last failure (JSON object)
+);

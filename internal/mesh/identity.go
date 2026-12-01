@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 )
 
 // Identity is this node's signing key.
@@ -21,6 +22,8 @@ type Identity struct {
 	ID   string
 	Pub  ed25519.PublicKey
 	priv ed25519.PrivateKey
+	// Now stamps signed requests (nil = time.Now); tests inject a clock.
+	Now func() time.Time
 }
 
 // NodeID derives the node id from its public key: "n" + 16 base32 chars of

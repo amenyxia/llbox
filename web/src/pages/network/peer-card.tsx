@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, AppWindow, ChevronDown, Cpu, ExternalLink, HardDrive, MemoryStick, Monitor, Trash2 } from "lucide-react";
+import { AlertCircle, AppWindow, ChevronDown, Cpu, ExternalLink, HardDrive, MemoryStick, Monitor, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
 import type { Hardware } from "@/lib/types";
@@ -11,7 +11,9 @@ import { Card } from "@/components/ui/card";
 import { Confirm } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/misc";
 import { Tooltip } from "@/components/ui/tooltip";
-import { isOnline, type Descriptor, type MeshStatus, type Peer } from "./types";
+import { AddressesDialog } from "./addresses-dialog";
+import { AddressList } from "./address-list";
+import { hostOf, isOnline, type Descriptor, type MeshStatus, type Peer } from "./types";
 
 /** The descriptor can list the processor as a card with no video memory; skip those. */
 const realGpus = (d: Descriptor) => (d.gpus ?? []).filter((g) => g.vram > 0);
@@ -21,7 +23,9 @@ function osName(d: { os: string; arch: string }) {
   return `${os} · ${d.arch}`;
 }
 
-export function SelfCard({ st }: { st: MeshStatus }) {
+export function SelfCard({ st, canManage }: { st: MeshStatus; canManage: boolean }) {
+  const [editing, setEditing] = useState(false);
+  const addresses = st.addresses ?? [];
   return (
     <Card className="p-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -32,15 +36,26 @@ export function SelfCard({ st }: { st: MeshStatus }) {
       </div>
       <dl className="mt-3 grid gap-x-6 gap-y-3 text-[13px] sm:grid-cols-2">
         <div className="min-w-0">
-          <dt className="text-xs text-muted">Address other computers use</dt>
-          <dd className="mt-0.5 break-all">
-            {st.url ? (
-              <span className="font-mono text-[12.5px]">{st.url}</span>
+          <dt className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+            <span>Addresses other computers use</span>
+            {canManage ? (
+              <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>
+                <Pencil /> Edit addresses
+              </Button>
+            ) : null}
+          </dt>
+          <dd className="mt-0.5">
+            {addresses.length ? (
+              <ol className="space-y-0.5">
+                {addresses.map((a, i) => (
+                  <li key={a} className="flex items-baseline gap-2 break-all">
+                    <span className="font-mono text-[12.5px]">{a}</span>
+                    {i === 0 && addresses.length > 1 ? <span className="shrink-0 text-xs text-faint">tried first</span> : null}
+                  </li>
+                ))}
+              </ol>
             ) : (
-              <span className="text-warn">
-                Not set. Other computers can't reach this one until you set <code className="rounded bg-raised px-1 font-mono text-[12px]">mesh.url</code> or{" "}
-                <code className="rounded bg-raised px-1 font-mono text-[12px]">network.public_url</code> in config.yaml.
-              </span>
+              <span className="text-warn">Not set. Other computers can't reach this one until you add an address.</span>
             )}
           </dd>
         </div>
@@ -50,6 +65,7 @@ export function SelfCard({ st }: { st: MeshStatus }) {
           <p className="mt-0.5 text-xs text-muted">When you link computers, check that this matches on both screens.</p>
         </div>
       </dl>
+      <AddressesDialog open={editing} onOpenChange={setEditing} current={addresses} />
     </Card>
   );
 }
@@ -92,6 +108,11 @@ export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: 
                   ? `Last seen ${timeAgo(new Date(peer.last_seen).toISOString())}`
                   : "Not reached yet"}
           </p>
+          {!removed && peer.in_use ? (
+            <p className="mt-0.5 text-xs text-muted">
+              Reached at <span className="font-mono">{hostOf(peer.in_use)}</span>
+            </p>
+          ) : null}
           {!online && !removed && peer.last_error ? (
             <p className="mt-1 flex items-start gap-1.5 text-xs break-words text-faint">
               <AlertCircle className="mt-0.5 size-3.5 shrink-0" /> {peer.last_error}
@@ -176,9 +197,93 @@ export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: 
             <ChevronDown className={cn("size-4 transition-transform", !open && "-rotate-90")} /> Live details
           </button>
           {open ? <Live peer={peer} online={online} gpuCount={gpus.length} /> : null}
+          <Advanced peer={peer} canManage={canManage} />
         </div>
       ) : null}
     </Card>
+  );
+}
+
+/** How this computer reaches that one: its addresses, which one works, and a way to choose others. */
+function Advanced({ peer, canManage }: { peer: Peer; canManage: boolean }) {
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const advertised = peer.addresses ?? [];
+  const pinned = peer.pinned ?? [];
+  const [list, setList] = useState(pinned);
+  const save = useMutation({
+    mutationFn: (addresses: string[]) => api.put<{ addresses: string[] }>(`/mesh/peers/${seg(peer.id)}/addresses`, { addresses }),
+    onSuccess: (r) => {
+      toast.success(r.addresses.length ? `Now reaching ${peer.name} at the addresses you chose` : `Back to the addresses ${peer.name} gives`);
+      setList(r.addresses);
+      void qc.invalidateQueries({ queryKey: ["mesh"] });
+    },
+  });
+  const errors = peer.address_errors ?? {};
+  const tried = pinned.length ? pinned : advertised;
+  const same = list.length === pinned.length && list.every((a, i) => a === pinned[i]);
+  return (
+    <div>
+      <button
+        type="button"
+        className="flex items-center gap-1.5 py-1 text-[13px] font-medium text-muted hover:text-fg"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <ChevronDown className={cn("size-4 transition-transform", !open && "-rotate-90")} /> Advanced
+      </button>
+      {open ? (
+        <div className="space-y-4 pt-2 pb-1 text-[13px]">
+          <div className="space-y-1.5">
+            <p className="text-xs text-muted">
+              {pinned.length ? "Addresses you chose for reaching it (it advertises others, but they're not used)" : "Addresses it gives, tried in this order"}
+            </p>
+            {tried.length ? (
+              <ul className="space-y-1">
+                {tried.map((a) => (
+                  <li key={a} className="flex flex-wrap items-baseline gap-x-2">
+                    <span className="font-mono text-[12.5px] break-all">{a}</span>
+                    {a === peer.in_use ? <Badge tone="ok">in use</Badge> : null}
+                    {errors[a] ? (
+                      <Tooltip content={errors[a]}>
+                        <span className="inline-flex items-center gap-1 text-xs text-bad">
+                          <AlertCircle className="size-3.5" /> didn't work
+                        </span>
+                      </Tooltip>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-muted">It hasn't given an address yet.</p>
+            )}
+            {pinned.length && advertised.length ? (
+              <p className="text-xs text-faint break-all">It advertises: {advertised.join(", ")}</p>
+            ) : null}
+          </div>
+          {canManage ? (
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-muted">Reach it at…</p>
+              <p className="text-xs text-muted">
+                Only needed when the addresses it gives don't work from this computer, for example a VPN address only you can use. Other computers aren't affected.
+              </p>
+              <AddressList label={`Address to reach ${peer.name} at`} value={list} onChange={setList} placeholder="e.g. 10.8.0.3" />
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="primary" loading={save.isPending} disabled={same} onClick={() => save.mutate(list)}>
+                  Save
+                </Button>
+                {pinned.length ? (
+                  <Button size="sm" variant="ghost" disabled={save.isPending} onClick={() => save.mutate([])}>
+                    Use the addresses it gives
+                  </Button>
+                ) : null}
+              </div>
+              {save.isError ? <p className="rounded-lg bg-bad-soft px-3 py-2 text-xs break-words text-bad">{errorMessage(save.error)}</p> : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
   );
 }
 

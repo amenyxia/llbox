@@ -7,6 +7,7 @@ import (
 	"errors"
 
 	"github.com/amenyxia/llbox/internal/catalog"
+	"github.com/amenyxia/llbox/internal/config"
 	"github.com/amenyxia/llbox/internal/share"
 	"github.com/amenyxia/llbox/internal/store"
 )
@@ -271,7 +272,7 @@ func (k shareKind) Apply(ctx context.Context, id string, data json.RawMessage, d
 }
 
 // replicatedSettings are the settings that are mesh-wide.
-var replicatedSettings = map[string]bool{catalog.SettingKey: true}
+var replicatedSettings = map[string]bool{catalog.SettingKey: true, NetPublicURLKey: true}
 
 // settingKind replicates the mesh-wide settings (the catalog list).
 type settingKind struct{ n *Node }
@@ -311,6 +312,13 @@ func (k settingKind) Apply(ctx context.Context, key string, data json.RawMessage
 		if err := json.Unmarshal(data, &v); err != nil {
 			return err
 		}
+	}
+	if key == NetPublicURLKey && v != "" {
+		clean, err := config.CheckPublicURL(v)
+		if err != nil {
+			return nil // not an address we'd build links from; keep ours
+		}
+		v = clean
 	}
 	if err := k.n.db.SetSetting(ctx, key, v); err != nil {
 		return err

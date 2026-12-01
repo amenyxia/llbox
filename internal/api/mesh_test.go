@@ -27,6 +27,19 @@ type fakeMesh struct {
 	invitedBy string
 	forwards  []string // node + "|" + rest
 	target    *API
+	pinned    map[string][]string
+	pinErr    error
+}
+
+func (f *fakeMesh) Addresses() []string { return []string{"http://10.0.0.5:8470"} }
+func (f *fakeMesh) SetPinned(_ context.Context, id string, a []string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.pinned == nil {
+		f.pinned = map[string][]string{}
+	}
+	f.pinned[id] = a
+	return a, f.pinErr
 }
 
 func (f *fakeMesh) Status(context.Context) (any, error) { return map[string]string{"id": "nself"}, nil }
@@ -293,5 +306,100 @@ func TestForwardedPrincipalRules(t *testing.T) {
 	// Joining needs an account: a forwarded key with mesh.manage is refused.
 	if w := serve(key(auth.MeshManage), "POST", "/api/v2/mesh/join", nil); w.Code != 403 {
 		t.Fatalf("forwarded key joined: %d", w.Code)
+	}
+}
+
+func TestAddressRoutesAuthAndBehaviour(t *testing.T) {
+	var saved []string
+	var netURL string
+	fm := &fakeMesh{}
+	h := newHarnessWith(t, func(d *Deps) {
+		d.Mesh = fm
+		d.SetMeshAddresses = func(_ context.Context, a []string) ([]string, error) {
+			if len(a) > 0 && a[0] == "bad" {
+				return nil, errors.New("not an address")
+			}
+			saved = a
+			return a, nil
+		}
+		d.NetPublicURL = func(context.Context) string { return netURL }
+		d.SetNetPublicURL = func(_ context.Context, u string) error {
+			if u == "bad" {
+				return errors.New("not an address")
+			}
+			netURL = u
+			return nil
+		}
+	})
+	owner := h.seedLogin("owner1", "owner")
+	viewer := h.seedLogin("viewer1", "viewer")
+	anon := h.anon()
+	_, meshKey := owner.mintKey("meshkey", "mesh.manage", "system.read")
+	_, setKey := owner.mintKey("setkey", "settings.manage", "system.read")
+	_, roKey := owner.mintKey("rokey", "system.read")
+	mk, sk, rk := h.withKey(meshKey), h.withKey(setKey), h.withKey(roKey)
+
+	cases := []struct {
+		name   string
+		c      *client
+		method string
+		path   string
+		body   any
+		want   int
+	}{
+		{"addresses anon", anon, "GET", "/api/v2/mesh/addresses", nil, 401},
+		{"addresses viewer", viewer, "GET", "/api/v2/mesh/addresses", nil, 200},
+		{"set addresses viewer", viewer, "PUT", "/api/v2/mesh/addresses", `{"addresses":["10.0.0.9"]}`, 403},
+		{"set addresses read-only key", rk, "PUT", "/api/v2/mesh/addresses", `{"addresses":["10.0.0.9"]}`, 403},
+		{"set addresses settings key", sk, "PUT", "/api/v2/mesh/addresses", `{"addresses":["10.0.0.9"]}`, 403},
+		{"set addresses mesh key", mk, "PUT", "/api/v2/mesh/addresses", `{"addresses":["10.0.0.9"]}`, 200},
+		{"set addresses invalid", owner, "PUT", "/api/v2/mesh/addresses", `{"addresses":["bad"]}`, 400},
+		{"suggestions viewer", viewer, "GET", "/api/v2/mesh/address-suggestions", nil, 403},
+		{"suggestions mesh key", mk, "GET", "/api/v2/mesh/address-suggestions", nil, 200},
+		{"pin viewer", viewer, "PUT", "/api/v2/mesh/peers/n1/addresses", `{"addresses":["10.0.0.7"]}`, 403},
+		{"pin anon", anon, "PUT", "/api/v2/mesh/peers/n1/addresses", `{"addresses":["10.0.0.7"]}`, 401},
+		{"pin mesh key", mk, "PUT", "/api/v2/mesh/peers/n1/addresses", `{"addresses":["10.0.0.7"]}`, 200},
+		{"pin clear", owner, "PUT", "/api/v2/mesh/peers/n1/addresses", `{"addresses":[]}`, 200},
+		{"pin invalid", owner, "PUT", "/api/v2/mesh/peers/n1/addresses", `{"addresses":["a b"]}`, 400},
+		{"public url anon", anon, "GET", "/api/v2/network/public-url", nil, 401},
+		{"public url viewer read", viewer, "GET", "/api/v2/network/public-url", nil, 200},
+		{"public url viewer write", viewer, "PUT", "/api/v2/network/public-url", `{"public_url":"https://x.example.com"}`, 403},
+		{"public url mesh key write", mk, "PUT", "/api/v2/network/public-url", `{"public_url":"https://x.example.com"}`, 403},
+		{"public url settings key write", sk, "PUT", "/api/v2/network/public-url", `{"public_url":"https://x.example.com"}`, 200},
+		{"public url invalid", owner, "PUT", "/api/v2/network/public-url", `{"public_url":"bad"}`, 400},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if r := tc.c.do(tc.method, tc.path, tc.body); r.Status != tc.want {
+				t.Fatalf("%d %s, want %d", r.Status, r.Body, tc.want)
+			}
+		})
+	}
+	if len(saved) != 1 || saved[0] != "10.0.0.9" || netURL != "https://x.example.com" {
+		t.Errorf("saved %v, net %q", saved, netURL)
+	}
+	// Pinned bare addresses are normalized with the llbox port.
+	owner.put("/api/v2/mesh/peers/n9/addresses", `{"addresses":["10.0.0.7"]}`)
+	if got := fm.pinned["n9"]; len(got) != 1 || got[0] != "http://10.0.0.7:8470" {
+		t.Errorf("pinned = %v", got)
+	}
+	fm.pinErr = mesh.ErrUnknownPeer
+	if r := owner.put("/api/v2/mesh/peers/zzz/addresses", `{"addresses":["10.0.0.7"]}`); r.Status != 404 {
+		t.Errorf("unknown peer: %d", r.Status)
+	}
+	var got struct {
+		Addresses []string `json:"addresses"`
+	}
+	owner.get("/api/v2/mesh/addresses").decode(t, &got)
+	if len(got.Addresses) != 1 {
+		t.Errorf("addresses = %v", got)
+	}
+}
+
+func TestPublicURLRoutesAbsentWithoutHooks(t *testing.T) {
+	h := newHarness(t)
+	owner := h.seedLogin("owner1", "owner")
+	if r := owner.get("/api/v2/network/public-url"); r.Status != 404 {
+		t.Errorf("%d", r.Status)
 	}
 }

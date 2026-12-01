@@ -88,7 +88,11 @@ func Exposure(cfg *config.Config, keys []auth.APIKey, view *RequestView, now tim
 		}
 	}
 
-	if u, err := url.Parse(cfg.MeshURL()); err == nil && u.Scheme == "http" && u.Host != "" {
+	for _, addr := range cfg.MeshAddresses() {
+		u, err := url.Parse(addr)
+		if err != nil || u.Scheme != "http" || u.Host == "" {
+			continue
+		}
 		host := u.Hostname()
 		if ip, err := netip.ParseAddr(host); err == nil {
 			if !isPrivate(ip) {

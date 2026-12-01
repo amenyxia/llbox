@@ -17,6 +17,15 @@ export type Peer = {
   id: string;
   name: string;
   url: string;
+  /** Everything it says it can be reached at, preferred first. */
+  addresses: string[] | null;
+  /** Addresses chosen on this computer instead (empty: use the advertised ones). */
+  pinned: string[] | null;
+  /** The address that last answered as this computer. */
+  in_use?: string;
+  checked_at?: number;
+  /** What went wrong the last time each address was tried. */
+  address_errors?: Record<string, string>;
   public_key: string;
   added_at: number;
   revoked_at?: number;
@@ -28,6 +37,7 @@ export type MeshStatus = {
   id: string;
   name: string;
   url: string;
+  addresses: string[] | null;
   fingerprint: string;
   revoked?: boolean;
   self: Descriptor;
@@ -36,3 +46,23 @@ export type MeshStatus = {
 
 /** A peer counts as online when we heard from it in the last 30 seconds. */
 export const isOnline = (p: Peer, now = Date.now()) => !!p.last_seen && now - p.last_seen < 30_000;
+
+export type AddressSuggestion = { address: string; kind: "home" | "vpn" };
+
+/** The host part of an address, for short labels ("10.0.0.5" instead of "http://10.0.0.5:8470"). */
+export function hostOf(address: string): string {
+  try {
+    return new URL(address).hostname.replace(/^\[|\]$/g, "");
+  } catch {
+    return address;
+  }
+}
+
+/** Whether a host is on a private network (home, VPN) or this computer. */
+export function isPrivateHost(host: string): boolean {
+  if (host === "localhost" || host.endsWith(".local") || host.endsWith(".lan") || host.endsWith(".internal") || !host.includes(".")) return true;
+  const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(host);
+  if (!m) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254);
+}

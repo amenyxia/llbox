@@ -134,6 +134,7 @@ type statusReport struct {
 	} `json:"web_ui"`
 	GatewayURL string        `json:"gateway_url"`
 	MeshURL    string        `json:"mesh_url"`
+	Addresses  []string      `json:"mesh_addresses"`
 	Computers  []linkedPeer  `json:"linked_computers"`
 	Models     []string      `json:"loaded_models"`
 	Tasks      []runningTask `json:"running_tasks"`
@@ -143,6 +144,8 @@ type linkedPeer struct {
 	ID       string     `json:"id"`
 	Name     string     `json:"name"`
 	URL      string     `json:"url,omitempty"`
+	InUse    string     `json:"in_use,omitempty"`
+	Pinned   []string   `json:"pinned,omitempty"`
 	Online   bool       `json:"online"`
 	LastSeen *time.Time `json:"last_seen,omitempty"`
 }
@@ -187,13 +190,16 @@ func (c *console) status() (*statusReport, error) {
 		return nil, err
 	}
 	var m struct {
-		URL   string `json:"url"`
-		Peers []struct {
-			ID        string `json:"id"`
-			Name      string `json:"name"`
-			URL       string `json:"url"`
-			RevokedAt *int64 `json:"revoked_at"`
-			LastSeen  *int64 `json:"last_seen"`
+		URL       string   `json:"url"`
+		Addresses []string `json:"addresses"`
+		Peers     []struct {
+			ID        string   `json:"id"`
+			Name      string   `json:"name"`
+			URL       string   `json:"url"`
+			InUse     string   `json:"in_use"`
+			Pinned    []string `json:"pinned"`
+			RevokedAt *int64   `json:"revoked_at"`
+			LastSeen  *int64   `json:"last_seen"`
 		} `json:"peers"`
 		Self struct {
 			Models []struct {
@@ -212,7 +218,7 @@ func (c *console) status() (*statusReport, error) {
 		return nil, err
 	}
 
-	r := &statusReport{Node: info.Node, Version: info.Version, Uptime: info.Uptime, DataDir: c.dataDir, MeshURL: m.URL, Tasks: tasks.Tasks}
+	r := &statusReport{Node: info.Node, Version: info.Version, Uptime: info.Uptime, DataDir: c.dataDir, MeshURL: m.URL, Addresses: m.Addresses, Tasks: tasks.Tasks}
 	r.UI.Mode = ui.Mode
 	if ui.Mode != "off" {
 		r.UI.URL = "http://" + info.Listen.Llbox
@@ -223,7 +229,7 @@ func (c *console) status() (*statusReport, error) {
 		if p.RevokedAt != nil {
 			continue
 		}
-		lp := linkedPeer{ID: p.ID, Name: p.Name, URL: p.URL}
+		lp := linkedPeer{ID: p.ID, Name: p.Name, URL: p.URL, InUse: p.InUse, Pinned: p.Pinned}
 		if p.LastSeen != nil {
 			t := time.UnixMilli(*p.LastSeen)
 			lp.LastSeen = &t
@@ -259,10 +265,12 @@ func printStatus(w io.Writer, r *statusReport) {
 	}
 	row("Web interface:", web)
 	row("Model address:", r.GatewayURL+" (apps connect here with an API key)")
-	if r.MeshURL != "" {
+	if len(r.Addresses) > 0 {
+		row("Other computers use:", strings.Join(r.Addresses, ", "))
+	} else if r.MeshURL != "" {
 		row("Other computers use:", r.MeshURL)
 	} else {
-		row("Other computers use:", "not set (run `llbox init` to let other computers link to this one)")
+		row("Other computers use:", "not set (run `llbox addresses set <address>` to let other computers link to this one)")
 	}
 	tw.Flush()
 
@@ -324,7 +332,7 @@ func ago(t time.Time) string {
 
 func cmdLink(args []string, stdout, stderr io.Writer) int {
 	usage := func() int {
-		fmt.Fprintln(stderr, "usage: llbox link invite | join <code> | list | remove <computer>")
+		fmt.Fprintln(stderr, "usage: llbox link invite | join <code> | list | remove <computer> | pin <computer> <address>... | pin <computer> --clear")
 		return 2
 	}
 	if len(args) == 0 {
@@ -361,7 +369,7 @@ func cmdLink(args []string, stdout, stderr io.Writer) int {
 					return nil
 				}
 				tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
-				fmt.Fprintln(tw, "NAME\tSTATE\tADDRESS")
+				fmt.Fprintln(tw, "NAME\tSTATE\tREACHED AT")
 				for _, p := range r.Computers {
 					state := "offline"
 					if p.Online {
@@ -369,15 +377,142 @@ func cmdLink(args []string, stdout, stderr io.Writer) int {
 					} else if p.LastSeen != nil {
 						state += ", last seen " + ago(*p.LastSeen)
 					}
-					fmt.Fprintf(tw, "%s\t%s\t%s\n", p.Name, state, p.URL)
+					at := orDefault(p.InUse, p.URL)
+					if len(p.Pinned) > 0 {
+						at += " (chosen: " + strings.Join(p.Pinned, ", ") + ")"
+					}
+					fmt.Fprintf(tw, "%s\t%s\t%s\n", p.Name, state, at)
 				}
 				return tw.Flush()
 			}
 		})
 	case "remove":
 		return linkRemove(rest, stdout, stderr)
+	case "pin":
+		return linkPin(rest, stdout, stderr)
 	}
 	return usage()
+}
+
+// splitPositional separates positional arguments from flags (and the values
+// of the flags named in valueFlags), so flags may come anywhere.
+func splitPositional(args []string, valueFlags ...string) (pos, flags []string) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			pos = append(pos, a)
+			continue
+		}
+		flags = append(flags, a)
+		name := strings.TrimLeft(a, "-")
+		for _, v := range valueFlags {
+			if name == v && i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+		}
+	}
+	return pos, flags
+}
+
+// findPeer resolves a computer by name or id.
+func findPeer(r *statusReport, target string) (*linkedPeer, error) {
+	for i, p := range r.Computers {
+		if p.ID == target || strings.EqualFold(p.Name, target) {
+			return &r.Computers[i], nil
+		}
+	}
+	return nil, fmt.Errorf("no linked computer called %q (see `llbox link list`)", target)
+}
+
+func linkPin(args []string, stdout, stderr io.Writer) int {
+	pos, flags := splitPositional(args, "data-dir")
+	return runConsole("link pin", flags, stderr, func(fs *flag.FlagSet) func(*console) error {
+		clear := fs.Bool("clear", false, "go back to the addresses the computer advertises itself")
+		return func(c *console) error {
+			if len(pos) == 0 || (*clear && len(pos) != 1) || (!*clear && len(pos) < 2) {
+				return errors.New("usage: llbox link pin <computer> <address>...   or   llbox link pin <computer> --clear")
+			}
+			r, err := c.status()
+			if err != nil {
+				return err
+			}
+			peer, err := findPeer(r, pos[0])
+			if err != nil {
+				return err
+			}
+			addrs := pos[1:]
+			if *clear {
+				addrs = []string{}
+			}
+			var out struct {
+				Addresses []string `json:"addresses"`
+			}
+			if err := c.do("PUT", "/mesh/peers/"+url.PathEscape(peer.ID)+"/addresses", map[string]any{"addresses": addrs}, &out); err != nil {
+				return err
+			}
+			if len(out.Addresses) == 0 {
+				fmt.Fprintf(stdout, "This computer will reach %s at the addresses %s advertises.\n", peer.Name, peer.Name)
+			} else {
+				fmt.Fprintf(stdout, "This computer will reach %s at: %s\n", peer.Name, strings.Join(out.Addresses, ", "))
+			}
+			return nil
+		}
+	})
+}
+
+// ---- addresses -------------------------------------------------------------
+
+func cmdAddresses(args []string, stdout, stderr io.Writer) int {
+	pos, flags := splitPositional(args, "data-dir")
+	return runConsole("addresses", flags, stderr, func(fs *flag.FlagSet) func(*console) error {
+		return func(c *console) error {
+			if len(pos) == 0 {
+				var out struct {
+					Addresses []string `json:"addresses"`
+				}
+				if err := c.do("GET", "/mesh/addresses", nil, &out); err != nil {
+					return err
+				}
+				if len(out.Addresses) == 0 {
+					fmt.Fprintln(stdout, "No address set: other computers can't reach this one yet. Set one with `llbox addresses set <address>`.")
+					return nil
+				}
+				fmt.Fprintln(stdout, "Other computers reach this one at (first is preferred):")
+				for _, a := range out.Addresses {
+					fmt.Fprintln(stdout, "  "+a)
+				}
+				return nil
+			}
+			var addrs []string
+			switch pos[0] {
+			case "set":
+				addrs = pos[1:]
+				if len(addrs) == 0 {
+					return errors.New("usage: llbox addresses set <address>...   (for example: llbox addresses set 192.168.1.20 my-vpn-name)")
+				}
+			case "clear":
+				addrs = []string{}
+			default:
+				return errors.New("usage: llbox addresses | llbox addresses set <address>... | llbox addresses clear")
+			}
+			var out struct {
+				Addresses []string `json:"addresses"`
+			}
+			if err := c.do("PUT", "/mesh/addresses", map[string]any{"addresses": addrs}, &out); err != nil {
+				return err
+			}
+			if len(out.Addresses) == 0 {
+				fmt.Fprintln(stdout, "Addresses cleared.")
+				return nil
+			}
+			fmt.Fprintln(stdout, "Other computers will reach this one at (first is preferred):")
+			for _, a := range out.Addresses {
+				fmt.Fprintln(stdout, "  "+a)
+			}
+			return nil
+		}
+	})
 }
 
 func linkJoin(args []string, stdout, stderr io.Writer) int {

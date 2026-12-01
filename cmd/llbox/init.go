@@ -6,7 +6,6 @@ import (
 	"io"
 	"net"
 	"net/netip"
-	"net/url"
 	"os"
 	"strings"
 
@@ -15,13 +14,14 @@ import (
 	"github.com/amenyxia/llbox/internal/cli/prompt"
 	"github.com/amenyxia/llbox/internal/config"
 	"github.com/amenyxia/llbox/internal/fsperm"
+	"github.com/amenyxia/llbox/internal/netaddr"
 	"github.com/amenyxia/llbox/internal/paths"
 )
 
 // initOptions are the answers to `llbox init`, from flags or prompts.
 type initOptions struct {
 	Name     string
-	Address  string // what other computers use: IP, host or URL
+	Address  string // what other computers use: IP, host or URL, comma-separated, preferred first
 	Listen   string // listen.llbox
 	UI       string
 	Advanced bool
@@ -41,7 +41,7 @@ func cmdInit(args []string, stdout, stderr io.Writer) int {
 	dataDir := dataDirFlag(fs)
 	var o initOptions
 	fs.StringVar(&o.Name, "name", "", "this computer's name")
-	fs.StringVar(&o.Address, "address", "", "the address other computers use to reach this one (IP, host name or URL)")
+	fs.StringVar(&o.Address, "address", "", "the address other computers use to reach this one (IP, host name or URL); several, preferred first, separated by commas")
 	fs.StringVar(&o.Listen, "listen", "", "address:port the web interface listens on (default 127.0.0.1:8470, or the --address IP)")
 	fs.StringVar(&o.UI, "ui", "", "web interface: on, local (this computer only) or off")
 	fs.BoolVar(&o.Advanced, "advanced", false, "also ask about ports, trusted proxies, public address and the models folder")
@@ -116,27 +116,39 @@ func runInit(in io.Reader, out io.Writer, interactive bool, dataDir string, o in
 		port = "8470"
 	}
 
-	// Address for other computers.
+	// Addresses for other computers.
 	address, listen := o.Address, o.Listen
+	var extra []string
 	if address == "" && interactive {
 		link, err := p.Confirm("Will other computers link to this one?", cur.MeshURL() != "")
 		if err != nil {
 			return err
 		}
 		if link {
-			if address, listen, err = chooseAddress(p, port, listen); err != nil {
+			if address, listen, extra, err = chooseAddress(p, port, listen); err != nil {
 				return err
 			}
 		}
 	}
-	var meshURL string
+	var meshAddrs []string
 	if address != "" {
-		if meshURL, err = normalizeAddress(address, port); err != nil {
-			return err
+		for _, a := range append(splitList(address), extra...) {
+			v, err := netaddr.Normalize(a, port)
+			if err != nil {
+				return err
+			}
+			meshAddrs = append(meshAddrs, v)
+		}
+		if len(meshAddrs) > config.MaxMeshAddresses {
+			return fmt.Errorf("at most %d addresses", config.MaxMeshAddresses)
 		}
 		if listen == "" {
-			listen = listenFor(meshURL, port)
+			listen = netaddr.ListenFor(meshAddrs[0], port)
 		}
+	}
+	meshURL := ""
+	if len(meshAddrs) > 0 {
+		meshURL = meshAddrs[0]
 	}
 
 	// Web interface.
@@ -160,7 +172,15 @@ func runInit(in io.Reader, out io.Writer, interactive bool, dataDir string, o in
 		}
 	}
 	add("Computer name", []string{"node", "name"}, cur.Node.Name, name)
-	add("Address other computers use", []string{"mesh", "url"}, cur.Mesh.URL, meshURL)
+	if len(meshAddrs) > 0 && strings.Join(meshAddrs, ", ") != strings.Join(cur.MeshAddresses(), ", ") {
+		changes = append(changes, change{
+			config.Edit{Path: []string{"mesh", "addresses"}, Value: meshAddrs},
+			"Addresses other computers use", strings.Join(cur.MeshAddresses(), ", "), strings.Join(meshAddrs, ", "),
+		})
+		if cur.Mesh.URL != "" { // the older single address would be shadowed
+			changes = append(changes, change{config.Edit{Path: []string{"mesh", "url"}, Value: ""}, "Older single address", cur.Mesh.URL, "(removed)"})
+		}
+	}
 	add("Web interface listens on", []string{"listen", "llbox"}, cur.Listen.Llbox, listen)
 	add("Web interface", []string{"ui", "mode"}, cur.UI.Mode, mode)
 
@@ -252,13 +272,22 @@ func runInit(in io.Reader, out io.Writer, interactive bool, dataDir string, o in
 	if c.do("GET", "/system/ui", nil, &ui) != nil {
 		return nil // not running: it reads the file when it starts
 	}
-	restart := false
+	restart, meshApplied := false, false
 	for _, ch := range changes {
-		if ch.edit.Path[0] == "ui" {
+		switch {
+		case ch.edit.Path[0] == "ui":
 			if err := c.do("PUT", "/system/ui", map[string]string{"mode": mode}, nil); err != nil {
 				fmt.Fprintln(out, "Couldn't apply the web interface change to the running node:", err)
 			}
-		} else {
+		case ch.edit.Path[0] == "mesh" && len(meshAddrs) > 0:
+			if !meshApplied {
+				meshApplied = true
+				if err := c.do("PUT", "/mesh/addresses", map[string]any{"addresses": meshAddrs}, nil); err != nil {
+					fmt.Fprintln(out, "Couldn't apply the new addresses to the running node:", err)
+					restart = true
+				}
+			}
+		default:
 			restart = true
 		}
 	}
@@ -276,10 +305,11 @@ func orDefault(s, d string) string {
 }
 
 // chooseAddress offers this computer's private (home network or VPN)
-// addresses, or lets the user type one. It returns the address and the
-// listen address to use ("" = leave as is).
-func chooseAddress(p *prompt.P, port, listen string) (address, listenOut string, err error) {
-	addrs := privateAddrs()
+// addresses, or lets the user type one, then asks for further addresses
+// (a VPN, a public one). It returns the first address, the listen address
+// to use ("" = leave as is) and the extra addresses.
+func chooseAddress(p *prompt.P, port, listen string) (address, listenOut string, extra []string, err error) {
+	addrs := netaddr.PrivateAddrs()
 	opts := make([]string, 0, len(addrs)+1)
 	for _, a := range addrs {
 		opts = append(opts, a.String())
@@ -287,7 +317,7 @@ func chooseAddress(p *prompt.P, port, listen string) (address, listenOut string,
 	opts = append(opts, "Type an address or host name")
 	i, err := p.Choose("Which address should other computers use to reach this one?", opts, 0)
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 	if i < len(addrs) {
 		address = addrs[i].String()
@@ -295,24 +325,34 @@ func chooseAddress(p *prompt.P, port, listen string) (address, listenOut string,
 		if err == nil {
 			err = errors.New("no address given")
 		}
-		return "", "", err
+		return "", "", nil, err
+	}
+	for len(extra) < config.MaxMeshAddresses-1 {
+		more, err := p.Ask("Another address other computers can try if that one doesn't work, e.g. over a VPN (empty to finish)", "")
+		if err != nil {
+			return "", "", nil, err
+		}
+		if more == "" {
+			break
+		}
+		extra = append(extra, more)
 	}
 	if listen != "" {
-		return address, listen, nil
+		return address, listen, extra, nil
 	}
-	if ip, perr := netip.ParseAddr(hostOf(address)); perr == nil {
+	if ip, perr := netip.ParseAddr(netaddr.HostOf(address)); perr == nil {
 		j, err := p.Choose("Where should llbox accept connections?", []string{
 			"Only on " + ip.String() + " (recommended)",
 			"On every address of this computer",
 		}, 0)
 		if err != nil {
-			return "", "", err
+			return "", "", nil, err
 		}
 		if j == 1 {
-			return address, net.JoinHostPort("0.0.0.0", port), nil
+			return address, net.JoinHostPort("0.0.0.0", port), extra, nil
 		}
 	}
-	return address, "", nil
+	return address, "", extra, nil
 }
 
 func chooseUI(p *prompt.P, cur string, linking bool) (string, error) {
@@ -332,92 +372,6 @@ func chooseUI(p *prompt.P, cur string, linking bool) (string, error) {
 		return "", err
 	}
 	return modes[i], nil
-}
-
-// hostOf returns the host part of an IP, host name, host:port or URL.
-func hostOf(s string) string {
-	if strings.Contains(s, "://") {
-		if u, err := url.Parse(s); err == nil {
-			return u.Hostname()
-		}
-	}
-	if h, _, err := net.SplitHostPort(s); err == nil {
-		return h
-	}
-	return strings.Trim(s, "[]")
-}
-
-// normalizeAddress turns an IP, host name, host:port or URL into an origin
-// like http://host:port. A bare host gets the llbox port; a URL is kept as
-// given (so https://llbox.example.com works).
-func normalizeAddress(s, port string) (string, error) {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return "", errors.New("empty address")
-	}
-	if strings.Contains(s, "://") {
-		u, err := url.Parse(s)
-		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-			return "", fmt.Errorf("address %q: want something like http://10.0.0.5:8470", s)
-		}
-		return strings.TrimRight(s, "/"), nil
-	}
-	host, p, err := net.SplitHostPort(s)
-	if err != nil {
-		host, p = strings.Trim(s, "[]"), port
-	}
-	if host == "" || strings.ContainsAny(host, "/ ") {
-		return "", fmt.Errorf("address %q: want an IP address or host name", s)
-	}
-	return "http://" + net.JoinHostPort(host, p), nil
-}
-
-// listenFor picks the listen address that makes meshURL reachable: the IP
-// itself when the address is an IP; otherwise nil (a host name or a proxy
-// URL is the user's own setup, so the listen address stays as it is).
-func listenFor(meshURL, port string) string {
-	u, err := url.Parse(meshURL)
-	if err != nil {
-		return ""
-	}
-	if _, err := netip.ParseAddr(u.Hostname()); err != nil {
-		return ""
-	}
-	if u.Port() != "" {
-		port = u.Port()
-	}
-	return net.JoinHostPort(u.Hostname(), port)
-}
-
-// privateAddrs lists this computer's home-network and VPN addresses.
-func privateAddrs() []netip.Addr {
-	var out []netip.Addr
-	ifs, err := net.Interfaces()
-	if err != nil {
-		return nil
-	}
-	cgnat := netip.MustParsePrefix("100.64.0.0/10") // Tailscale and similar
-	for _, ifc := range ifs {
-		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		addrs, _ := ifc.Addrs()
-		for _, a := range addrs {
-			ipn, ok := a.(*net.IPNet)
-			if !ok {
-				continue
-			}
-			ip, ok := netip.AddrFromSlice(ipn.IP)
-			if !ok {
-				continue
-			}
-			ip = ip.Unmap()
-			if ip.Is4() && (ip.IsPrivate() || cgnat.Contains(ip)) {
-				out = append(out, ip)
-			}
-		}
-	}
-	return out
 }
 
 // offerInit is used by `llbox install`: when no config.yaml exists yet and

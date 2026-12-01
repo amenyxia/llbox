@@ -9,6 +9,7 @@ import { Card } from "@/components/ui/card";
 import { Empty, PageHeader, Skeleton } from "@/components/ui/misc";
 import { LinkDialog } from "./link-dialog";
 import { PeerCard, SelfCard } from "./peer-card";
+import { PublicAddressCard } from "./public-address-card";
 import type { MeshStatus } from "./types";
 
 export function NetworkPage() {
@@ -52,7 +53,8 @@ export function NetworkPage() {
               <span>This computer was removed from its group. It no longer shares accounts or models with the others. You can link it again with a new code.</span>
             </div>
           ) : null}
-          <SelfCard st={st} />
+          <SelfCard st={st} canManage={canManage} />
+          <PublicAddressCard />
           {peers.length ? (
             <section className="space-y-3">
               <h2 className="text-[13px] font-medium text-muted">Linked computers</h2>

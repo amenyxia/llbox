@@ -716,7 +716,7 @@ for an exposed host.
 - **config.yaml**: node identity, listen addresses, catalogs, rules
   (human-editable; everything else lives in the DB).
 - **SQLite** (modernc.org/sqlite, pure Go → cross-compile intact), one file,
-  WAL mode, versioned migrations: accounts, sessions, keys + usage, installs,
+  WAL mode, one schema file (until the first release, changed in place rather than migrated): accounts, sessions, keys + usage, installs,
   locks, models, profiles, panel overlays, tasks, events, metrics (retention +
   downsampling), request analytics, request history, encrypted secrets, peers.
   No scattered JSON state files, marker files, or `.lock` files.
@@ -858,7 +858,7 @@ Generic importers only:
     INI/share paths, path autocomplete, Problems check.
 12. ✅ **Console lifecycle:** control socket, `llbox init`, `status`, `link …`,
     UI modes (`on/local/off`).
-13. **Addresses:** address lists, per-peer addresses, probing, net-wide
+13. ✅ **Addresses:** address lists, per-peer addresses, probing, net-wide
     public address.
 14. **Workers:** worker pairing, filtered replication, member-only trust,
     worker management through the mesh.

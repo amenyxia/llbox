@@ -101,6 +101,15 @@ type Deps struct {
 	// Phase 12: web access mode (config ui.mode). Optional.
 	UIMode    func() string
 	SetUIMode func(ctx context.Context, mode string) error
+
+	// Phase 13: addresses. Optional.
+	// SetMeshAddresses saves the addresses other computers use to reach this
+	// one and applies them at once; it returns the cleaned list.
+	SetMeshAddresses func(ctx context.Context, addrs []string) ([]string, error)
+	// NetPublicURL / SetNetPublicURL are the replicated public address of
+	// the whole group.
+	NetPublicURL    func(ctx context.Context) string
+	SetNetPublicURL func(ctx context.Context, u string) error
 }
 
 // API is the /api/v2 handler.

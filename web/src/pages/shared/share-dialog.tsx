@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { Download, Link2, Share2, Code2, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
@@ -190,8 +191,8 @@ function LinkTab({ kind, installId, modelId, withModels }: { kind: ShareKind; in
         </p>
         {isLocalOnly(made.url) ? (
           <p className="text-[13px] text-muted">
-            This address only works on this computer. To share with other people, set <code>network.public_url</code> in
-            config.yaml to the address they reach llbox on.
+            This address only works on this computer. To share with other people, set the public address (the one they reach llbox on) under{" "}
+            <Link to="/network" className="text-accent underline underline-offset-2">Network</Link>.
           </p>
         ) : null}
         <Notes notes={made.notes} />

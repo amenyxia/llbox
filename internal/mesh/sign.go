@@ -66,7 +66,11 @@ func (id *Identity) Sign(req *http.Request, to, onBehalf string, body []byte) er
 	if _, err := rand.Read(nonce); err != nil {
 		return err
 	}
-	ts := strconv.FormatInt(time.Now().UnixMilli(), 10)
+	now := time.Now
+	if id.Now != nil {
+		now = id.Now
+	}
+	ts := strconv.FormatInt(now().UnixMilli(), 10)
 	ns := base64.RawURLEncoding.EncodeToString(nonce)
 	bh := bodyHash(body)
 	sig := ed25519.Sign(id.priv, canonical(req.Method, p, id.ID, to, ts, ns, onBehalf, bh))

@@ -76,6 +76,7 @@ type shareEnv struct {
 	shares *share.Store
 	remote *remoteCatalog
 	urls   []string
+	netURL string
 	exe    string
 }
 
@@ -110,6 +111,8 @@ func newShareEnv(t *testing.T, mutate ...func(*config.Config)) *shareEnv {
 		d.Params = func(context.Context, string) (*params.Catalog, error) { return catalog.Params("llama-server") }
 		d.Shares, d.Fetcher, d.Remote = e.shares, fetch, remote
 		d.SaveCatalogs = func(_ context.Context, u []string) error { e.urls = u; return nil }
+		d.NetPublicURL = func(context.Context) string { return e.netURL }
+		d.SetNetPublicURL = func(_ context.Context, u string) error { e.netURL = u; return nil }
 	}, mutate...)
 	return e
 }
@@ -361,6 +364,33 @@ func TestShareRateLimitAndPublicURL(t *testing.T) {
 	}
 	if limited == 0 {
 		t.Fatal("share endpoint is not rate limited")
+	}
+}
+
+// Share links use this computer's own public address, else the group's,
+// else the address the request came in on.
+func TestSharePublicURLResolutionOrder(t *testing.T) {
+	e := newShareEnv(t)
+	e.install(t)
+	owner := e.seedLogin("alice", "owner")
+	link := func() string {
+		t.Helper()
+		r := owner.post("/api/v2/shares", map[string]any{"install_id": "fakesvc"})
+		owner.expect(r, 201, "")
+		var out struct{ URL string }
+		r.decode(t, &out)
+		return out.URL
+	}
+	if u := link(); !strings.HasPrefix(u, e.srv.URL+"/s/") {
+		t.Errorf("no public address: %q", u)
+	}
+	e.netURL = "https://group.example.com/"
+	if u := link(); !strings.HasPrefix(u, "https://group.example.com/s/") {
+		t.Errorf("group address: %q", u)
+	}
+	e.cfg.Network.PublicURL = "https://mine.example.com"
+	if u := link(); !strings.HasPrefix(u, "https://mine.example.com/s/") {
+		t.Errorf("this computer's override: %q", u)
 	}
 }
 

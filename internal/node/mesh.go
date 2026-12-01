@@ -30,10 +30,13 @@ func (n *Node) openMesh() error {
 	if err != nil {
 		return err
 	}
+	addrs := n.Config.MeshAddresses()
+	n.meshAddrs.Store(&addrs)
 	n.mesh = mesh.New(mesh.Deps{
 		DB: n.db, Identity: id, Log: n.Log,
 		Name:          func() string { return n.Config.Node.Name },
-		URL:           n.Config.MeshURL,
+		Addresses:     n.MeshAddresses,
+		URL:           func() string { return cands0(n.MeshAddresses()) },
 		Describe:      n.describe,
 		LocalCounters: n.localCounters,
 		Forward:       n.serveMeshForward,
@@ -253,7 +256,7 @@ func (m *meshRemote) live(ctx context.Context) []remotePeer {
 	cut := time.Now().Add(-30 * time.Second).UnixMilli()
 	var out []remotePeer
 	for _, p := range peers {
-		if p.RevokedAt != nil || p.URL == "" || p.LastSeen == nil || *p.LastSeen < cut || len(p.Descriptor) == 0 {
+		if p.RevokedAt != nil || !p.Reachable() || p.LastSeen == nil || *p.LastSeen < cut || len(p.Descriptor) == 0 {
 			continue
 		}
 		var d Descriptor
@@ -388,7 +391,7 @@ const maxForwardBody = 64 << 20
 // this origin.
 func (n *Node) forward(w http.ResponseWriter, r *http.Request, node, path string, body []byte, p *auth.Principal, keepCookies bool) {
 	peer, err := n.mesh.Peer(r.Context(), node)
-	if err != nil || peer.RevokedAt != nil || peer.URL == "" {
+	if err != nil || peer.RevokedAt != nil || !peer.Reachable() {
 		httpx.WriteError(w, http.StatusBadGateway, "node_unavailable", "that node isn't reachable")
 		return
 	}
@@ -403,18 +406,14 @@ func (n *Node) forward(w http.ResponseWriter, r *http.Request, node, path string
 			return
 		}
 	}
-	target, err := url.Parse(peer.URL)
-	if err != nil {
-		httpx.WriteError(w, http.StatusBadGateway, "node_unavailable", "that node's address is invalid")
-		return
-	}
-	var signErr error
+	// The mesh picks the address (and falls back to the peer's other ones);
+	// the proxy only needs a placeholder origin and the path below /mesh/.
+	target := &url.URL{Scheme: "http", Host: "mesh.invalid"}
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
-			pr.Out.URL.Path = strings.TrimRight(target.Path, "/") + path
+			pr.Out.URL.Path = path
 			pr.Out.URL.RawPath = ""
-			pr.Out.Host = target.Host
 			// The peer trusts our signature, not the caller's credentials:
 			// never pass those on.
 			for _, h := range []string{"Authorization", "X-Api-Key", "Cookie", "X-Csrf-Token", "Proxy-Authorization"} {
@@ -433,22 +432,11 @@ func (n *Node) forward(w http.ResponseWriter, r *http.Request, node, path string
 					}
 				}
 			}
-			var b []byte
-			if len(body) > 0 {
-				b = body
-			}
-			signErr = n.mesh.ID.Sign(pr.Out, peer.ID, p.OnBehalf(), b)
-			if b == nil {
-				pr.Out.Body, pr.Out.ContentLength = http.NoBody, 0
-			}
 			pr.SetXForwarded()
 		},
-		Transport:     n.meshTransport(),
+		Transport:     n.mesh.RoundTripper(peer, p.OnBehalf(), body, n.meshTransport()),
 		FlushInterval: -1,
 		ModifyResponse: func(res *http.Response) error {
-			if signErr != nil {
-				return signErr
-			}
 			if !keepCookies {
 				res.Header.Del("Set-Cookie")
 			}
@@ -514,11 +502,21 @@ func (n *Node) isPeerHost(host string) bool {
 		if p.RevokedAt != nil {
 			continue
 		}
-		if u, err := url.Parse(p.URL); err == nil && strings.EqualFold(u.Hostname(), host) {
-			return true
+		// Every address the peer advertises and every one pinned for it.
+		for _, a := range append(append([]string{p.URL}, p.Addresses...), p.Pinned...) {
+			if u, err := url.Parse(a); err == nil && u.Hostname() != "" && strings.EqualFold(u.Hostname(), host) {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+func cands0(a []string) string {
+	if len(a) == 0 {
+		return ""
+	}
+	return a[0]
 }
 
 // meshAPI adapts the mesh for the management API.
@@ -528,7 +526,8 @@ type meshAPI struct{ n *Node }
 type MeshStatus struct {
 	ID          string      `json:"id"`
 	Name        string      `json:"name"`
-	URL         string      `json:"url"`
+	URL         string      `json:"url"` // the first address
+	Addresses   []string    `json:"addresses"`
 	Fingerprint string      `json:"fingerprint"`
 	Revoked     bool        `json:"revoked,omitempty"`
 	Self        Descriptor  `json:"self"`
@@ -545,8 +544,12 @@ func (m meshAPI) Status(ctx context.Context) (any, error) {
 	}
 	var self Descriptor
 	json.Unmarshal(m.n.describe(ctx), &self)
+	addrs := m.n.MeshAddresses()
+	if addrs == nil {
+		addrs = []string{}
+	}
 	return MeshStatus{
-		ID: m.n.mesh.ID.ID, Name: m.n.Config.Node.Name, URL: m.n.Config.MeshURL(),
+		ID: m.n.mesh.ID.ID, Name: m.n.Config.Node.Name, URL: cands0(addrs), Addresses: addrs,
 		Fingerprint: m.n.mesh.ID.Fingerprint(), Revoked: m.n.mesh.Revoked(), Self: self, Peers: peers,
 	}, nil
 }
@@ -556,6 +559,12 @@ func (m meshAPI) Invite(ctx context.Context, accountID string) (string, time.Tim
 }
 
 func (m meshAPI) Join(ctx context.Context, code string) (any, error) { return m.n.mesh.Join(ctx, code) }
+
+func (m meshAPI) Addresses() []string { return m.n.MeshAddresses() }
+
+func (m meshAPI) SetPinned(ctx context.Context, id string, addrs []string) ([]string, error) {
+	return m.n.mesh.SetPinned(ctx, id, addrs)
+}
 
 func (m meshAPI) Remove(ctx context.Context, id string) error { return m.n.mesh.Remove(ctx, id) }
 

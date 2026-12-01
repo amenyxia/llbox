@@ -425,10 +425,17 @@ func (a *API) importModels(w http.ResponseWriter, r *http.Request, _ *auth.Princ
 
 // ---- share links -----------------------------------------------------------------
 
-// publicBase is the origin share links are built from.
+// publicBase is the origin share links are built from: this computer's own
+// public address (config), else the group's (replicated), else the address
+// the request came in on.
 func (a *API) publicBase(r *http.Request) string {
 	if a.d.Config != nil && a.d.Config.Network.PublicURL != "" {
 		return strings.TrimRight(a.d.Config.Network.PublicURL, "/")
+	}
+	if a.d.NetPublicURL != nil {
+		if u := a.d.NetPublicURL(r.Context()); u != "" {
+			return strings.TrimRight(u, "/")
+		}
 	}
 	info := httpx.Info(r)
 	return info.Scheme + "://" + info.Host

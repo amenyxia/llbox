@@ -17,13 +17,91 @@ import (
 type Peer struct {
 	ID         string          `json:"id"`
 	Name       string          `json:"name"`
-	URL        string          `json:"url"`
+	URL        string          `json:"url"` // the first advertised address
 	PublicKey  string          `json:"public_key"`
 	AddedAt    int64           `json:"added_at"`
 	RevokedAt  *int64          `json:"revoked_at,omitempty"`
 	LastSeen   *int64          `json:"last_seen,omitempty"`
 	LastError  string          `json:"last_error,omitempty"`
 	Descriptor json.RawMessage `json:"descriptor,omitempty"`
+
+	// Addresses the peer says it can be reached at, preferred first.
+	Addresses []string `json:"addresses"`
+	// Pinned are addresses this node was told to use for the peer instead
+	// (node-local, never replicated).
+	Pinned []string `json:"pinned"`
+	// InUse is the address that last answered with the peer's signature;
+	// CheckedAt is when the preferred addresses were last tried again.
+	InUse     string `json:"in_use,omitempty"`
+	CheckedAt *int64 `json:"checked_at,omitempty"`
+	// AddressErrors is the last failure per address.
+	AddressErrors map[string]string `json:"address_errors,omitempty"`
+}
+
+// Candidates are the addresses to try for the peer, in order: the pinned
+// ones when there are any, else the advertised ones.
+func (p *Peer) Candidates() []string { return candidates(p.Addresses, p.URL, p.Pinned) }
+
+// Reachable reports whether this node has any address for the peer.
+func (p *Peer) Reachable() bool { return len(p.Candidates()) > 0 }
+
+func candidates(advertised []string, legacyURL string, pinned []string) []string {
+	if len(pinned) > 0 {
+		return pinned
+	}
+	if len(advertised) > 0 {
+		return advertised
+	}
+	if legacyURL != "" {
+		return []string{legacyURL}
+	}
+	return nil
+}
+
+// MaxAddresses bounds the addresses of one node (and the pins for one peer).
+const MaxAddresses = 8
+
+// CleanAddresses validates and normalizes a list of base URLs: invalid
+// entries are an error, duplicates are dropped, order is kept.
+func CleanAddresses(in []string) ([]string, error) {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, raw := range in {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		u, err := CheckURL(raw)
+		if err != nil {
+			return nil, fmt.Errorf("%q: %w", raw, err)
+		}
+		if seen[u] {
+			continue
+		}
+		seen[u] = true
+		out = append(out, u)
+	}
+	if len(out) > MaxAddresses {
+		return nil, fmt.Errorf("at most %d addresses", MaxAddresses)
+	}
+	return out, nil
+}
+
+// leniently keeps the valid addresses of a list received from another node.
+func lenientAddresses(in []string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, raw := range in {
+		u, err := CheckURL(raw)
+		if err != nil || seen[u] {
+			continue
+		}
+		seen[u] = true
+		out = append(out, u)
+		if len(out) == MaxAddresses {
+			break
+		}
+	}
+	return out
 }
 
 // ErrUnknownPeer is returned for requests from nodes that aren't (or are
@@ -32,10 +110,28 @@ var ErrUnknownPeer = errors.New("unknown or revoked mesh node")
 
 // peerRecord is the replicated form of a membership entry (kind "peer").
 type peerRecord struct {
-	Name      string `json:"name"`
-	URL       string `json:"url"`
-	PublicKey string `json:"public_key"`
-	Revoked   bool   `json:"revoked,omitempty"`
+	Name string `json:"name"`
+	// URL is the first address: what nodes from before address lists read.
+	URL       string   `json:"url"`
+	Addresses []string `json:"addresses,omitempty"`
+	PublicKey string   `json:"public_key"`
+	Revoked   bool     `json:"revoked,omitempty"`
+}
+
+// recordFor is the replicated form of a peer entry.
+func recordFor(name string, addrs []string, url, pub string, revoked bool) peerRecord {
+	if len(addrs) > 0 {
+		url = addrs[0]
+	}
+	return peerRecord{Name: name, URL: url, Addresses: addrs, PublicKey: pub, Revoked: revoked}
+}
+
+// addresses of a received record; records from older nodes carry only url.
+func (pr peerRecord) addresses() []string {
+	if a := lenientAddresses(pr.Addresses); len(a) > 0 {
+		return a
+	}
+	return lenientAddresses([]string{pr.URL})
 }
 
 // CheckURL validates a peer base URL: http(s), a host, no credentials,
@@ -64,7 +160,7 @@ func (k peerKind) List(ctx context.Context) (map[string]json.RawMessage, error) 
 		return nil, err
 	}
 	for _, p := range peers {
-		b, _ := json.Marshal(peerRecord{Name: p.Name, URL: p.URL, PublicKey: p.PublicKey, Revoked: p.RevokedAt != nil})
+		b, _ := json.Marshal(recordFor(p.Name, p.Addresses, p.URL, p.PublicKey, p.RevokedAt != nil))
 		out[p.ID] = b
 	}
 	self, _, _ := k.Snapshot(ctx, k.m.ID.ID)
@@ -74,7 +170,7 @@ func (k peerKind) List(ctx context.Context) (map[string]json.RawMessage, error) 
 
 func (k peerKind) Snapshot(ctx context.Context, id string) (json.RawMessage, bool, error) {
 	if id == k.m.ID.ID {
-		b, _ := json.Marshal(peerRecord{Name: k.m.Name(), URL: k.m.SelfURL(), PublicKey: k.m.ID.PublicKey()})
+		b, _ := json.Marshal(recordFor(k.m.Name(), k.m.SelfAddresses(), "", k.m.ID.PublicKey(), false))
 		return b, true, nil
 	}
 	p, err := k.m.Peer(ctx, id)
@@ -85,7 +181,7 @@ func (k peerKind) Snapshot(ctx context.Context, id string) (json.RawMessage, boo
 	if err != nil {
 		return nil, false, err
 	}
-	b, _ := json.Marshal(peerRecord{Name: p.Name, URL: p.URL, PublicKey: p.PublicKey, Revoked: p.RevokedAt != nil})
+	b, _ := json.Marshal(recordFor(p.Name, p.Addresses, p.URL, p.PublicKey, p.RevokedAt != nil))
 	return b, true, nil
 }
 
@@ -98,6 +194,9 @@ func (k peerKind) Apply(ctx context.Context, id string, data json.RawMessage, de
 		return nil // our own entry is ours to describe
 	}
 	if deleted {
+		if _, err := k.m.db.ExecContext(ctx, "DELETE FROM mesh_routes WHERE peer_id = ?", id); err != nil {
+			return err
+		}
 		_, err := k.m.db.ExecContext(ctx, "DELETE FROM mesh_peers WHERE id = ?", id)
 		return err
 	}
@@ -109,18 +208,20 @@ func (k peerKind) Apply(ctx context.Context, id string, data json.RawMessage, de
 	if err != nil || NodeID(pub) != id {
 		return fmt.Errorf("peer %s: key does not match its id", id)
 	}
-	u, err := CheckURL(pr.URL)
-	if err != nil {
-		u = ""
+	addrs := pr.addresses()
+	u := ""
+	if len(addrs) > 0 {
+		u = addrs[0]
 	}
+	addrJSON, _ := json.Marshal(addrs)
 	var revoked any
 	if pr.Revoked {
 		revoked = store.Now()
 	}
-	_, err = k.m.db.ExecContext(ctx, `INSERT INTO mesh_peers (id, name, url, public_key, added_at, revoked_at) VALUES (?,?,?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET name=excluded.name, url=excluded.url, public_key=excluded.public_key,
+	_, err = k.m.db.ExecContext(ctx, `INSERT INTO mesh_peers (id, name, url, addresses, public_key, added_at, revoked_at) VALUES (?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET name=excluded.name, url=excluded.url, addresses=excluded.addresses, public_key=excluded.public_key,
 		revoked_at=CASE WHEN excluded.revoked_at IS NULL THEN NULL ELSE COALESCE(mesh_peers.revoked_at, excluded.revoked_at) END`,
-		id, pr.Name, u, pr.PublicKey, store.Now(), revoked)
+		id, pr.Name, u, string(addrJSON), pr.PublicKey, store.Now(), revoked)
 	if err == nil {
 		k.m.peersChanged()
 	}
@@ -129,8 +230,7 @@ func (k peerKind) Apply(ctx context.Context, id string, data json.RawMessage, de
 
 // Peers lists every known peer, revoked ones included.
 func (m *Mesh) Peers(ctx context.Context) ([]Peer, error) {
-	rows, err := m.db.QueryContext(ctx,
-		"SELECT id, name, url, public_key, added_at, revoked_at, last_seen, last_error, descriptor FROM mesh_peers ORDER BY name, id")
+	rows, err := m.db.QueryContext(ctx, peerSelect+" ORDER BY p.name, p.id")
 	if err != nil {
 		return nil, err
 	}
@@ -148,8 +248,7 @@ func (m *Mesh) Peers(ctx context.Context) ([]Peer, error) {
 
 // Peer returns one peer (revoked or not); ErrUnknownPeer if absent.
 func (m *Mesh) Peer(ctx context.Context, id string) (*Peer, error) {
-	row := m.db.QueryRowContext(ctx,
-		"SELECT id, name, url, public_key, added_at, revoked_at, last_seen, last_error, descriptor FROM mesh_peers WHERE id = ?", id)
+	row := m.db.QueryRowContext(ctx, peerSelect+" WHERE p.id = ?", id)
 	p, err := scanPeer(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrUnknownPeer
@@ -157,14 +256,38 @@ func (m *Mesh) Peer(ctx context.Context, id string) (*Peer, error) {
 	return p, err
 }
 
+const peerSelect = `SELECT p.id, p.name, p.url, p.addresses, p.public_key, p.added_at, p.revoked_at, p.last_seen, p.last_error, p.descriptor,
+	COALESCE(r.pinned, '[]'), COALESCE(r.in_use, ''), r.checked_at, COALESCE(r.errors, '{}')
+	FROM mesh_peers p LEFT JOIN mesh_routes r ON r.peer_id = p.id`
+
 type scanner interface{ Scan(...any) error }
 
 func scanPeer(s scanner) (*Peer, error) {
 	var p Peer
 	var revoked, seen sql.NullInt64
-	var desc string
-	if err := s.Scan(&p.ID, &p.Name, &p.URL, &p.PublicKey, &p.AddedAt, &revoked, &seen, &p.LastError, &desc); err != nil {
+	var desc, addrs, pinned, errs string
+	var checked sql.NullInt64
+	if err := s.Scan(&p.ID, &p.Name, &p.URL, &addrs, &p.PublicKey, &p.AddedAt, &revoked, &seen, &p.LastError, &desc,
+		&pinned, &p.InUse, &checked, &errs); err != nil {
 		return nil, err
+	}
+	p.Addresses, p.Pinned = []string{}, []string{}
+	json.Unmarshal([]byte(addrs), &p.Addresses)
+	json.Unmarshal([]byte(pinned), &p.Pinned)
+	if p.Addresses == nil {
+		p.Addresses = []string{}
+	}
+	if p.Pinned == nil {
+		p.Pinned = []string{}
+	}
+	if len(p.Addresses) == 0 && p.URL != "" { // rows from before address lists
+		p.Addresses = []string{p.URL}
+	}
+	if errs != "{}" && errs != "" {
+		json.Unmarshal([]byte(errs), &p.AddressErrors)
+	}
+	if checked.Valid {
+		p.CheckedAt = &checked.Int64
 	}
 	if revoked.Valid {
 		p.RevokedAt = &revoked.Int64
@@ -191,8 +314,8 @@ func (m *Mesh) lookupKey(id string) (ed25519.PublicKey, error) {
 }
 
 // addPeer pins a new member locally and replicates the membership.
-func (m *Mesh) addPeer(ctx context.Context, id, name, rawURL, pubKey string) error {
-	data, _ := json.Marshal(peerRecord{Name: name, URL: rawURL, PublicKey: pubKey})
+func (m *Mesh) addPeer(ctx context.Context, id, name string, addrs []string, pubKey string) error {
+	data, _ := json.Marshal(recordFor(name, addrs, "", pubKey, false))
 	if err := (peerKind{m}).Apply(ctx, id, data, false); err != nil {
 		return err
 	}

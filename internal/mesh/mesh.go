@@ -46,6 +46,9 @@ type Deps struct {
 	Identity *Identity
 	Name     func() string // this node's display name
 	URL      func() string // this node's advertised llbox URL ("" = not reachable)
+	// Addresses are this node's advertised addresses, preferred first. When
+	// nil, URL is the only address.
+	Addresses func() []string
 	// Describe returns this node's advertised descriptor (JSON object).
 	Describe func(ctx context.Context) json.RawMessage
 	// LocalCounters returns this node's own usage rows from day on.
@@ -70,12 +73,13 @@ type Mesh struct {
 	verify  *Verifier
 	log     *slog.Logger
 
-	poke     chan string // peer id to sync now ("" = all)
-	cursors  sync.Map    // peer id -> int64 seq cursor
-	revoked  atomic.Bool // this node was removed from the mesh
-	peerGen  atomic.Int64
-	syncMu   sync.Map // peer id -> *sync.Mutex
-	pushSoon atomic.Bool
+	poke        chan string // peer id to sync now ("" = all)
+	cursors     sync.Map    // peer id -> int64 seq cursor
+	revoked     atomic.Bool // this node was removed from the mesh
+	peerGen     atomic.Int64
+	syncMu      sync.Map // peer id -> *sync.Mutex
+	recheckBusy sync.Map // peer id -> true while its addresses are being rechecked
+	pushSoon    atomic.Bool
 }
 
 // New builds the mesh; call Run to start syncing.
@@ -93,6 +97,9 @@ func New(d Deps) *Mesh {
 	if d.URL == nil {
 		d.URL = func() string { return "" }
 	}
+	if d.Now != nil && d.Identity.Now == nil {
+		d.Identity.Now = d.Now
+	}
 	clock := &Clock{Now: d.Now}
 	m := &Mesh{d: d, db: d.DB, ID: d.Identity, Clock: clock, log: d.Log, poke: make(chan string, 64)}
 	m.Records = NewRecords(d.DB, clock, d.Identity.ID)
@@ -105,8 +112,35 @@ func New(d Deps) *Mesh {
 // Name is this node's display name.
 func (m *Mesh) Name() string { return m.d.Name() }
 
-// SelfURL is this node's advertised URL.
-func (m *Mesh) SelfURL() string { return m.d.URL() }
+// SelfURL is this node's preferred advertised address ("" = none).
+func (m *Mesh) SelfURL() string {
+	if a := m.SelfAddresses(); len(a) > 0 {
+		return a[0]
+	}
+	return ""
+}
+
+// SelfAddresses are the addresses other nodes may use for this node,
+// preferred first.
+func (m *Mesh) SelfAddresses() []string {
+	if m.d.Addresses != nil {
+		return m.d.Addresses()
+	}
+	if u := m.d.URL(); u != "" {
+		return []string{u}
+	}
+	return nil
+}
+
+// AddressesChanged re-stamps this node's peer record after its addresses
+// changed, so the change replicates to the other nodes.
+func (m *Mesh) AddressesChanged(ctx context.Context) error {
+	if err := m.Records.Capture(ctx, "peer", m.ID.ID); err != nil {
+		return err
+	}
+	m.schedulePush()
+	return nil
+}
 
 // Revoked reports whether another node removed this one from the mesh.
 func (m *Mesh) Revoked() bool { return m.revoked.Load() }
@@ -257,59 +291,6 @@ func monthStart(t time.Time) int {
 
 // ---- client ---------------------------------------------------------------
 
-// Call makes a signed request to peer and verifies the signed response.
-// Non-2xx responses are returned as *RemoteError.
-func (m *Mesh) Call(ctx context.Context, p *Peer, method, path, onBehalf string, body []byte) ([]byte, error) {
-	req, err := m.NewRequest(ctx, p, method, path, onBehalf, body)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := m.d.Client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxControlBody+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > maxControlBody {
-		return nil, errors.New("peer response too large")
-	}
-	if resp.StatusCode/100 != 2 {
-		return nil, remoteError(resp.StatusCode, data)
-	}
-	pub, err := ParsePublicKey(p.PublicKey)
-	if err != nil {
-		return nil, err
-	}
-	if resp.Header.Get(HeaderFrom) != p.ID {
-		return nil, errors.New("response came from a different node")
-	}
-	if err := VerifyResponse(pub, p.ID, req.Header.Get(HeaderNonce), resp.StatusCode, data, resp.Header.Get(HeaderResponseSignature)); err != nil {
-		return nil, err
-	}
-	return data, nil
-}
-
-// NewRequest builds a signed request to peer p (path starts with /mesh/).
-func (m *Mesh) NewRequest(ctx context.Context, p *Peer, method, path, onBehalf string, body []byte) (*http.Request, error) {
-	if p.URL == "" {
-		return nil, fmt.Errorf("node %s has no address", p.Name)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, p.URL+path, nil)
-	if err != nil {
-		return nil, err
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if err := m.ID.Sign(req, p.ID, onBehalf, body); err != nil {
-		return nil, err
-	}
-	return req, nil
-}
-
 // RemoteError is a non-2xx answer from a peer.
 type RemoteError struct {
 	Status  int
@@ -374,9 +355,10 @@ func (m *Mesh) SyncAll(ctx context.Context) {
 	var wg sync.WaitGroup
 	for i := range peers {
 		p := &peers[i]
-		if p.RevokedAt != nil || p.URL == "" {
+		if p.RevokedAt != nil || !p.Reachable() {
 			continue
 		}
+		m.startRecheck(ctx, p)
 		wg.Add(1)
 		go func() { defer wg.Done(); m.syncPeer(ctx, p) }()
 	}
@@ -390,7 +372,7 @@ func (m *Mesh) pokePeers(ctx context.Context) {
 	}
 	for i := range peers {
 		p := &peers[i]
-		if p.RevokedAt != nil || p.URL == "" {
+		if p.RevokedAt != nil || !p.Reachable() {
 			continue
 		}
 		go func() {
@@ -503,16 +485,26 @@ func (m *Mesh) RemoteUsage(ctx context.Context, keyID string, fromDay int) ([]Co
 const pairPrefix = "llbox-pair:"
 
 type pairCode struct {
-	URL    string `json:"u"`
-	Node   string `json:"n"`
-	Secret string `json:"s"`
+	URL       string   `json:"u"`           // the first address (older nodes read only this)
+	Addresses []string `json:"a,omitempty"` // every address of the inviter, preferred first
+	Node      string   `json:"n"`
+	Secret    string   `json:"s"`
+}
+
+// addrs are the inviter's addresses, preferred first.
+func (pc *pairCode) addrs() []string {
+	if len(pc.Addresses) > 0 {
+		return pc.Addresses
+	}
+	return []string{pc.URL}
 }
 
 // Invite creates a one-time pairing code (valid 15 minutes) another node
 // enters to join this mesh.
 func (m *Mesh) Invite(ctx context.Context, accountID string) (code string, expires time.Time, err error) {
-	if m.SelfURL() == "" {
-		return "", time.Time{}, errors.New("set this node's address (mesh.url in config.yaml) first, so the new node can reach it")
+	addrs := m.SelfAddresses()
+	if len(addrs) == 0 {
+		return "", time.Time{}, errors.New("set this computer's address first (`llbox addresses set <address>`, or Network in the web interface), so the new computer can reach it")
 	}
 	secret := make([]byte, 16)
 	if _, err := rand.Read(secret); err != nil {
@@ -526,7 +518,7 @@ func (m *Mesh) Invite(ctx context.Context, accountID string) (code string, expir
 		hashSecret(s), accountID, now.UnixMilli(), expires.UnixMilli()); err != nil {
 		return "", time.Time{}, err
 	}
-	b, _ := json.Marshal(pairCode{URL: m.SelfURL(), Node: m.ID.ID, Secret: s})
+	b, _ := json.Marshal(pairCode{URL: addrs[0], Addresses: addrs, Node: m.ID.ID, Secret: s})
 	return pairPrefix + base64.RawURLEncoding.EncodeToString(b), expires, nil
 }
 
@@ -541,30 +533,42 @@ func parsePairCode(code string) (*pairCode, error) {
 		return nil, errors.New("that isn't a llbox pairing code")
 	}
 	b, err := base64.RawURLEncoding.DecodeString(raw)
-	if err != nil || len(b) > 2048 {
+	if err != nil || len(b) > 4096 {
 		return nil, errors.New("the pairing code is damaged; copy it again")
 	}
 	var pc pairCode
 	if err := json.Unmarshal(b, &pc); err != nil || pc.Node == "" || pc.Secret == "" {
 		return nil, errors.New("the pairing code is damaged; copy it again")
 	}
-	if pc.URL, err = CheckURL(pc.URL); err != nil {
-		return nil, err
+	list := lenientAddresses(append(append([]string{}, pc.Addresses...), pc.URL))
+	if len(list) == 0 {
+		// Say what is wrong with the one address older codes carry.
+		if _, err := CheckURL(pc.URL); err != nil {
+			return nil, err
+		}
+		return nil, errors.New("the pairing code is damaged; copy it again")
 	}
+	pc.URL, pc.Addresses = list[0], list
 	return &pc, nil
 }
 
 type joinRequest struct {
-	Secret    string `json:"secret"`
-	Name      string `json:"name"`
-	URL       string `json:"url"`
-	PublicKey string `json:"public_key"`
+	Secret    string   `json:"secret"`
+	Name      string   `json:"name"`
+	URL       string   `json:"url"`
+	Addresses []string `json:"addresses,omitempty"`
+	PublicKey string   `json:"public_key"`
+	// Probe only asks "are you the node behind this code?"; nothing is
+	// consumed. A joiner holding several addresses probes each one before
+	// it hands the one-time secret to it.
+	Probe bool `json:"probe,omitempty"`
 }
 
 type joinResponse struct {
 	Node      string   `json:"node"`
 	Name      string   `json:"name"`
 	URL       string   `json:"url"`
+	Addresses []string `json:"addresses,omitempty"`
 	PublicKey string   `json:"public_key"`
 	Records   []Record `json:"records"`
 }
@@ -604,14 +608,22 @@ func (m *Mesh) serveJoin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_request", "a node can't join itself")
 		return
 	}
-	u := ""
-	if in.URL != "" {
-		if u, err = CheckURL(in.URL); err != nil {
+	if in.Probe {
+		m.writeSigned(w, r, http.StatusOK, joinResponse{Node: m.ID.ID, PublicKey: m.ID.PublicKey()})
+		return
+	}
+	var addrs []string
+	if len(in.Addresses) > 0 || in.URL != "" {
+		if addrs, err = CleanAddresses(append(append([]string{}, in.Addresses...), in.URL)); err != nil {
 			writeErr(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
 		}
 	}
 	ctx := r.Context()
+	if p, err := m.Peer(ctx, c.Node); err == nil && p.RevokedAt != nil {
+		writeErr(w, http.StatusForbidden, "revoked", "this node was removed from the mesh before; it can't rejoin with the same key")
+		return
+	}
 	// Consume the secret atomically: exactly one join per code.
 	res, err := m.db.ExecContext(ctx, "DELETE FROM mesh_pairing WHERE secret_hash = ? AND expires_at >= ?", hashSecret(in.Secret), m.now().UnixMilli())
 	if err != nil {
@@ -622,12 +634,8 @@ func (m *Mesh) serveJoin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "bad_code", "the pairing code is wrong, used or expired; make a new one")
 		return
 	}
-	if p, err := m.Peer(ctx, c.Node); err == nil && p.RevokedAt != nil {
-		writeErr(w, http.StatusForbidden, "revoked", "this node was removed from the mesh before; it can't rejoin with the same key")
-		return
-	}
 	name := sanitizeName(in.Name, c.Node)
-	if err := m.addPeer(ctx, c.Node, name, u, in.PublicKey); err != nil {
+	if err := m.addPeer(ctx, c.Node, name, addrs, in.PublicKey); err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", "join failed")
 		return
 	}
@@ -640,7 +648,7 @@ func (m *Mesh) serveJoin(w http.ResponseWriter, r *http.Request) {
 	}
 	m.log.Info("mesh: node joined", "node", c.Node, "name", name)
 	m.writeSigned(w, r, http.StatusOK, joinResponse{
-		Node: m.ID.ID, Name: m.Name(), URL: m.SelfURL(), PublicKey: m.ID.PublicKey(), Records: recs,
+		Node: m.ID.ID, Name: m.Name(), URL: m.SelfURL(), Addresses: m.SelfAddresses(), PublicKey: m.ID.PublicKey(), Records: recs,
 	})
 }
 
@@ -681,51 +689,56 @@ func (m *Mesh) Join(ctx context.Context, code string) (*Peer, error) {
 			}
 		}
 	}
-	body, _ := json.Marshal(joinRequest{Secret: pc.Secret, Name: m.Name(), URL: m.SelfURL(), PublicKey: m.ID.PublicKey()})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, pc.URL+"/mesh/join", nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(HeaderPublicKey, m.ID.PublicKey())
-	if err := m.ID.Sign(req, pc.Node, "", body); err != nil {
-		return nil, err
-	}
-	resp, err := m.d.Client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("can't reach %s: %w", pc.URL, err)
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxControlBody*4+1))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode/100 != 2 {
-		return nil, remoteError(resp.StatusCode, data)
-	}
+	body, _ := json.Marshal(joinRequest{Secret: pc.Secret, Name: m.Name(), URL: m.SelfURL(), Addresses: m.SelfAddresses(), PublicKey: m.ID.PublicKey()})
+	probe, _ := json.Marshal(joinRequest{PublicKey: m.ID.PublicKey(), Probe: true})
+	// Try the inviter's addresses in order; the first that answers as the
+	// inviter wins.
 	var jr joinResponse
-	if err := json.Unmarshal(data, &jr); err != nil {
-		return nil, errors.New("the other node sent a malformed answer")
+	var reached string
+	var lastErr, answered error
+	for _, base := range pc.addrs() {
+		var err error
+		if len(pc.addrs()) > 1 {
+			// Don't hand the secret to an address before it proved to be the
+			// inviter: an old address may belong to someone else by now.
+			_, err = m.joinAt(ctx, base, pc, probe)
+		}
+		if err == nil {
+			jr, err = m.joinAt(ctx, base, pc, body)
+		}
+		if err == nil {
+			reached, lastErr = base, nil
+			break
+		}
+		lastErr = err
+		var re *RemoteError
+		if errors.As(err, &re) && answered == nil {
+			answered = err // something answered; usually the most useful thing to tell
+		}
+		if ctx.Err() != nil {
+			return nil, err
+		}
 	}
-	pub, err := ParsePublicKey(jr.PublicKey)
-	// The code pins the inviter's id (a hash of its key): a stand-in can't
-	// answer for it.
-	if err != nil || NodeID(pub) != pc.Node || jr.Node != pc.Node {
-		return nil, errors.New("the node that answered is not the one that made the code")
-	}
-	if err := VerifyResponse(pub, pc.Node, req.Header.Get(HeaderNonce), resp.StatusCode, data, resp.Header.Get(HeaderResponseSignature)); err != nil {
-		return nil, err
+	if lastErr != nil {
+		if answered != nil {
+			return nil, answered
+		}
+		if len(pc.addrs()) > 1 {
+			return nil, fmt.Errorf("can't reach the other computer at any of its %d addresses; the last said: %w", len(pc.addrs()), lastErr)
+		}
+		return nil, lastErr
 	}
 	if err := m.adopt(ctx, jr.Records); err != nil {
 		return nil, fmt.Errorf("joined, but copying the mesh's data failed: %w", err)
 	}
 	// The inviter's own peer record is in the set; make sure it's pinned
 	// with the URL we reached it on if it advertised none.
-	if p, err := m.Peer(ctx, pc.Node); err != nil || p.URL == "" {
-		if err := m.addPeer(ctx, pc.Node, sanitizeName(jr.Name, pc.Node), pc.URL, jr.PublicKey); err != nil {
+	if p, err := m.Peer(ctx, pc.Node); err != nil || !p.Reachable() {
+		if err := m.addPeer(ctx, pc.Node, sanitizeName(jr.Name, pc.Node), pc.addrs(), jr.PublicKey); err != nil {
 			return nil, err
 		}
 	}
+	m.noteReached(ctx, pc.Node, pc.Node, reached)
 	m.Records.Capture(ctx, "peer", m.ID.ID)
 	m.cursors.Store(pc.Node, int64(0))
 	m.log.Info("mesh: joined", "via", pc.Node, "name", jr.Name)
@@ -734,6 +747,46 @@ func (m *Mesh) Join(ctx context.Context, code string) (*Peer, error) {
 	default:
 	}
 	return m.Peer(ctx, pc.Node)
+}
+
+// joinAt sends the join request to one address.
+func (m *Mesh) joinAt(ctx context.Context, base string, pc *pairCode, body []byte) (jr joinResponse, err error) {
+	cctx, cancel := context.WithTimeout(ctx, attemptTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(cctx, http.MethodPost, base+"/mesh/join", nil)
+	if err != nil {
+		return jr, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(HeaderPublicKey, m.ID.PublicKey())
+	if err := m.ID.Sign(req, pc.Node, "", body); err != nil {
+		return jr, err
+	}
+	resp, err := m.d.Client.Do(req)
+	if err != nil {
+		return jr, fmt.Errorf("can't reach %s: %w", base, err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxControlBody*4+1))
+	if err != nil {
+		return jr, err
+	}
+	if resp.StatusCode/100 != 2 {
+		return jr, remoteError(resp.StatusCode, data)
+	}
+	if err := json.Unmarshal(data, &jr); err != nil {
+		return jr, errors.New("the other node sent a malformed answer")
+	}
+	pub, err := ParsePublicKey(jr.PublicKey)
+	// The code pins the inviter's id (a hash of its key): a stand-in can't
+	// answer for it.
+	if err != nil || NodeID(pub) != pc.Node || jr.Node != pc.Node {
+		return jr, errors.New("the node that answered is not the one that made the code")
+	}
+	if err := VerifyResponse(pub, pc.Node, req.Header.Get(HeaderNonce), resp.StatusCode, data, resp.Header.Get(HeaderResponseSignature)); err != nil {
+		return jr, err
+	}
+	return jr, nil
 }
 
 // adopt replaces this node's replicated state with recs.

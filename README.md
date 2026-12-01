@@ -39,12 +39,40 @@ models running on another (preferring one where the model is already
 loaded). Every node-to-node request is signed with the node's ed25519 key;
 use HTTPS or a private network (LAN, VPN) for privacy.
 
-1. On each node set the address the others reach it on, in `config.yaml`:
-   `mesh: {url: http://10.0.0.5:8470}` (or `network.public_url`).
+1. Tell each computer the addresses the others reach it on, with
+   **Network → This computer → Edit addresses**, `llbox init`, or
+   `llbox addresses set 192.168.1.20 my-vpn-name`. Put the address that
+   works at home first, then any VPN or public address for when it's away:
+   `mesh: {addresses: [http://192.168.1.20:8470, http://10.8.0.3:8470]}` in
+   `config.yaml` (the older single `mesh.url` still works). A bare IP or
+   name gets llbox's port. Changes apply at once, without a restart.
 2. On the first node: **Network → Link a computer → Add** shows a one-time
-   code (15 minutes).
+   code (15 minutes). It carries the node's addresses; the other computer
+   tries them in order.
 3. On the new node: **Network → Link a computer → Join** and paste it. The
    new node adopts the group's accounts and keys (its own are replaced).
+
+Each computer remembers which address works for each of the others and
+switches to the next one if it stops answering. Every five minutes it
+quietly tries the earlier addresses again, so a laptop goes back to the home
+network address when it gets home. Only an address that answers with the
+other computer's own signature is used, so a wrong computer at an old
+address is ignored. Reaching is one way: A reaching B says nothing about B
+reaching A.
+
+If a computer's own addresses don't work from where you are (say, a VPN
+address only your computer can use), choose others for just that computer:
+**Network → the computer's card → Advanced → Reach it at…**, or
+`llbox link pin workshop 10.8.0.3` (`llbox link pin workshop --clear` goes
+back to the addresses it gives). Nothing else is affected.
+
+**Public address.** One setting for the whole group (**Network → Public
+address**, replicated to every linked computer) is the internet-facing
+address people outside use for share links. Any linked computer can answer
+a share link, so it is usually your one internet-facing computer. A
+computer's own `network.public_url` in `config.yaml` overrides it for share
+links made on that computer; with neither, links use the address the
+request came in on.
 
 Removing a node revokes its key everywhere. API calls can target another
 node with `/api/v2/nodes/<node-id>/…`.
@@ -56,8 +84,8 @@ node with `/api/v2/nodes/<node-id>/…`.
   removed. **Catalog → Import** accepts a code, YAML, an https URL or a share
   link, and always shows the trust review before installing.
 - **Share links:** `https://<node>/s/<token>` — temporary (default 24 h),
-  revocable, optionally download-limited; set `network.public_url` on the
-  node people should fetch from.
+  revocable, optionally download-limited; set the public address under
+  Network (or `network.public_url` on the node people should fetch from).
 - **Catalogs:** a catalog is an `index.yaml` URL listing recipes (with
   sha256 pins). This repository's [`catalog/`](catalog/) is one; add
   catalogs under Settings → Catalogs, or bake a default into your build with
@@ -77,6 +105,8 @@ llbox status [--json]    this node, linked computers, loaded models, running tas
 llbox link invite        make a one-time code for another computer
 llbox link join CODE     join the computers behind a code
 llbox link list|remove   see or remove linked computers
+llbox link pin C ADDR... choose the addresses to reach computer C at (--clear to undo)
+llbox addresses [set A...|clear]  show or set the addresses other computers use for this one
 llbox ui [on|local|off]  show or set who can open the web interface
 llbox setup-code         print a fresh first-run setup code
 llbox reset-password U   reset an account's password (needs access to the data dir)

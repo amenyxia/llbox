@@ -53,6 +53,7 @@ func commands() []command {
 		{"init", "set this computer up: name, address for other computers, web access", cmdInit},
 		{"status", "show this node, linked computers, loaded models and tasks", cmdStatus},
 		{"link", "link computers: invite | join <code> | list | remove <computer>", cmdLink},
+		{"addresses", "show or set the addresses other computers use to reach this one: set <address>... | clear", cmdAddresses},
 		{"ui", "show or set web access: on | local | off", cmdUI},
 		{"setup-code", "print a fresh first-run setup code", cmdSetupCode},
 		{"mcp", "serve MCP over stdio for desktop AI clients (uses $LLBOX_API_KEY)", cmdMCP},
