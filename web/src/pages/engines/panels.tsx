@@ -1,0 +1,496 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Link } from "@tanstack/react-router";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ExternalLink, Play, Puzzle, Search } from "lucide-react";
+import { toast } from "sonner";
+import { api, errorMessage, seg } from "@/lib/api";
+import { useHardware, useInstances, useModels, useScheduler, isLive } from "@/lib/queries";
+import type { Stat } from "@/lib/types";
+import { cn, formatBytes, formatDuration, formatNumber } from "@/lib/utils";
+import { PromptTester } from "@/components/prompt-tester";
+import { LineChart } from "@/components/chart";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardBody, CardHeader } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Progress, Skeleton } from "@/components/ui/misc";
+import { ActionControl, InputFields, missingRequired, RunOutcome, useActions, useRunAction, type RunOut } from "./actions";
+import { DataTable, findNumber, Markdown, ResultView, safeHref } from "./render";
+import { instancePath, instanceTone } from "./shared";
+
+export type PanelDef = { id: string; widget: string; title: string; size: "normal" | "wide" | "full"; config: Record<string, unknown> };
+
+const widgetTitles: Record<string, string> = {
+  tps: "Speed",
+  "prompt-tester": "Try it out",
+  models: "Models",
+  logs: "Logs",
+  gpu: "Memory",
+  queue: "Queue",
+  "action-panel": "Actions",
+  link: "Link",
+  embed: "Open",
+  markdown: "Notes",
+  form: "Tool",
+  value: "Status",
+  custom: "Custom widget",
+};
+
+export const panelTitle = (p: Pick<PanelDef, "widget" | "title">) => p.title || widgetTitles[p.widget] || p.widget;
+
+/** Responsive column span for a panel size in a 2-column grid. */
+export const sizeClass = (s: PanelDef["size"]) => (s === "normal" ? "" : "lg:col-span-2");
+
+/**
+ * A panel's content (no surrounding card), so any page can frame it. Use
+ * PanelCard for the standard framed version.
+ */
+export function PanelView({ install, panel, instance }: { install: string; panel: PanelDef; instance?: string }) {
+  const cfg = panel.config ?? {};
+  switch (panel.widget) {
+    case "tps":
+      return <TpsWidget install={install} />;
+    case "prompt-tester":
+      return <TesterWidget install={install} />;
+    case "models":
+      return <ModelsWidget install={install} />;
+    case "logs":
+      return <LogsWidget install={install} instance={instance} compact />;
+    case "gpu":
+      return <GpuWidget />;
+    case "action-panel":
+      return <ActionPanelWidget install={install} instance={instance} names={strList(cfg.actions)} />;
+    case "value":
+      return <ValueWidget install={install} panel={panel} instance={instance} />;
+    case "form":
+      return <FormWidget install={install} instance={instance} action={str(cfg.action)} render={str(cfg.render) || "text"} />;
+    case "markdown":
+      return <Markdown text={str(cfg.text)} />;
+    case "link":
+    case "embed":
+      return <LinkWidget url={str(cfg.url)} embed={panel.widget === "embed"} />;
+    default:
+      return (
+        <div className="flex items-center gap-3 text-[13px] text-muted">
+          <Puzzle className="size-5 shrink-0" />
+          <span>
+            {panel.widget === "custom" ? "Custom widgets arrive with recipe bundles." : `This panel type (${panel.widget}) isn't supported by this version.`}
+          </span>
+        </div>
+      );
+  }
+}
+
+/** A panel framed as a card with its title. */
+export function PanelCard({ install, panel, instance, actions }: { install: string; panel: PanelDef; instance?: string; actions?: ReactNode }) {
+  return (
+    <Card className="min-w-0">
+      <CardHeader title={panelTitle(panel)} actions={actions} />
+      <CardBody>
+        <PanelView install={install} panel={panel} instance={instance} />
+      </CardBody>
+    </Card>
+  );
+}
+
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+const strList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+
+/** "10s", "1m30s", "500ms" → milliseconds. */
+export function parseInterval(v: unknown, fallback = 10_000): number {
+  if (typeof v === "number") return v * 1000;
+  if (typeof v !== "string") return fallback;
+  let ms = 0;
+  let any = false;
+  for (const m of v.matchAll(/(\d+(?:\.\d+)?)(ms|s|m|h)/g)) {
+    any = true;
+    ms += Number(m[1]) * { ms: 1, s: 1000, m: 60_000, h: 3_600_000 }[m[2] as "ms" | "s" | "m" | "h"];
+  }
+  return any ? Math.max(2000, ms) : fallback;
+}
+
+// ---- samples kept in memory so charts survive tab switches ----
+
+const memory = new Map<string, { t: number; v: number[] }[]>();
+
+function useSamples(key: string, stamp: number, sample: number[] | null, max = 90) {
+  const [rows, setRows] = useState(() => memory.get(key) ?? []);
+  useEffect(() => {
+    if (!stamp || !sample) return;
+    setRows((r) => {
+      const t = Math.floor(stamp / 1000);
+      if (r.length && r[r.length - 1].t === t) return r;
+      const n = [...r, { t, v: sample }].slice(-max);
+      memory.set(key, n);
+      return n;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stamp]);
+  return rows;
+}
+
+function Note({ children }: { children: ReactNode }) {
+  return <p className="text-[13px] leading-relaxed text-muted">{children}</p>;
+}
+
+// ---- tps ----
+
+function TpsWidget({ install }: { install: string }) {
+  const models = useModels(install).data ?? [];
+  const m = useQuery({
+    queryKey: ["metrics"],
+    queryFn: async () => (await api.get<{ targets: Stat[] }>("/metrics")).targets,
+    refetchInterval: 5000,
+  });
+  const ids = new Set(models.flatMap((x) => [x.id, x.name]));
+  const mine = (m.data ?? []).filter((s) => ids.has(s.target) || s.target.startsWith(`${install}/`)).sort((a, b) => b.last.localeCompare(a.last));
+  const top = mine[0];
+  const rows = useSamples(`tps:${install}`, m.dataUpdatedAt, top ? [top.gen_per_sec ?? 0, top.prompt_per_sec ?? 0] : null);
+  const x = useMemo(() => rows.map((r) => r.t), [rows]);
+  const series = useMemo(
+    () => [
+      { label: "Generation tok/s", values: rows.map((r) => r.v[0]) },
+      { label: "Prompt tok/s", values: rows.map((r) => r.v[1]) },
+    ],
+    [rows],
+  );
+  if (m.isPending) return <Skeleton className="h-24" />;
+  if (!top) return <Note>No speed numbers yet. Send a prompt to one of this engine's models and they will show up here.</Note>;
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-end gap-x-6 gap-y-2">
+        <div>
+          <div className="text-3xl font-semibold tabular">{formatNumber(top.gen_per_sec, 1)}</div>
+          <div className="text-xs text-muted">words per second it writes (tok/s)</div>
+        </div>
+        <div>
+          <div className="text-lg font-semibold tabular">{formatNumber(top.prompt_per_sec, 0)}</div>
+          <div className="text-xs text-muted">reading your prompt (tok/s)</div>
+        </div>
+        <div>
+          <div className="text-lg font-semibold tabular">{top.ttft_ms ? formatDuration(top.ttft_ms) : "—"}</div>
+          <div className="text-xs text-muted">wait for first word</div>
+        </div>
+      </div>
+      <p className="truncate text-xs text-faint">
+        {top.target} · {formatNumber(top.requests, 0)} requests
+        {mine.length > 1 ? ` · ${mine.length - 1} more model${mine.length > 2 ? "s" : ""} tracked` : ""}
+      </p>
+      {rows.length > 2 ? <LineChart x={x} series={series} height={130} /> : null}
+    </div>
+  );
+}
+
+// ---- prompt tester ----
+
+function TesterWidget({ install }: { install: string }) {
+  const models = useModels(install);
+  if (models.isPending) return <Skeleton className="h-28" />;
+  const ids = (models.data ?? []).map((m) => m.id);
+  if (!ids.length)
+    return (
+      <Note>
+        This engine has no models yet. <Link to="/models" className="text-accent underline underline-offset-2">Add a model</Link> to try it out.
+      </Note>
+    );
+  return <PromptTester models={ids} compact />;
+}
+
+// ---- models ----
+
+function ModelsWidget({ install }: { install: string }) {
+  const models = useModels(install);
+  const inst = useInstances();
+  const sched = useScheduler();
+  const qc = useQueryClient();
+  const load = useMutation({
+    mutationFn: (id: string) => api.post(`/models/${seg(id)}/start`),
+    onSuccess: () => {
+      toast.success("Loading the model…");
+      void qc.invalidateQueries({ queryKey: ["instances"] });
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const unload = useMutation({
+    mutationFn: ({ id, how }: { id: string; how: "free" | "stop" }) => api.post(`/instances/${instancePath(id)}/${how}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["instances"] }),
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  if (models.isPending) return <Skeleton className="h-20" />;
+  if (!models.data?.length)
+    return (
+      <Note>
+        No models use this engine yet. <Link to="/models" className="text-accent underline underline-offset-2">Go to Models</Link> to add one.
+      </Note>
+    );
+  return (
+    <ul className="divide-y divide-line">
+      {models.data.map((m) => {
+        const x = (inst.data ?? []).find((i) => i.install_id === install && i.model?.id === m.id && isLive(i));
+        const loaded = sched.data?.loaded.find((l) => l.id === x?.id);
+        const st = x ? instanceTone(x) : null;
+        return (
+          <li key={m.id} className="flex items-center gap-3 py-2 first:pt-0 last:pb-0">
+            <div className="min-w-0 flex-1">
+              <Link to="/models/$id" params={{ id: m.id }} className="block truncate text-[13px] font-medium hover:text-accent">
+                {m.name}
+              </Link>
+              <div className="text-xs text-muted">{st ? st.label : "Not loaded"}</div>
+            </div>
+            {x ? (
+              <Button
+                size="sm"
+                variant="outline"
+                loading={unload.isPending && unload.variables?.id === x.id}
+                onClick={() => unload.mutate({ id: x.id, how: loaded?.can_free && loaded.prefer === "free" ? "free" : "stop" })}
+              >
+                Unload
+              </Button>
+            ) : (
+              <Button size="sm" variant="outline" loading={load.isPending && load.variables === m.id} onClick={() => load.mutate(m.id)}>
+                Load
+              </Button>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+// ---- logs ----
+
+export function LogsWidget({ install, instance, compact }: { install: string; instance?: string; compact?: boolean }) {
+  const inst = useInstances();
+  const mine = (inst.data ?? []).filter((i) => i.install_id === install);
+  const live = mine.filter(isLive);
+  const target = instance ?? live[0]?.id ?? mine[0]?.id;
+  if (inst.isPending) return <Skeleton className="h-24" />;
+  if (!target) return <Note>Nothing is running yet, so there are no logs. Start the engine or load a model to see what it says.</Note>;
+  return <LogView instanceId={target} running={mine.some((i) => i.id === target && isLive(i))} compact={compact} />;
+}
+
+export function useInstanceLogs(instanceId: string, n: number, running: boolean) {
+  return useQuery({
+    queryKey: ["instance-logs", instanceId, n],
+    queryFn: async () => (await api.get<{ lines: string[] }>(`/instances/${instancePath(instanceId)}/logs`, { n })).lines,
+    refetchInterval: running ? 3000 : false,
+  });
+}
+
+export function LogView({ instanceId, running, compact }: { instanceId: string; running: boolean; compact?: boolean }) {
+  const [filter, setFilter] = useState("");
+  const [follow, setFollow] = useState(true);
+  const q = useInstanceLogs(instanceId, compact ? 60 : 400, running);
+  const box = useRef<HTMLDivElement>(null);
+  const lines = useMemo(() => {
+    const f = filter.trim().toLowerCase();
+    return (q.data ?? []).filter((l) => !f || l.toLowerCase().includes(f));
+  }, [q.data, filter]);
+  useEffect(() => {
+    const el = box.current;
+    if (el && follow) el.scrollTop = el.scrollHeight;
+  }, [lines, follow]);
+  return (
+    <div className="space-y-2">
+      {compact ? null : (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-40 flex-1">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-faint" />
+            <Input aria-label="Filter log lines" placeholder="Filter lines…" value={filter} onChange={(e) => setFilter(e.target.value)} className="pl-8" />
+          </div>
+          <Button variant={follow ? "secondary" : "outline"} onClick={() => setFollow(!follow)} aria-pressed={follow}>
+            Follow latest
+          </Button>
+          {running ? <Badge tone="ok">Live</Badge> : <Badge>Stopped</Badge>}
+        </div>
+      )}
+      <div ref={box} className={cn("overflow-auto rounded-xl border border-line bg-raised p-3", compact ? "h-44" : "h-[min(60vh,32rem)]")}>
+        {q.isPending ? (
+          <Skeleton className="h-full" />
+        ) : (
+          <pre className="font-mono text-[12px] leading-relaxed whitespace-pre-wrap break-all">
+            {lines.length ? lines.join("\n") : <span className="text-muted">{filter ? "No lines match." : "No output yet."}</span>}
+          </pre>
+        )}
+      </div>
+      {q.isError ? <p className="text-xs text-bad">{errorMessage(q.error)}</p> : null}
+    </div>
+  );
+}
+
+// ---- gpu / memory ----
+
+function GpuWidget() {
+  const hw = useHardware();
+  const sched = useScheduler();
+  if (sched.isPending) return <Skeleton className="h-20" />;
+  const s = sched.data;
+  if (!s) return <Note>Memory use isn't available.</Note>;
+  const keys = Object.keys(s.capacity).sort();
+  return (
+    <div className="space-y-3">
+      {keys.map((k) => {
+        const cap = s.capacity[k];
+        const used = (s.used[k] ?? 0) + (s.reserve[k] ?? 0);
+        const frac = cap ? used / cap : 0;
+        const gm = /^gpu(\d+)$/.exec(k);
+        const name = gm ? (hw.data?.gpus.find((g) => g.index === Number(gm[1]))?.name ?? `GPU ${gm[1]}`) : k === "ram" ? "System memory" : k;
+        return (
+          <div key={k} className="space-y-1">
+            <div className="flex items-baseline justify-between gap-3 text-[13px]">
+              <span className="min-w-0 truncate">{name}</span>
+              <span className="shrink-0 text-xs text-muted tabular">
+                {formatBytes(used)} of {formatBytes(cap)}
+              </span>
+            </div>
+            <Progress value={frac} tone={frac > 0.9 ? "bad" : frac > 0.75 ? "warn" : "accent"} />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// ---- actions ----
+
+function ActionPanelWidget({ install, instance, names }: { install: string; instance?: string; names: string[] }) {
+  const q = useActions(install, instance, true);
+  if (q.isPending) return <Skeleton className="h-10" />;
+  if (q.isError) return <p className="text-[13px] text-bad">{errorMessage(q.error)}</p>;
+  const list = names.map((n) => q.data?.find((a) => a.name === n)).filter((a) => !!a);
+  if (!list.length) return <Note>These actions aren't available right now.</Note>;
+  return (
+    <div className="flex flex-wrap gap-2">
+      {list.map((a) => (
+        <div key={a.name} className={a.type === "toggle" ? "w-full" : ""}>
+          <ActionControl install={install} instance={instance} action={a} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ---- value ----
+
+type ValueOut = { value?: unknown; error?: string; at?: string };
+
+function ValueWidget({ install, panel, instance }: { install: string; panel: PanelDef; instance?: string }) {
+  const cfg = panel.config ?? {};
+  const render = str(cfg.render) || "stat";
+  const unit = str(cfg.unit);
+  const min = typeof cfg.min === "number" ? cfg.min : 0;
+  const max = typeof cfg.max === "number" ? cfg.max : 100;
+  const q = useQuery({
+    queryKey: ["panel-value", install, panel.id, instance ?? ""],
+    queryFn: () => api.post<ValueOut>(`/installs/${seg(install)}/panels/${seg(panel.id)}/value`, undefined, { instance }),
+    refetchInterval: parseInterval(cfg.interval),
+    retry: false,
+  });
+  const v = q.data?.value;
+  const n = typeof v === "number" ? v : findNumber(v);
+  const rows = useSamples(`value:${install}:${panel.id}`, render === "sparkline" || render === "chart" ? q.dataUpdatedAt : 0, n != null ? [n] : null);
+  const x = useMemo(() => rows.map((r) => r.t), [rows]);
+  const series = useMemo(() => [{ label: panelTitle(panel), values: rows.map((r) => r.v[0]) }], [rows, panel]);
+  if (q.isPending) return <Skeleton className="h-12" />;
+  const err = q.data?.error ?? (q.isError ? errorMessage(q.error) : "");
+  if (err) return <p className="text-[13px] break-words text-bad">Couldn't read this value: {err}</p>;
+  if (v === undefined || v === null) return <Note>No value yet.</Note>;
+  const shown = typeof v === "number" ? formatNumber(v, 2) : typeof v === "object" ? "" : String(v);
+  const big = (
+    <div className="flex items-baseline gap-1.5">
+      <span className="text-3xl font-semibold tabular break-all">{shown}</span>
+      {unit ? <span className="text-sm text-muted">{unit}</span> : null}
+    </div>
+  );
+  switch (render) {
+    case "gauge": {
+      const frac = n != null && max > min ? (n - min) / (max - min) : 0;
+      return (
+        <div className="space-y-2">
+          {big}
+          <Progress value={frac} tone={frac > 0.9 ? "bad" : frac > 0.75 ? "warn" : "accent"} />
+          <div className="flex justify-between text-xs text-faint tabular">
+            <span>{formatNumber(min)}</span>
+            <span>{formatNumber(max)}</span>
+          </div>
+        </div>
+      );
+    }
+    case "badge": {
+      const s = String(v);
+      const good = /^(ok|ready|running|healthy|true|up|on|idle)$/i.test(s);
+      const bad = /^(error|failed|down|false|off|unhealthy)$/i.test(s);
+      return <Badge tone={good ? "ok" : bad ? "bad" : "accent"} className="h-6 px-2 text-[13px]">{s}</Badge>;
+    }
+    case "table":
+      return <DataTable data={v} />;
+    case "sparkline":
+    case "chart":
+      return (
+        <div className="space-y-2">
+          {big}
+          {rows.length > 2 ? <LineChart x={x} series={series} height={render === "sparkline" ? 70 : 150} /> : <Note>Collecting samples…</Note>}
+        </div>
+      );
+    default:
+      return typeof v === "object" ? <DataTable data={v} /> : big;
+  }
+}
+
+// ---- form ----
+
+function FormWidget({ install, instance, action, render }: { install: string; instance?: string; action: string; render: string }) {
+  const acts = useActions(install, instance);
+  const run = useRunAction(install, instance);
+  const a = acts.data?.find((x) => x.name === action);
+  const [values, setValues] = useState<Record<string, unknown>>({});
+  const [out, setOut] = useState<RunOut | null>(null);
+  if (acts.isPending) return <Skeleton className="h-24" />;
+  if (!a) return <Note>This tool's action ("{action}") isn't available.</Note>;
+  return (
+    <form
+      className="space-y-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        run.mutate(
+          { name: a.name, inputs: a.inputs.length ? values : undefined },
+          { onSuccess: setOut, onError: (err) => toast.error(errorMessage(err)) },
+        );
+      }}
+    >
+      {a.help ? <Note>{a.help}</Note> : null}
+      {a.inputs.length ? <InputFields inputs={a.inputs} values={values} onChange={(k, v) => setValues((s) => ({ ...s, [k]: v }))} idPrefix={`form-${a.name}`} /> : null}
+      <Button type="submit" variant="primary" size="sm" loading={run.isPending} disabled={missingRequired(a.inputs, values)}>
+        <Play /> {a.label}
+      </Button>
+      {out ? (
+        out.result && !out.error ? (
+          <div className="animate-in">
+            <ResultView result={out.result} render={render} />
+          </div>
+        ) : (
+          <RunOutcome out={out} />
+        )
+      ) : null}
+    </form>
+  );
+}
+
+// ---- link / embed ----
+
+function LinkWidget({ url, embed }: { url: string; embed: boolean }) {
+  const href = safeHref(url);
+  if (!href) return <Note>This link isn't a web address llbox can open.</Note>;
+  return (
+    <div className="space-y-2">
+      <Note>{embed ? "This opens in its own tab." : url}</Note>
+      <a href={href} target="_blank" rel="noopener noreferrer">
+        <Button variant="outline" size="sm" tabIndex={-1}>
+          <ExternalLink /> Open
+        </Button>
+      </a>
+    </div>
+  );
+}
+

@@ -186,6 +186,7 @@ var eventCapability = map[string]auth.Capability{
 	"task.":     auth.InstallsRead,
 	"install.":  auth.InstallsRead,
 	"instance.": auth.ModelsRead,
+	"sched.":    auth.ModelsRead,
 }
 
 func eventVisible(p *auth.Principal, typ string) bool {

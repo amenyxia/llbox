@@ -1,0 +1,193 @@
+// Wire types for the llbox API. Pages may declare narrower local types for
+// endpoints only they use; shared shapes live here.
+
+export type Me = {
+  kind: "account" | "key";
+  account?: Account;
+  key?: { id: string; name: string; owner: string };
+  capabilities: string[];
+  csrf?: string;
+};
+
+export type Account = {
+  id: string;
+  username: string;
+  role: string;
+  disabled: boolean;
+  created_at: string;
+  updated_at: string;
+  last_login_at?: string;
+};
+
+export type Grants = { models: string[]; protocols: string[]; mounts: string[]; nodes: string[]; capabilities: string[] };
+
+export type ApiKey = {
+  id: string;
+  name: string;
+  owner_id: string;
+  prefix: string;
+  grants: Grants;
+  allow_cidrs: string[];
+  expires_at?: string;
+  created_at: string;
+  last_used_at?: string;
+  last_used_ip?: string;
+  revoked_at?: string;
+};
+
+export type SystemInfo = {
+  node: string;
+  version: string;
+  started: string;
+  uptime_seconds: number;
+  os: string;
+  arch: string;
+  listen: { llbox: string; gateway: string };
+  base_domain?: string;
+};
+
+export type GPU = { index: number; vendor: string; name: string; vram: number; unified: boolean; cuda_arch?: string; driver?: string };
+export type Hardware = {
+  os: string;
+  arch: string;
+  cpu: { model: string; cores: number; threads: number; flags: string[] };
+  ram: number;
+  gpus: GPU[];
+  sdk: Record<string, unknown>;
+  tools: Record<string, string>;
+  disk_free: number;
+  warnings?: string[];
+};
+
+export type Task = {
+  id: string;
+  kind: string;
+  title: string;
+  target: string;
+  status: "running" | "done" | "failed" | "canceled" | "interrupted";
+  progress?: number;
+  step?: string;
+  error?: string;
+  started: string;
+  ended?: string;
+};
+
+export type Install = {
+  id: string;
+  recipe_id: string;
+  recipe_version: string;
+  recipe_source: "builtin" | "import";
+  name: string;
+  kind: "runner" | "service";
+  inputs: Record<string, unknown>;
+  status: "installing" | "ready" | "failed" | "updating" | string;
+  error?: string;
+  dir: string;
+  task_id?: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type Instance = {
+  id: string;
+  install_id: string;
+  kind: "runner" | "service";
+  model?: { id: string; path?: string };
+  port: number;
+  pid: number;
+  state: "starting" | "ready" | "stopping" | "stopped" | "failed";
+  error?: string;
+  started: string;
+  ready?: string;
+  freed?: boolean;
+};
+
+export type ModelFile = { path: string; role: "model" | "mmproj" | "draft" | "other" };
+export type Model = {
+  id: string;
+  install_id: string;
+  name: string;
+  family: string;
+  files: ModelFile[];
+  params: Record<string, string>;
+  tags: string[];
+  notes: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type Effective = { key: string; value: string; source: string; overridden?: string[] };
+
+export type Param = {
+  key: string;
+  aliases?: string[];
+  label: string;
+  help?: string;
+  type: "int" | "float" | "bool" | "string" | "path" | "choice";
+  default?: unknown;
+  min?: number;
+  max?: number;
+  step?: number;
+  unit?: string;
+  options?: { value: string; label?: string }[];
+  basic?: boolean;
+  group?: string;
+  discovered?: boolean;
+};
+export type ParamCatalog = { engine: string; params: Param[] };
+
+export type Eviction = { id: string; via: "free" | "stop"; reason: string };
+export type Plan = {
+  target: { id: string; install_id: string; model_id?: string; kind: string; claims: Record<string, number> | null };
+  already_loaded: boolean;
+  evict: Eviction[];
+  fits: boolean;
+  capacity: Record<string, number> | null;
+  used_after: Record<string, number> | null;
+  notes: string[];
+  summary: string;
+};
+
+export type Loaded = {
+  id: string;
+  install_id: string;
+  model_id?: string;
+  kind: string;
+  claims: Record<string, number> | null;
+  freed: boolean;
+  can_free: boolean;
+  prefer: string;
+  last_used: string;
+  starting?: boolean;
+};
+export type SchedulerState = {
+  capacity: Record<string, number>;
+  used: Record<string, number>;
+  reserve: Record<string, number>;
+  loaded: Loaded[];
+};
+
+export type FileEntry = { name: string; path: string; dir: boolean; size: number; modified: string; refs?: string[] };
+
+export type Stat = {
+  target: string;
+  requests: number;
+  errors: number;
+  tokens_in: number;
+  tokens_out: number;
+  latency_ms: number;
+  ttft_ms?: number;
+  prompt_per_sec?: number;
+  gen_per_sec?: number;
+  last: string;
+};
+
+export type Recipe = {
+  id: string;
+  name: string;
+  version: string;
+  kind: "runner" | "service";
+  description: string;
+  homepage?: string;
+  source: string;
+};

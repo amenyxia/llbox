@@ -16,17 +16,22 @@ import (
 
 // Input is one declared action input.
 type Input struct {
-	Name, Type, Label, Help string
-	Default                 any
-	Min, Max, Step          *float64
-	Options                 []Option
-	Required                bool
+	Name     string   `json:"name"`
+	Type     string   `json:"type"`
+	Label    string   `json:"label,omitempty"`
+	Help     string   `json:"help,omitempty"`
+	Default  any      `json:"default,omitempty"`
+	Min      *float64 `json:"min,omitempty"`
+	Max      *float64 `json:"max,omitempty"`
+	Step     *float64 `json:"step,omitempty"`
+	Options  []Option `json:"options,omitempty"`
+	Required bool     `json:"required,omitempty"`
 }
 
 // Option is one choice of a choice input.
 type Option struct {
-	Value any
-	Label string
+	Value any    `json:"value"`
+	Label string `json:"label,omitempty"`
 }
 
 // HTTP is an http step.

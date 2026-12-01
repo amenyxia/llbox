@@ -1,0 +1,132 @@
+import { useEffect, useState } from "react";
+import { Command } from "cmdk";
+import * as D from "@radix-ui/react-dialog";
+import { useNavigate } from "@tanstack/react-router";
+import { useQueryClient } from "@tanstack/react-query";
+import { Boxes, Cpu, Moon, Play, Sun } from "lucide-react";
+import { toast } from "sonner";
+import { api, errorMessage, seg } from "@/lib/api";
+import { useMe } from "@/lib/auth";
+import { useInstalls, useModels } from "@/lib/queries";
+import { useTheme } from "@/lib/theme";
+import { NAV } from "./shell";
+
+export function useCommandPalette() {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() === "k" && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        setOpen((o) => !o);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  return { open, setOpen };
+}
+
+const item =
+  "flex h-9 cursor-default items-center gap-2.5 rounded-lg px-2.5 text-[13.5px] text-fg data-[selected=true]:bg-raised [&_svg]:size-4 [&_svg]:text-muted";
+const group = "px-1 [&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-faint [&_[cmdk-group-heading]]:uppercase";
+
+export function CommandPalette({ state }: { state: { open: boolean; setOpen: (v: boolean) => void } }) {
+  const { can } = useMe();
+  const nav = useNavigate();
+  const qc = useQueryClient();
+  const [, setTheme] = useTheme();
+  const models = useModels();
+  const installs = useInstalls();
+  const go = (to: string) => {
+    state.setOpen(false);
+    nav({ to });
+  };
+  const run = (fn: () => void) => {
+    state.setOpen(false);
+    fn();
+  };
+  return (
+    <D.Root open={state.open} onOpenChange={state.setOpen}>
+      <D.Portal>
+        <D.Overlay className="fixed inset-0 z-50 bg-black/30 backdrop-blur-[2px]" />
+        <D.Content className="fixed top-[12vh] left-1/2 z-50 w-[calc(100vw-2rem)] max-w-xl -translate-x-1/2 overflow-hidden rounded-2xl border border-line bg-surface shadow-pop animate-in">
+          <D.Title className="sr-only">Command palette</D.Title>
+          <D.Description className="sr-only">Search pages, models and engines</D.Description>
+          <Command loop>
+            <Command.Input
+              autoFocus
+              placeholder="Type a page, model or command…"
+              className="h-12 w-full border-b border-line bg-transparent px-4 text-[15px] outline-none placeholder:text-faint"
+            />
+            <Command.List className="max-h-[60vh] overflow-y-auto p-1.5">
+              <Command.Empty className="py-8 text-center text-[13px] text-muted">No matches.</Command.Empty>
+              <Command.Group heading="Go to" className={group}>
+                {NAV.flatMap((g) => g.items)
+                  .filter((it) => !it.cap || can(it.cap))
+                  .map((it) => (
+                    <Command.Item key={it.to} value={`go ${it.label}`} onSelect={() => go(it.to)} className={item}>
+                      {it.icon}
+                      {it.label}
+                    </Command.Item>
+                  ))}
+              </Command.Group>
+              {can("models.read") && models.data?.length ? (
+                <Command.Group heading="Models" className={group}>
+                  {models.data.map((m) => (
+                    <Command.Item key={m.id} value={`model ${m.id} ${m.name}`} onSelect={() => go(`/models/${seg(m.id)}`)} className={item}>
+                      <Boxes />
+                      <span className="flex-1 truncate">{m.name}</span>
+                      <span className="text-xs text-faint">{m.install_id}</span>
+                    </Command.Item>
+                  ))}
+                  {can("models.load")
+                    ? models.data.map((m) => (
+                        <Command.Item
+                          key={"load" + m.id}
+                          value={`load ${m.id} ${m.name}`}
+                          onSelect={() =>
+                            run(() =>
+                              toast.promise(api.post(`/models/${seg(m.id)}/start`), {
+                                loading: `Loading ${m.name}…`,
+                                success: () => {
+                                  qc.invalidateQueries({ queryKey: ["instances"] });
+                                  return `${m.name} is loading`;
+                                },
+                                error: (e) => errorMessage(e),
+                              }),
+                            )
+                          }
+                          className={item}
+                        >
+                          <Play />
+                          Load {m.name}
+                        </Command.Item>
+                      ))
+                    : null}
+                </Command.Group>
+              ) : null}
+              {can("installs.read") && installs.data?.length ? (
+                <Command.Group heading="Engines" className={group}>
+                  {installs.data.map((i) => (
+                    <Command.Item key={i.id} value={`engine ${i.id} ${i.name}`} onSelect={() => go(`/engines/${seg(i.id)}`)} className={item}>
+                      <Cpu />
+                      {i.name} <span className="text-xs text-faint">{i.id}</span>
+                    </Command.Item>
+                  ))}
+                </Command.Group>
+              ) : null}
+              <Command.Group heading="Appearance" className={group}>
+                <Command.Item value="theme light" onSelect={() => run(() => setTheme("light"))} className={item}>
+                  <Sun /> Light theme
+                </Command.Item>
+                <Command.Item value="theme dark" onSelect={() => run(() => setTheme("dark"))} className={item}>
+                  <Moon /> Dark theme
+                </Command.Item>
+              </Command.Group>
+            </Command.List>
+          </Command>
+        </D.Content>
+      </D.Portal>
+    </D.Root>
+  );
+}

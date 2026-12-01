@@ -1,0 +1,85 @@
+import { useEffect } from "react";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+
+// Live updates: one EventSource for the whole app. Each event type
+// invalidates the queries that show it, so screens refresh themselves.
+// Type prefix → query key prefixes to refresh.
+const invalidates: Record<string, string[][]> = {
+  "task.": [["tasks"], ["task"]],
+  "install.": [["installs"], ["install"]],
+  "instance.": [["instances"], ["scheduler"], ["status"]],
+  "sched.": [["scheduler"], ["instances"]],
+  "account.": [["accounts"]],
+  "key.": [["keys"]],
+};
+
+type Listener = (type: string, data: unknown) => void;
+const listeners = new Set<Listener>();
+
+/** Subscribe to raw events (e.g. task progress for a toast). */
+export function onEvent(fn: Listener) {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+
+function refresh(qc: QueryClient, type: string) {
+  for (const [prefix, keys] of Object.entries(invalidates)) {
+    if (type.startsWith(prefix)) for (const k of keys) qc.invalidateQueries({ queryKey: k });
+  }
+}
+
+/** Mount once inside the signed-in app. */
+export function useEventStream() {
+  const qc = useQueryClient();
+  useEffect(() => {
+    let es: EventSource | null = null;
+    let retry = 1000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let closed = false;
+    const pending = new Set<string>();
+    let flush: ReturnType<typeof setTimeout> | undefined;
+
+    const connect = () => {
+      es = new EventSource("/api/v2/stream", { withCredentials: true });
+      es.onopen = () => (retry = 1000);
+      const handle = (ev: MessageEvent) => {
+        let data: unknown = undefined;
+        try {
+          data = JSON.parse(ev.data);
+        } catch {
+          /* ignore */
+        }
+        for (const l of listeners) l(ev.type, data);
+        if (ev.type === "task.log") return; // log lines are for listeners only
+        // Coalesce bursts (task progress) into one refresh per 250 ms.
+        pending.add(ev.type);
+        if (!flush)
+          flush = setTimeout(() => {
+            for (const t of pending) refresh(qc, t);
+            pending.clear();
+            flush = undefined;
+          }, 250);
+      };
+      for (const t of [
+        "task.updated", "task.log", "install.updated", "install.removed", "instance.updated",
+        "sched.plan", "sched.idle", "sched.load_failed",
+        "account.created", "account.updated", "account.deleted", "key.created",
+      ]) es.addEventListener(t, handle as EventListener);
+      es.addEventListener("resync", () => qc.invalidateQueries());
+      es.onmessage = handle;
+      es.onerror = () => {
+        es?.close();
+        if (closed) return;
+        timer = setTimeout(connect, retry);
+        retry = Math.min(retry * 2, 30_000);
+      };
+    };
+    connect();
+    return () => {
+      closed = true;
+      es?.close();
+      clearTimeout(timer);
+      clearTimeout(flush);
+    };
+  }, [qc]);
+}

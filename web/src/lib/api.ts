@@ -1,0 +1,89 @@
+// Thin client for the llbox management API (/api/v2). Cookie sessions carry
+// a CSRF token that must accompany every unsafe request.
+
+export class ApiError extends Error {
+  status: number;
+  code: string;
+  body: unknown;
+  constructor(status: number, code: string, message: string, body?: unknown) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.body = body;
+  }
+}
+
+let csrf = "";
+export function setCsrf(token: string | undefined) {
+  csrf = token ?? "";
+}
+
+type Query = Record<string, string | number | boolean | undefined | null>;
+
+function withQuery(path: string, q?: Query) {
+  if (!q) return path;
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(q)) {
+    if (v !== undefined && v !== null && v !== "") p.set(k, String(v));
+  }
+  const s = p.toString();
+  return s ? `${path}${path.includes("?") ? "&" : "?"}${s}` : path;
+}
+
+let onUnauthorized: (() => void) | null = null;
+/** Called when any request comes back 401 (session ended). */
+export function setUnauthorizedHandler(fn: () => void) {
+  onUnauthorized = fn;
+}
+
+export async function request<T = unknown>(
+  method: string,
+  path: string,
+  opts: { body?: unknown; query?: Query; signal?: AbortSignal; raw?: boolean } = {},
+): Promise<T> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+  if (method !== "GET" && method !== "HEAD" && csrf) headers["X-CSRF-Token"] = csrf;
+  const res = await fetch(withQuery(`/api/v2${path}`, opts.query), {
+    method,
+    headers,
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    credentials: "same-origin",
+    signal: opts.signal,
+  });
+  if (opts.raw && res.ok) return (await res.text()) as T;
+  const text = await res.text();
+  let data: unknown = undefined;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = text;
+    }
+  }
+  if (!res.ok) {
+    const err = (data as { error?: { code?: string; message?: string } })?.error;
+    if (res.status === 401 && path !== "/auth/me" && !path.startsWith("/auth/login")) onUnauthorized?.();
+    throw new ApiError(res.status, err?.code ?? `http_${res.status}`, err?.message ?? res.statusText, data);
+  }
+  return data as T;
+}
+
+export const api = {
+  get: <T = unknown>(path: string, query?: Query, signal?: AbortSignal) => request<T>("GET", path, { query, signal }),
+  post: <T = unknown>(path: string, body?: unknown, query?: Query) => request<T>("POST", path, { body, query }),
+  put: <T = unknown>(path: string, body?: unknown, query?: Query) => request<T>("PUT", path, { body, query }),
+  patch: <T = unknown>(path: string, body?: unknown) => request<T>("PATCH", path, { body }),
+  del: <T = unknown>(path: string) => request<T>("DELETE", path),
+  text: (path: string, query?: Query) => request<string>("GET", path, { query, raw: true }),
+};
+
+/** A readable message for any thrown value. */
+export function errorMessage(e: unknown): string {
+  if (e instanceof ApiError) return e.message || `Request failed (${e.status})`;
+  if (e instanceof Error) return e.message;
+  return String(e);
+}
+
+/** Encode one path segment (ids may contain ':' '+' '/'). */
+export const seg = (s: string) => encodeURIComponent(s);

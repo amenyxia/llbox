@@ -1,0 +1,312 @@
+import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { ArrowLeft, FileText, FolderSearch, ListChecks, RefreshCw, Settings2, StickyNote, Trash2, FlaskConical } from "lucide-react";
+import { toast } from "sonner";
+import { ApiError, api, errorMessage, seg } from "@/lib/api";
+import { useCan } from "@/lib/auth";
+import type { Model, Plan } from "@/lib/types";
+import { formatDate } from "@/lib/utils";
+import { PromptTester } from "@/components/prompt-tester";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardBody, CardHeader } from "@/components/ui/card";
+import { Confirm } from "@/components/ui/dialog";
+import { Field, Input, Textarea } from "@/components/ui/input";
+import { Empty, Skeleton } from "@/components/ui/misc";
+import { Select } from "@/components/ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { LoadButton, StateBadge, useModelRun } from "./common";
+import { FilePicker, guessRole, roleOptions, type FileRole, type PickedFile } from "./file-picker";
+import { ParamsEditor } from "./params-editor";
+import { PlanView } from "./plan-view";
+
+function PlanTab({ id }: { id: string }) {
+  const q = useQuery({
+    queryKey: ["scheduler", "plan", id],
+    queryFn: () => api.post<Plan>("/scheduler/plan", { model_id: id }),
+  });
+  return (
+    <Card>
+      <CardHeader
+        title="What happens if this model is loaded now?"
+        description="A dry run: nothing is started or stopped. llbox checks what's in memory and what this model needs."
+        actions={
+          <Button size="sm" variant="outline" loading={q.isFetching} onClick={() => q.refetch()}>
+            <RefreshCw /> Check again
+          </Button>
+        }
+      />
+      <CardBody>
+        {q.isLoading ? <Skeleton className="h-40" /> : q.isError ? <p className="text-[13px] text-bad">{errorMessage(q.error)}</p> : q.data ? <PlanView plan={q.data} /> : null}
+      </CardBody>
+    </Card>
+  );
+}
+
+function FilesTab({ model }: { model: Model }) {
+  const qc = useQueryClient();
+  const canEdit = useCan("models.edit");
+  const [files, setFiles] = useState<PickedFile[]>(model.files);
+  const [browse, setBrowse] = useState(false);
+  useEffect(() => setFiles(model.files), [model.files, model.updated_at]);
+  const usage = useQuery({ queryKey: ["files", "usage"], queryFn: () => api.get<{ missing: Record<string, string[]> }>("/files/usage") });
+  const missing = usage.data?.missing ?? {};
+  const dirty = JSON.stringify(files) !== JSON.stringify(model.files);
+  const save = useMutation({
+    mutationFn: () => api.patch(`/models/${seg(model.id)}`, { files }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["models"] });
+      qc.invalidateQueries({ queryKey: ["files"] });
+      toast.success("Files saved", { description: "They apply the next time the model loads." });
+    },
+    onError: (e) => toast.error("Couldn't save the files", { description: errorMessage(e) }),
+  });
+  return (
+    <Card>
+      <CardHeader
+        title="Model files"
+        description="The main file is the model itself. A vision file (mmproj) lets it understand images. Paths are relative to your models folder."
+        actions={
+          canEdit ? (
+            <Button size="sm" variant="outline" onClick={() => setBrowse((b) => !b)}>
+              <FolderSearch /> {browse ? "Hide browser" : "Browse files"}
+            </Button>
+          ) : undefined
+        }
+      />
+      <CardBody className="space-y-2">
+        {files.length === 0 ? <p className="text-[13px] text-muted">This model has no files yet.</p> : null}
+        {files.map((f, i) => (
+          <div key={i} className="flex flex-wrap items-center gap-2 rounded-xl border border-line px-2.5 py-2">
+            <Input
+              aria-label="File path"
+              value={f.path}
+              disabled={!canEdit}
+              onChange={(e) => setFiles((fs) => fs.map((x, j) => (j === i ? { ...x, path: e.target.value } : x)))}
+              className="h-8 min-w-0 flex-1 basis-56 font-mono text-[12px]"
+            />
+            {missing[f.path] ? <Badge tone="warn">missing on disk</Badge> : null}
+            <div className="w-44">
+              <Select
+                value={f.role}
+                disabled={!canEdit}
+                onChange={(v) => setFiles((fs) => fs.map((x, j) => (j === i ? { ...x, role: v as FileRole } : x)))}
+                options={roleOptions.map((r) => ({ value: r.value, label: r.label, hint: r.hint }))}
+              />
+            </div>
+            {canEdit ? (
+              <Button size="icon-sm" variant="ghost" aria-label={`Remove ${f.path}`} onClick={() => setFiles((fs) => fs.filter((_, j) => j !== i))}>
+                <Trash2 />
+              </Button>
+            ) : null}
+          </div>
+        ))}
+        {browse ? <FilePicker picked={files.map((f) => f.path)} onPick={(path) => setFiles((fs) => [...fs, { path, role: guessRole(path) }])} /> : null}
+        {canEdit ? (
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="ghost" disabled={!dirty} onClick={() => setFiles(model.files)}>
+              Discard
+            </Button>
+            <Button variant="primary" loading={save.isPending} disabled={!dirty || files.some((f) => !f.path.trim())} onClick={() => save.mutate()}>
+              Save files
+            </Button>
+          </div>
+        ) : null}
+      </CardBody>
+    </Card>
+  );
+}
+
+function DetailsTab({ model }: { model: Model }) {
+  const qc = useQueryClient();
+  const canEdit = useCan("models.edit");
+  const [name, setName] = useState(model.name);
+  const [family, setFamily] = useState(model.family);
+  const [tags, setTags] = useState(model.tags.join(", "));
+  const [notes, setNotes] = useState(model.notes);
+  useEffect(() => {
+    setName(model.name);
+    setFamily(model.family);
+    setTags(model.tags.join(", "));
+    setNotes(model.notes);
+  }, [model]);
+  const tagList = tags.split(",").map((t) => t.trim()).filter(Boolean);
+  const dirty = name !== model.name || family !== model.family || notes !== model.notes || tagList.join(",") !== model.tags.join(",");
+  const save = useMutation({
+    mutationFn: () => api.patch(`/models/${seg(model.id)}`, { name, family, tags: tagList, notes }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["models"] });
+      toast.success("Details saved");
+    },
+    onError: (e) => toast.error("Couldn't save", { description: errorMessage(e) }),
+  });
+  return (
+    <Card>
+      <CardHeader title="Details" description="How this model is described in lists. These don't change how it runs." />
+      <CardBody className="space-y-4">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Display name" htmlFor="md-name">
+            <Input id="md-name" value={name} onChange={(e) => setName(e.target.value)} disabled={!canEdit} />
+          </Field>
+          <Field label="Family" htmlFor="md-family" help="Models in a family are grouped together and can share settings.">
+            <Input id="md-family" value={family} onChange={(e) => setFamily(e.target.value)} disabled={!canEdit} />
+          </Field>
+        </div>
+        <Field label="Tags" htmlFor="md-tags" help="Comma-separated, e.g. vision, coding, small.">
+          <Input id="md-tags" value={tags} onChange={(e) => setTags(e.target.value)} disabled={!canEdit} />
+        </Field>
+        <Field label="Notes" htmlFor="md-notes" help="Anything worth remembering: where it came from, what it's good at.">
+          <Textarea id="md-notes" value={notes} onChange={(e) => setNotes(e.target.value)} rows={4} disabled={!canEdit} />
+        </Field>
+        <dl className="grid gap-x-6 gap-y-1 text-xs text-muted sm:grid-cols-2">
+          <div>Model id: <span className="font-mono text-fg">{model.id}</span></div>
+          <div>Engine: <span className="text-fg">{model.install_id}</span></div>
+          <div>Created: {formatDate(model.created_at)}</div>
+          <div>Updated: {formatDate(model.updated_at)}</div>
+        </dl>
+        {canEdit ? (
+          <div className="flex justify-end">
+            <Button variant="primary" loading={save.isPending} disabled={!dirty || !name.trim()} onClick={() => save.mutate()}>
+              Save details
+            </Button>
+          </div>
+        ) : null}
+      </CardBody>
+    </Card>
+  );
+}
+
+export function ModelDetailPage({ id }: { id: string }) {
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const canEdit = useCan("models.edit");
+  const canLoad = useCan("models.load");
+  const run = useModelRun(id);
+  const m = useQuery({ queryKey: ["models", "one", id], queryFn: () => api.get<Model>(`/models/${seg(id)}`), retry: false });
+
+  const del = useMutation({
+    mutationFn: () => api.del(`/models/${seg(id)}`),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["models"] });
+      toast.success(`Deleted ${id}`);
+      navigate({ to: "/models" });
+    },
+    onError: (e) => toast.error("Couldn't delete the model", { description: errorMessage(e) }),
+  });
+  const reload = useMutation({
+    mutationFn: async () => {
+      if (run.instance) await api.post(`/instances/${run.instance.id.split("/").map(seg).join("/")}/stop`);
+      await api.post(`/models/${seg(id)}/start`);
+    },
+    onSuccess: () => {
+      toast.success("Reloading with the new settings");
+      qc.invalidateQueries({ queryKey: ["instances"] });
+    },
+    onError: (e) => toast.error("Couldn't reload", { description: errorMessage(e) }),
+  });
+
+  if (m.isLoading) return <Skeleton className="h-64" />;
+  if (m.isError || !m.data) {
+    const notFound = m.error instanceof ApiError && m.error.status === 404;
+    return (
+      <Card>
+        <Empty
+          title={notFound ? "That model doesn't exist" : "Couldn't load the model"}
+          action={
+            <Link to="/models" className="text-[13px] font-medium text-accent hover:underline">
+              Back to models
+            </Link>
+          }
+        >
+          {notFound ? "It may have been deleted." : errorMessage(m.error)}
+        </Empty>
+      </Card>
+    );
+  }
+  const model = m.data;
+  const live = run.state === "loaded" || run.state === "idle";
+  return (
+    <div>
+      <Link to="/models" className="mb-3 inline-flex items-center gap-1 text-[13px] text-muted hover:text-fg">
+        <ArrowLeft className="size-3.5" /> Models
+      </Link>
+      <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="flex flex-wrap items-center gap-2.5 text-xl font-semibold tracking-tight">
+            <span className="truncate">{model.name}</span>
+            <StateBadge state={run.state} />
+          </h1>
+          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted">
+            {model.name !== model.id ? <span className="font-mono">{model.id}</span> : null}
+            <Badge>{model.install_id}</Badge>
+            <span>{model.family}</span>
+            {model.tags.map((t) => (
+              <Badge key={t}>{t}</Badge>
+            ))}
+          </div>
+          {run.state === "failed" && run.instance?.error ? <p className="mt-2 text-[13px] text-bad">{run.instance.error}</p> : null}
+        </div>
+        <div className="flex items-center gap-2">
+          <LoadButton modelId={id} size="md" />
+          {canEdit ? (
+            <Confirm
+              danger
+              title={`Delete ${model.name}?`}
+              description="This removes the model entry and its settings. The downloaded files stay on disk. Apps using this model name will stop working."
+              confirmLabel="Delete model"
+              onConfirm={() => del.mutateAsync()}
+              trigger={
+                <Button variant="outline" aria-label="Delete model">
+                  <Trash2 /> Delete
+                </Button>
+              }
+            />
+          ) : null}
+        </div>
+      </div>
+
+      <Tabs defaultValue="settings">
+        <TabsList className="mb-4">
+          <TabsTrigger value="settings">
+            <Settings2 /> Settings
+          </TabsTrigger>
+          {canLoad ? (
+            <TabsTrigger value="test">
+              <FlaskConical /> Test
+            </TabsTrigger>
+          ) : null}
+          <TabsTrigger value="files">
+            <FileText /> Files
+          </TabsTrigger>
+          <TabsTrigger value="plan">
+            <ListChecks /> Plan
+          </TabsTrigger>
+          <TabsTrigger value="details">
+            <StickyNote /> Details
+          </TabsTrigger>
+        </TabsList>
+        <TabsContent value="settings">
+          <ParamsEditor model={model} reload={{ loaded: live, run: () => reload.mutate(), busy: reload.isPending }} />
+        </TabsContent>
+        <TabsContent value="test">
+          <Card>
+            <CardHeader title="Try it out" description="Send a prompt to this model. If it isn't loaded yet, llbox loads it first (this can take a moment)." />
+            <CardBody>
+              <PromptTester models={[id]} defaultModel={id} />
+            </CardBody>
+          </Card>
+        </TabsContent>
+        <TabsContent value="files">
+          <FilesTab model={model} />
+        </TabsContent>
+        <TabsContent value="plan">
+          <PlanTab id={id} />
+        </TabsContent>
+        <TabsContent value="details">
+          <DetailsTab model={model} />
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}
