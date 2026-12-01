@@ -314,12 +314,22 @@ func (a *API) startModel(w http.ResponseWriter, r *http.Request, _ *auth.Princip
 		a.writeModelsErr(w, err)
 		return
 	}
+	httpx.SetOp(r, "models.start", m.ID)
+	if a.d.Sched != nil {
+		t, err := a.target(ctx, loadRequest{ModelID: m.ID})
+		if err != nil {
+			a.writeSchedErr(w, err)
+			return
+		}
+		wait, force := readLoadOptions(r)
+		a.load(w, r, t, force, wait, a.startFunc(m.InstallID, req))
+		return
+	}
 	x, err := a.d.Engines.Start(ctx, m.InstallID, req)
 	if err != nil {
 		a.writeEngineErr(w, err)
 		return
 	}
-	httpx.SetOp(r, "models.start", m.ID)
 	httpx.WriteJSON(w, http.StatusAccepted, x)
 }
 

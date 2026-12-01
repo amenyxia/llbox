@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -210,6 +211,27 @@ func (a *API) startInstance(w http.ResponseWriter, r *http.Request, _ *auth.Prin
 			return
 		}
 		req.Params = append(req.Params, recipe.Param{Key: p.Key, Value: p.Value})
+	}
+	if a.d.Sched != nil {
+		t, err := a.target(r.Context(), loadRequest{InstallID: r.PathValue("id")})
+		if err != nil {
+			a.writeSchedErr(w, err)
+			return
+		}
+		if req.Model != nil {
+			t.ModelID = req.Model.ID
+			if t.Kind != "runner" {
+				t.ModelID = ""
+			}
+		}
+		if t.Kind == "runner" && t.ModelID == "" {
+			a.writeEngineErr(w, fmt.Errorf("%w: a runner needs a model", engine.ErrBadRequest))
+			return
+		}
+		httpx.SetOp(r, "instances.start", engine.InstanceID(t.InstallID, t.ModelID))
+		wait, force := readLoadOptions(r)
+		a.load(w, r, t, force, wait, a.startFunc(t.InstallID, req))
+		return
 	}
 	x, err := a.d.Engines.Start(r.Context(), r.PathValue("id"), req)
 	if err != nil {

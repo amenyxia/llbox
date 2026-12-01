@@ -36,6 +36,7 @@ import (
 	"github.com/amenyxia/llbox/internal/instance"
 	"github.com/amenyxia/llbox/internal/models"
 	"github.com/amenyxia/llbox/internal/paths"
+	"github.com/amenyxia/llbox/internal/sched"
 	"github.com/amenyxia/llbox/internal/secrets"
 	"github.com/amenyxia/llbox/internal/store"
 	"github.com/amenyxia/llbox/internal/tasks"
@@ -65,6 +66,7 @@ type Node struct {
 	files     *files.Manager
 	models    *models.Store
 	secrets   *secrets.Store
+	sched     *sched.Scheduler
 
 	servers []*http.Server
 	cancel  context.CancelFunc
@@ -153,6 +155,9 @@ func Open(ctx context.Context, dataDir, version string, stderr io.Writer) (*Node
 	if n.secrets, err = secrets.Open(n.db, l.Secret); err != nil {
 		return nil, err
 	}
+	if err := n.openScheduler(ctx); err != nil {
+		return nil, err
+	}
 
 	if needed, err := n.auth.SetupNeeded(ctx); err != nil {
 		return nil, err
@@ -205,8 +210,9 @@ func (n *Node) Start(ctx context.Context) error {
 	})
 	n.servers = []*http.Server{llboxSrv, gatewaySrv}
 
-	n.wg.Add(4)
+	n.wg.Add(5)
 	go func() { defer n.wg.Done(); n.history.Run(ctx) }()
+	go func() { defer n.wg.Done(); n.sched.Run(ctx, 30*time.Second) }()
 	go func() { defer n.wg.Done(); n.housekeeping(ctx) }()
 	go func() { defer n.wg.Done(); n.serve(llboxSrv, llboxLn, "llbox") }()
 	go func() { defer n.wg.Done(); n.serve(gatewaySrv, gatewayLn, "gateway") }()
@@ -244,6 +250,9 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 		Params:    n.paramsCatalog,
 		Secrets:   n.secrets,
 		HF:        hf.NewClient(nil, n.hfToken),
+		Sched:     n.sched,
+		SchedSave: n.saveSchedPolicy,
+		Claims:    n.modelClaims,
 	})
 	mux := http.NewServeMux()
 	mux.Handle("/api/", a)

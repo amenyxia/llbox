@@ -27,6 +27,7 @@ import (
 	"github.com/amenyxia/llbox/internal/installer"
 	"github.com/amenyxia/llbox/internal/models"
 	"github.com/amenyxia/llbox/internal/params"
+	"github.com/amenyxia/llbox/internal/sched"
 	"github.com/amenyxia/llbox/internal/secrets"
 	"github.com/amenyxia/llbox/internal/tasks"
 )
@@ -63,6 +64,11 @@ type Deps struct {
 	Params  func(ctx context.Context, installID string) (*params.Catalog, error)
 	Secrets *secrets.Store
 	HF      *hf.Client
+
+	// Phase 4: scheduling. Optional; without it starts go straight to the engine.
+	Sched     *sched.Scheduler
+	SchedSave func(ctx context.Context, yaml []byte) (*sched.Policy, error) // validate, store, apply
+	Claims    func(ctx context.Context, modelID string) sched.Resources     // estimate for a model
 }
 
 // API is the /api/v2 handler.
@@ -309,6 +315,7 @@ func (a *API) routes() {
 	a.fileRoutes()
 	a.modelRoutes()
 	a.hfRoutes()
+	a.schedRoutes()
 
 	a.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusNotFound, "not_found", "no such endpoint")

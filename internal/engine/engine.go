@@ -113,6 +113,45 @@ func instanceID(installID string, m *Model) string {
 	return installID + "/" + m.ID
 }
 
+// InstanceID returns the id an instance of installID serving modelID ("" for
+// services) has.
+func InstanceID(installID, modelID string) string {
+	if modelID == "" {
+		return installID
+	}
+	return installID + "/" + modelID
+}
+
+// Unfree marks a freed instance as holding its memory again (it reloads on
+// its next request). It is a no-op for instances that aren't freed.
+func (m *Manager) Unfree(id string) error {
+	m.mu.Lock()
+	x, ok := m.instances[id]
+	if !ok {
+		m.mu.Unlock()
+		return ErrNotFound
+	}
+	changed := x.Freed
+	x.Freed = false
+	m.mu.Unlock()
+	if changed {
+		m.publish(x)
+	}
+	return nil
+}
+
+// Meta reports an instance's recipe lifecycle: whether it can free memory
+// without stopping, and its preferred eviction mode.
+func (m *Manager) Meta(id string) (canFree bool, prefer string, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	x, ok := m.instances[id]
+	if !ok {
+		return false, "", ErrNotFound
+	}
+	return x.recipe.Lifecycle.Free.Kind != 0, x.recipe.Lifecycle.Prefer, nil
+}
+
 // Start launches an install. It returns once the process is running; the
 // instance becomes ready (or failed) in the background.
 func (m *Manager) Start(ctx context.Context, installID string, req StartRequest) (*Instance, error) {
