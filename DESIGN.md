@@ -853,7 +853,7 @@ Generic importers only:
 9. ✅ **Mesh & sharing:** descriptors + replication + counters, share codes,
    bundles, catalogs, trust review.
 10. ✅ Default catalog repo with recipes for the owner's current setup (`catalog/`).
-11. **Portable settings:** models-folder-relative paths, macros in settings
+11. ✅ **Portable settings:** models-folder-relative paths, macros in settings
     and `.ini`, Hugging Face references with on-demand downloads, portable
     INI/share paths, path autocomplete, Problems check.
 12. **Console lifecycle:** control socket, `llbox init`, `status`, `link …`,
