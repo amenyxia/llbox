@@ -5,8 +5,8 @@ import { ArrowLeft, FileText, FolderSearch, ListChecks, RefreshCw, Settings2, St
 import { toast } from "sonner";
 import { ApiError, api, errorMessage, seg } from "@/lib/api";
 import { useCan } from "@/lib/auth";
-import type { Model, Plan } from "@/lib/types";
-import { formatDate } from "@/lib/utils";
+import type { Model, ModelCheck, Plan } from "@/lib/types";
+import { formatBytes, formatDate } from "@/lib/utils";
 import { PromptTester } from "@/components/prompt-tester";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,6 +17,7 @@ import { Empty, Skeleton } from "@/components/ui/misc";
 import { Select } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ShareButton } from "../shared/share-dialog";
+import { DownloadBanner, ProblemList, useModelCheck, useModelDownloads } from "./check";
 import { LoadButton, StateBadge, useModelRun } from "./common";
 import { FilePicker, guessRole, roleOptions, type FileRole, type PickedFile } from "./file-picker";
 import { ParamsEditor } from "./params-editor";
@@ -45,14 +46,20 @@ function PlanTab({ id }: { id: string }) {
   );
 }
 
-function FilesTab({ model }: { model: Model }) {
+function FileStatus({ check, path }: { check?: ModelCheck; path: string }) {
+  const f = check?.files.find((x) => x.path === path);
+  if (!f) return null;
+  if (f.present) return <span className="text-xs text-muted tabular">{formatBytes(f.size)}</span>;
+  if (f.source) return <Badge tone="accent">not downloaded</Badge>;
+  return <Badge tone="warn">missing on disk</Badge>;
+}
+
+function FilesTab({ model, check }: { model: Model; check?: ModelCheck }) {
   const qc = useQueryClient();
   const canEdit = useCan("models.edit");
   const [files, setFiles] = useState<PickedFile[]>(model.files);
   const [browse, setBrowse] = useState(false);
   useEffect(() => setFiles(model.files), [model.files, model.updated_at]);
-  const usage = useQuery({ queryKey: ["files", "usage"], queryFn: () => api.get<{ missing: Record<string, string[]> }>("/files/usage") });
-  const missing = usage.data?.missing ?? {};
   const dirty = JSON.stringify(files) !== JSON.stringify(model.files);
   const save = useMutation({
     mutationFn: () => api.patch(`/models/${seg(model.id)}`, { files }),
@@ -67,7 +74,7 @@ function FilesTab({ model }: { model: Model }) {
     <Card>
       <CardHeader
         title="Model files"
-        description="The main file is the model itself. A vision file (mmproj) lets it understand images. Paths are relative to your models folder."
+        description="The main file is the model itself. A vision file (mmproj) lets it understand images. Paths are relative to your models folder; an hf://org/repo/file path downloads from Hugging Face when needed."
         actions={
           canEdit ? (
             <Button size="sm" variant="outline" onClick={() => setBrowse((b) => !b)}>
@@ -82,12 +89,13 @@ function FilesTab({ model }: { model: Model }) {
           <div key={i} className="flex flex-wrap items-center gap-2 rounded-xl border border-line px-2.5 py-2">
             <Input
               aria-label="File path"
-              value={f.path}
+              value={f.source ?? f.path}
+              title={f.source ? `Saved as ${f.path} in your models folder` : undefined}
               disabled={!canEdit}
-              onChange={(e) => setFiles((fs) => fs.map((x, j) => (j === i ? { ...x, path: e.target.value } : x)))}
+              onChange={(e) => setFiles((fs) => fs.map((x, j) => (j === i ? { role: x.role, path: e.target.value } : x)))}
               className="h-8 min-w-0 flex-1 basis-56 font-mono text-[12px]"
             />
-            {missing[f.path] ? <Badge tone="warn">missing on disk</Badge> : null}
+            {JSON.stringify(f) === JSON.stringify(model.files[i]) ? <FileStatus check={check} path={f.path} /> : null}
             <div className="w-44">
               <Select
                 value={f.role}
@@ -185,6 +193,13 @@ export function ModelDetailPage({ id }: { id: string }) {
   const canLoad = useCan("models.load");
   const run = useModelRun(id);
   const m = useQuery({ queryKey: ["models", "one", id], queryFn: () => api.get<Model>(`/models/${seg(id)}`), retry: false });
+  const downloads = useModelDownloads(m.data);
+  const check = useModelCheck(id, downloads.length > 0);
+  // Refresh the file states once downloads finish.
+  const downloading = downloads.length > 0;
+  useEffect(() => {
+    if (!downloading) qc.invalidateQueries({ queryKey: ["models", "check", id] });
+  }, [downloading, qc, id]);
 
   const del = useMutation({
     mutationFn: () => api.del(`/models/${seg(id)}`),
@@ -279,6 +294,9 @@ export function ModelDetailPage({ id }: { id: string }) {
         </div>
       </div>
 
+      <DownloadBanner model={model} check={check.data} downloads={downloads} />
+      {check.data ? <ProblemList problems={check.data.problems} /> : null}
+
       <Tabs defaultValue="settings">
         <TabsList className="mb-4">
           <TabsTrigger value="settings">
@@ -311,7 +329,7 @@ export function ModelDetailPage({ id }: { id: string }) {
           </Card>
         </TabsContent>
         <TabsContent value="files">
-          <FilesTab model={model} />
+          <FilesTab model={model} check={check.data} />
         </TabsContent>
         <TabsContent value="plan">
           <PlanTab id={id} />

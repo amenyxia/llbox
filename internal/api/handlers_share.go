@@ -366,14 +366,11 @@ func (a *API) importModels(w http.ResponseWriter, r *http.Request, _ *auth.Princ
 			Tags: mc.Tags, Notes: mc.Notes,
 		}
 		for _, f := range mc.Files {
-			m.Files = append(m.Files, models.File{Path: f.Name, Role: f.Role})
-			if a.d.Files != nil {
+			mf := models.File{Path: f.Name, Role: f.Role, Source: f.Source()}
+			m.Files = append(m.Files, mf)
+			if a.d.Files != nil && mf.Source == "" {
 				if _, err := a.d.Files.Stat(f.Name); err != nil {
-					hint := ""
-					if f.Repo != "" {
-						hint = " (from " + f.Repo + ")"
-					}
-					warnings = append(warnings, mc.ID+": file "+f.Name+" is not in the models folder yet"+hint)
+					warnings = append(warnings, mc.ID+": file "+f.Name+" is not in the models folder yet")
 				}
 			}
 		}

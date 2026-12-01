@@ -16,6 +16,7 @@ import (
 	"github.com/amenyxia/llbox/internal/auth"
 	"github.com/amenyxia/llbox/internal/engine"
 	"github.com/amenyxia/llbox/internal/httpx"
+	"github.com/amenyxia/llbox/internal/loader"
 	"github.com/amenyxia/llbox/internal/models"
 	"github.com/amenyxia/llbox/internal/protocol"
 	"github.com/amenyxia/llbox/internal/sched"
@@ -267,6 +268,8 @@ func (g *Gateway) writeLoadErr(w http.ResponseWriter, proto string, err error) {
 	case errors.Is(err, context.Canceled):
 	case errors.Is(err, context.DeadlineExceeded):
 		writeProtoOrPlain(w, proto, http.StatusGatewayTimeout, "overloaded_error", "timed out while loading", 0)
+	case errors.Is(err, loader.ErrNotDownloaded):
+		writeProtoOrPlain(w, proto, http.StatusServiceUnavailable, "overloaded_error", "this model's files aren't downloaded on this computer yet; download it from its page in llbox", 0)
 	case errors.As(err, &ve):
 		writeProtoOrPlain(w, proto, http.StatusInternalServerError, "api_error", "it is misconfigured: "+err.Error(), 0)
 	default:

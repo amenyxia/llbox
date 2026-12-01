@@ -175,7 +175,7 @@ function RepoPicker({
   const q = useQuery({ queryKey: ["hf", "files", repo], queryFn: () => api.get<RepoFiles>("/hf/files", { repo }), retry: false });
   const [quant, setQuant] = useState("");
   const [mm, setMm] = useState<Set<string>>(new Set());
-  const [dest, setDest] = useState(repo.split("/").pop() ?? repo);
+  const [dest, setDest] = useState(repo);
   const [highPerf, setHighPerf] = useState(false);
   useEffect(() => {
     setQuant("");
@@ -325,7 +325,9 @@ function ActiveDownload({ job, onAddModel, onOpenFolder, onClose }: { job: Downl
     onAddModel({
       files: job.include.map((p) => {
         const s = shard.exec(p);
-        const path = `${job.dest}/${p}`;
+        // Saved where hf:// references point: keep the source, so the model's
+        // settings work on other computers (which download it themselves).
+        const path = job.dest === job.repo ? `hf://${job.repo}/${p}` : `${job.dest}/${p}`;
         return { path, role: /mmproj/i.test(p) ? "mmproj" : s && s[1] !== "00001" ? "other" : "model" };
       }),
     });

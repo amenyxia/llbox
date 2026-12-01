@@ -12,7 +12,30 @@ import { Field } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 
-type ImportResult = { created: string[]; updated: string[]; warnings: string[] };
+type ImportResult = { created: string[]; updated: string[]; warnings: string[]; needs_download?: string[] };
+
+/** Offer to download the files of imported models now. */
+function DownloadAll({ ids }: { ids: string[] }) {
+  const qc = useQueryClient();
+  const go = useMutation({
+    mutationFn: () => Promise.all(ids.map((id) => api.post(`/models/${seg(id)}/download`))),
+    onSuccess: () => {
+      toast.success("Downloading", { description: "Progress shows on each model's page and under Activity." });
+      setTimeout(() => qc.invalidateQueries({ queryKey: ["tasks"] }), 800);
+    },
+    onError: (e) => toast.error("Couldn't start the downloads", { description: errorMessage(e) }),
+  });
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="text-muted">
+        Not downloaded yet: {ids.join(", ")}. They download when first loaded, or now:
+      </span>
+      <Button size="sm" variant="outline" loading={go.isPending} disabled={go.isSuccess} onClick={() => go.mutate()}>
+        {go.isSuccess ? "Downloading" : "Download all"}
+      </Button>
+    </div>
+  );
+}
 
 export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const installs = useInstalls();
@@ -48,7 +71,7 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
       <DialogContent
         wide
         title="Import models.ini"
-        description="Paste (or load) a llama.cpp router-mode models.ini. Each [section] becomes a model, with its settings."
+        description="Paste (or load) a llama.cpp router-mode models.ini. Each [section] becomes a model, with its settings. Files can be paths in your models folder or Hugging Face references (model = hf://org/repo/file.gguf, or hf-repo = org/repo:Q4_K_M); nothing is downloaded until you ask."
         footer={
           <>
             <Button variant="ghost" onClick={() => onOpenChange(false)}>
@@ -100,6 +123,7 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
               </div>
               {result.created.length ? <p className="text-muted">New: {result.created.join(", ")}</p> : null}
               {result.updated.length ? <p className="text-muted">Updated: {result.updated.join(", ")}</p> : null}
+              {result.needs_download?.length ? <DownloadAll ids={result.needs_download} /> : null}
               {result.warnings.map((w, i) => (
                 <p key={i} className="text-warn">
                   {w}

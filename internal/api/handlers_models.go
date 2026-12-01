@@ -3,10 +3,13 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/amenyxia/llbox/internal/auth"
+	"github.com/amenyxia/llbox/internal/hf"
 	"github.com/amenyxia/llbox/internal/httpx"
 	"github.com/amenyxia/llbox/internal/loader"
 	"github.com/amenyxia/llbox/internal/models"
@@ -28,6 +31,8 @@ func (a *API) modelRoutes() {
 	a.handle("DELETE /api/v2/models/{id}", "models.delete", auth.ModelsEdit, a.deleteModel)
 	a.handle("GET /api/v2/models/{id}/effective", "models.effective", auth.ModelsRead, a.effectiveModel)
 	a.handle("POST /api/v2/models/{id}/start", "models.start", auth.ModelsLoad, a.startModel)
+	a.handle("GET /api/v2/models/{id}/check", "models.check", auth.ModelsRead, a.checkModel)
+	a.handle("POST /api/v2/models/{id}/download", "models.download", auth.ModelsLoad, a.downloadModel)
 	if a.d.Loader != nil {
 		a.handle("POST /api/v2/models/{id}/prompt", "models.prompt", auth.ModelsLoad, a.promptModel)
 	}
@@ -52,6 +57,10 @@ func (a *API) writeModelsErr(w http.ResponseWriter, err error) {
 		httpx.WriteError(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, models.ErrExists):
 		httpx.WriteError(w, http.StatusConflict, "exists", err.Error())
+	case errors.Is(err, loader.ErrNotDownloaded):
+		httpx.WriteError(w, http.StatusConflict, "not_downloaded", err.Error())
+	case errors.Is(err, loader.ErrDownload):
+		httpx.WriteError(w, http.StatusBadGateway, "download_failed", err.Error())
 	default:
 		a.writeEngineErr(w, err)
 	}
@@ -95,10 +104,20 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request, _ *auth.Princip
 		a.writeModelsErr(w, err)
 		return
 	}
-	if list == nil {
-		list = []models.Model{}
+	// needs_download marks models whose files still have to be downloaded.
+	type listed struct {
+		models.Model
+		NeedsDownload bool `json:"needs_download,omitempty"`
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"models": list})
+	out := make([]listed, 0, len(list))
+	for i := range list {
+		l := listed{Model: list[i]}
+		if a.d.Loader != nil {
+			l.NeedsDownload = len(a.d.Loader.Missing(&list[i])) > 0
+		}
+		out = append(out, l)
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"models": out})
 }
 
 type modelInput struct {
@@ -253,7 +272,7 @@ func (a *API) startModel(w http.ResponseWriter, r *http.Request, _ *auth.Princip
 		}
 	}
 	wait, force := readLoadOptions(r)
-	job, err := a.d.Loader.PrepareModel(r.Context(), r.PathValue("id"), loader.Options{Profile: in.Profile, Params: in.Params, Force: force})
+	job, err := a.d.Loader.PrepareModel(r.Context(), r.PathValue("id"), loader.Options{Profile: in.Profile, Params: in.Params, Force: force, Download: true})
 	if err != nil {
 		a.writeModelsErr(w, err)
 		return
@@ -367,8 +386,140 @@ func (a *API) installParams(w http.ResponseWriter, r *http.Request, _ *auth.Prin
 	httpx.WriteJSON(w, http.StatusOK, cat)
 }
 
+// checkModel reports problems that would stop a model loading and whether
+// its files are on disk.
+func (a *API) checkModel(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	if a.d.Loader == nil {
+		httpx.WriteError(w, http.StatusNotFound, "not_found", "no such endpoint")
+		return
+	}
+	rep, err := a.d.Loader.Check(r.Context(), r.PathValue("id"))
+	if err != nil {
+		a.writeModelsErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, rep)
+}
+
+// downloadModel starts downloading a model's missing files (tasks under
+// Activity) and returns at once.
+func (a *API) downloadModel(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	if a.d.Loader == nil {
+		httpx.WriteError(w, http.StatusNotFound, "not_found", "no such endpoint")
+		return
+	}
+	id := r.PathValue("id")
+	rep, err := a.d.Loader.Check(r.Context(), id)
+	if err != nil {
+		a.writeModelsErr(w, err)
+		return
+	}
+	if !rep.Download {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"started": false})
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 24*time.Hour)
+		defer cancel()
+		if err := a.d.Loader.Download(ctx, id); err != nil {
+			a.log.Warn("model download", "model", id, "err", err)
+		}
+	}()
+	httpx.SetSummary(r, "downloading files for "+id)
+	httpx.WriteJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}
+
+// iniPaths converts paths for INI import/export: relative paths live in the
+// models folder; cat says which settings are paths.
+func (a *API) iniPaths(cat *params.Catalog) *models.Paths {
+	if a.d.Files == nil {
+		return nil
+	}
+	return &models.Paths{
+		IsPath: func(key string) bool {
+			if cat == nil {
+				return false
+			}
+			p, ok := cat.Lookup(key)
+			return ok && p.Type == params.TypePath
+		},
+		Rel: a.d.Files.Rel,
+		Abs: a.d.Files.Abs,
+		HF:  a.resolveHF,
+	}
+}
+
+// resolveHF picks the files llama.cpp's hf-repo ("org/repo[:QUANT]") and
+// hf-file settings mean: the quant's file(s) (all shards; Q4_K_M by default,
+// like llama.cpp), plus a multimodal projector when the repo has one.
+func (a *API) resolveHF(ctx context.Context, repoTag, file string) ([]models.File, error) {
+	if a.d.HF == nil {
+		return nil, errors.New("Hugging Face isn't available on this computer")
+	}
+	repo, tag, _ := strings.Cut(repoTag, ":")
+	list, err := a.d.HF.Files(ctx, repo, "")
+	if err != nil {
+		return nil, err
+	}
+	g := hf.GroupGGUF(list)
+	var pick *hf.Quant
+	for i, q := range g.Quants {
+		switch {
+		case file != "":
+			for _, f := range q.Files {
+				if f.Path == file {
+					pick = &g.Quants[i]
+				}
+			}
+		case tag != "" && strings.EqualFold(q.Name, tag):
+			pick = &g.Quants[i]
+		case tag == "" && q.Name == "Q4_K_M":
+			pick = &g.Quants[i]
+		}
+	}
+	if pick == nil && tag == "" && file == "" && len(g.Quants) > 0 {
+		pick = &g.Quants[0]
+	}
+	if pick == nil {
+		want := tag
+		if file != "" {
+			want = file
+		}
+		return nil, fmt.Errorf("no GGUF file matching %q in the repository", want)
+	}
+	src := func(p string) string { return models.HFSource{Repo: repo, File: p}.String() }
+	var out []models.File
+	for i, f := range pick.Files {
+		role := models.RoleOther
+		if i == 0 {
+			role = models.RoleModel
+		}
+		out = append(out, models.File{Source: src(f.Path), Role: role})
+	}
+	if len(g.MMProj) > 0 {
+		mm := g.MMProj[0]
+		for _, f := range g.MMProj {
+			if strings.Contains(strings.ToUpper(f.Path), "F16") {
+				mm = f
+				break
+			}
+		}
+		out = append(out, models.File{Source: src(mm.Path), Role: models.RoleMMProj})
+	}
+	return out, nil
+}
+
 func (a *API) exportINI(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
-	data, err := a.d.Models.ExportINI(r.Context(), r.PathValue("id"))
+	var paths *models.Paths
+	if truthy(r.URL.Query().Get("absolute")) {
+		cat, err := a.catalogFor(r.Context(), r.PathValue("id"))
+		if err != nil {
+			a.writeModelsErr(w, err)
+			return
+		}
+		paths = a.iniPaths(cat)
+	}
+	data, err := a.d.Models.ExportINI(r.Context(), r.PathValue("id"), paths)
 	if err != nil {
 		a.writeModelsErr(w, err)
 		return
@@ -399,13 +550,23 @@ func (a *API) importINI(w http.ResponseWriter, r *http.Request, _ *auth.Principa
 		a.writeModelsErr(w, err)
 		return
 	}
-	res, err := a.d.Models.ImportINI(ctx, id, []byte(in.INI), canon(cat), in.Replace)
+	res, err := a.d.Models.ImportINI(ctx, id, []byte(in.INI), canon(cat), in.Replace, a.iniPaths(cat))
 	if err != nil {
 		a.writeModelsErr(w, err)
 		return
 	}
 	httpx.SetSummary(r, "imported models.ini")
+	// Importing never downloads; say which models still need their files.
+	needs := []string{}
+	if a.d.Loader != nil {
+		for _, id := range append(append([]string{}, res.Created...), res.Updated...) {
+			if m, err := a.d.Models.Get(ctx, id); err == nil && len(a.d.Loader.Missing(m)) > 0 {
+				needs = append(needs, id)
+			}
+		}
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"created": nonNil(res.Created), "updated": nonNil(res.Updated), "warnings": nonNil(res.Warnings),
+		"needs_download": needs,
 	})
 }

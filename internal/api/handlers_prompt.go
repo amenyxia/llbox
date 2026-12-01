@@ -44,7 +44,7 @@ type promptResult struct {
 
 // runPrompt loads a model and sends one chat request straight to it.
 func (a *API) runPrompt(ctx context.Context, modelID, system, prompt string, maxTokens int, temperature *float64) (*promptResult, error) {
-	job, err := a.d.Loader.PrepareModel(ctx, modelID, loader.Options{})
+	job, err := a.d.Loader.PrepareModel(ctx, modelID, loader.Options{Download: true})
 	if err != nil {
 		return nil, err
 	}

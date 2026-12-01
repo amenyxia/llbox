@@ -55,13 +55,42 @@ type ModelConfig struct {
 	Notes  string            `json:"notes,omitempty" yaml:"notes,omitempty"`
 }
 
-// FileRef names a model file. Name is always a base name; Repo/File give the
-// Hugging Face origin when known so the importer can offer to download it.
+// FileRef names a model file: its place inside the models folder (relative,
+// never absolute). Repo/File(/Revision) give its Hugging Face origin when
+// known, so the importer's copy downloads it on demand.
 type FileRef struct {
-	Name string `json:"name" yaml:"name"`
-	Role string `json:"role" yaml:"role"` // model | mmproj | draft | other
-	Repo string `json:"repo,omitempty" yaml:"repo,omitempty"`
-	File string `json:"file,omitempty" yaml:"file,omitempty"`
+	Name     string `json:"name" yaml:"name"`
+	Role     string `json:"role" yaml:"role"` // model | mmproj | draft | other
+	Repo     string `json:"repo,omitempty" yaml:"repo,omitempty"`
+	File     string `json:"file,omitempty" yaml:"file,omitempty"`
+	Revision string `json:"revision,omitempty" yaml:"revision,omitempty"`
+}
+
+// Source is the hf:// reference of a file with a Hugging Face origin ("" if
+// none or invalid).
+func (f FileRef) Source() string {
+	if f.Repo == "" || f.File == "" {
+		return ""
+	}
+	src := models.HFSource{Repo: f.Repo, Revision: f.Revision, File: f.File}
+	if src.Validate() != nil {
+		return ""
+	}
+	return src.String()
+}
+
+// relPath reports whether s is a plain relative path (no "..", no
+// backslashes, not absolute).
+func relPath(s string) bool {
+	if s == "" || strings.ContainsAny(s, `\`) || IsAbsPath(s) || strings.HasPrefix(s, "/") {
+		return false
+	}
+	for _, seg := range strings.Split(s, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 // Validate checks structure and bounds. It does not need the recipe to be
@@ -153,8 +182,8 @@ func (m *ModelConfig) validate() error {
 		return errors.New("too many files")
 	}
 	for _, f := range m.Files {
-		if f.Name == "" || len(f.Name) > 512 || strings.ContainsAny(f.Name+f.Repo+f.File, "\r\n\x00") ||
-			strings.ContainsAny(f.Name, `/\`) {
+		if f.Name == "" || len(f.Name) > 512 || strings.ContainsAny(f.Name+f.Repo+f.File+f.Revision, "\r\n\x00") ||
+			!relPath(f.Name) {
 			return fmt.Errorf("invalid file name %q", f.Name)
 		}
 		switch f.Role {
@@ -162,7 +191,7 @@ func (m *ModelConfig) validate() error {
 		default:
 			return fmt.Errorf("file %q: invalid role %q", f.Name, f.Role)
 		}
-		if len(f.Repo) > 256 || len(f.File) > 512 {
+		if len(f.Repo) > 256 || len(f.File) > 512 || len(f.Revision) > 64 {
 			return errors.New("file reference too long")
 		}
 	}

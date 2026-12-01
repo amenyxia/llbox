@@ -59,6 +59,7 @@ function ModelRow({ m, showInstall }: { m: Model; showInstall: boolean }) {
           </span>
           {showInstall ? <Badge>{m.install_id}</Badge> : null}
           {vision && !m.tags.includes("vision") ? <Badge tone="accent">vision</Badge> : null}
+          {m.needs_download ? <Badge tone="warn" title="Its files download when it's first loaded, or from its page.">not downloaded</Badge> : null}
           {m.tags.map((t) => (
             <Badge key={t}>{t}</Badge>
           ))}
@@ -119,6 +120,16 @@ export function ModelsPage() {
                   {runners.length ? <MenuLabel>Export models.ini</MenuLabel> : null}
                   {runners.map((r) => (
                     <MenuItem key={r.id} icon={<Download />} onSelect={() => window.open(`/api/v2/installs/${encodeURIComponent(r.id)}/models.ini`, "_self")}>
+                      {r.name}
+                    </MenuItem>
+                  ))}
+                  {runners.length ? <MenuLabel>Export for llama-server (this computer's paths)</MenuLabel> : null}
+                  {runners.map((r) => (
+                    <MenuItem
+                      key={r.id + "-abs"}
+                      icon={<Download />}
+                      onSelect={() => window.open(`/api/v2/installs/${encodeURIComponent(r.id)}/models.ini?absolute=1`, "_self")}
+                    >
                       {r.name}
                     </MenuItem>
                   ))}

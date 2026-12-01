@@ -212,8 +212,10 @@ Cached, re-detectable from the UI.
 
 The **models folder** is the single place for everything a model needs —
 weights, mmproj/draft files, LoRA adapters, chat templates, grammars — in
-any subfolders. Copying that folder plus a share code (or `models.ini`)
-reproduces a setup on another machine.
+any subfolders. Settings refer to files by their place in that folder, so
+a share code or `models.ini` works on another machine once its files are
+downloaded there (from Hugging Face, as the share records) — files
+themselves are never shared or copied by llbox.
 
 - **Relative paths everywhere:** a relative path in a model's files or in
   any `path`-type setting (LoRA, chat template file, …) means "inside the
@@ -227,11 +229,33 @@ reproduces a setup on another machine.
   `${{ model.dir }}/template.jinja`,
   `${{ len(gpus) > 1 ? "layer" : "none" }}`. Evaluated at load time; an
   error is shown as a problem, not a crash.
+- **Hugging Face references:** a model file may be given as
+  `hf://org/repo[@revision]/path/file.gguf` (in the UI, the API, `.ini`,
+  share codes), or in `.ini` with llama.cpp's own `hf-repo = org/repo:QUANT`
+  (+ `hf-file`, `hf-repo-draft`), resolved at import to the exact files (all
+  shards; Q4_K_M by default like llama.cpp; plus an mmproj when the repo has
+  one). The file's place is fixed: `<models>/org/repo[@rev]/path`, so every
+  computer resolves a reference to the same path, and the model remembers
+  the source. Files → Download saves to the same place by default.
+- **When downloads happen** — never behind your back:
+  - *Import* (`.ini`, share codes) never downloads; the result lists models
+    still to download, with "Download all".
+  - *Model page* shows each file as downloaded / not downloaded /
+    downloading (progress), with a **Download** button; the model list
+    marks "not downloaded".
+  - *Loading on purpose* (Load in the UI, the API, MCP, actions) downloads
+    missing files first — before the scheduler plans, so nothing is evicted
+    while it downloads; the plan says "will be downloaded first".
+  - *Gateway requests* never download: an API key can't make the machine
+    fetch gigabytes; it gets "not downloaded on this computer yet".
 - **INI:** import turns absolute paths inside the models folder into
   relative ones (warns about the rest); export is portable by default
-  (relative paths), `?absolute=1` writes paths llama-server can use as is.
-- **Sharing** keeps paths inside the models folder (relative, with
-  subfolders); only paths outside it are reduced to a file name.
+  (`hf://` for files with a source, relative paths otherwise),
+  `?absolute=1` writes paths llama-server can use as is.
+- **Sharing** carries settings, `.ini` and recipes only — never files.
+  Paths inside the models folder stay relative (with subfolders) so the
+  importer can download each file from its Hugging Face source to the same
+  place; paths outside it are reduced to a file name.
 - **Editor help:** path fields autocomplete from the models folder. A
   **Problems** check (`GET /api/v2/models/{id}/check`, also shown on the
   model page and in the list) reports missing files, paths that point
@@ -830,7 +854,8 @@ Generic importers only:
    bundles, catalogs, trust review.
 10. ✅ Default catalog repo with recipes for the owner's current setup (`catalog/`).
 11. **Portable settings:** models-folder-relative paths, macros in settings
-    and `.ini`, portable INI/share paths, path autocomplete, Problems check.
+    and `.ini`, Hugging Face references with on-demand downloads, portable
+    INI/share paths, path autocomplete, Problems check.
 12. **Console lifecycle:** control socket, `llbox init`, `status`, `link …`,
     UI modes (`on/local/off`).
 13. **Addresses:** address lists, per-peer addresses, probing, net-wide

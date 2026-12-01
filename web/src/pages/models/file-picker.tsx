@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/misc";
 
 export type FileRole = "model" | "mmproj" | "draft" | "other";
-export type PickedFile = { path: string; role: FileRole };
+export type PickedFile = { path: string; role: FileRole; source?: string };
 
 export const roleOptions: { value: FileRole; label: string; hint: string }[] = [
   { value: "model", label: "Model", hint: "The main model file" },

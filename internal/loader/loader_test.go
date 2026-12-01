@@ -1,6 +1,7 @@
 package loader
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -41,7 +42,7 @@ func TestStartArgs(t *testing.T) {
 		{Key: "mmproj", Value: "/other.gguf"}, // the model's file wins
 		{Key: "model", Value: "/ignored.gguf"},
 	}
-	req, err := l.StartRequest(m, cat, eff)
+	req, err := l.StartRequest(context.Background(), m, cat, eff)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,9 +70,59 @@ func TestStartRequestMissingFile(t *testing.T) {
 	fm, _ := files.New(t.TempDir())
 	l := New(Deps{Files: fm})
 	m := &models.Model{ID: "gone", Files: []models.File{{Path: "gone/x.gguf", Role: "model"}}}
-	_, err := l.StartRequest(m, nil, nil)
+	_, err := l.StartRequest(context.Background(), m, nil, nil)
 	var ve *models.ValidationError
 	if !errors.As(err, &ve) || !strings.Contains(ve.Message, "gone/x.gguf") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// Relative paths in path settings live in the models folder; macros expand
+// with the model's folder, the models folder and hardware facts.
+func TestSettingMacrosAndRelativePaths(t *testing.T) {
+	dir := t.TempDir()
+	fm, _ := files.New(dir)
+	l := New(Deps{Files: fm})
+	cat, err := catalog.Params("llama-server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(filepath.Join(dir, "qwen"), 0o755)
+	os.WriteFile(filepath.Join(dir, "qwen", "m.gguf"), []byte("gguf"), 0o644)
+	m := &models.Model{ID: "qwen", Files: []models.File{{Path: "qwen/m.gguf", Role: "model"}}}
+	args := func(eff ...models.Effective) (map[string]string, error) {
+		req, err := l.StartRequest(context.Background(), m, cat, eff)
+		out := map[string]string{}
+		for _, p := range req.Params {
+			out[p.Key] = p.Value
+		}
+		return out, err
+	}
+	got, err := args(
+		models.Effective{Key: "lora", Value: "loras/style.gguf"},
+		models.Effective{Key: "chat-template-file", Value: "${{ model.dir }}/t.jinja"},
+		models.Effective{Key: "alias", Value: "${{ model.id }}-x"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(dir, "loras", "style.gguf"); got["lora"] != want {
+		t.Errorf("lora = %q want %q", got["lora"], want)
+	}
+	if want := filepath.Join(dir, "qwen", "t.jinja"); got["chat-template-file"] != want {
+		t.Errorf("template = %q want %q", got["chat-template-file"], want)
+	}
+	if got["alias"] != "qwen-x" {
+		t.Errorf("alias = %q", got["alias"])
+	}
+	if _, err := args(models.Effective{Key: "lora", Value: "../../etc/x"}); err == nil {
+		t.Error("escape from the models folder accepted")
+	}
+	if _, err := args(models.Effective{Key: "alias", Value: "${{ nope( }}"}); err == nil || !strings.Contains(err.Error(), "alias") {
+		t.Errorf("bad macro: %v", err)
+	}
+	// Absolute paths still pass through untouched.
+	if got, _ := args(models.Effective{Key: "lora", Value: "/abs/l.gguf"}); got["lora"] != "/abs/l.gguf" {
+		t.Errorf("abs lora = %q", got["lora"])
 	}
 }

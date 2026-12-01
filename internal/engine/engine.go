@@ -90,10 +90,14 @@ type Manager struct {
 	logDir string
 	log    *slog.Logger
 	http   *http.Client
+	models string // the models folder, ${{ models }} in recipes
 
 	mu        sync.Mutex
 	instances map[string]*Instance
 }
+
+// SetModelsDir sets the models folder recipes see as ${{ models }}.
+func (m *Manager) SetModelsDir(dir string) { m.models = dir }
 
 // New creates a Manager. logDir receives one log file per instance.
 func New(inst *installer.Service, facts *detect.Cache, events Publisher, logDir string, log *slog.Logger) *Manager {
@@ -215,8 +219,13 @@ func (m *Manager) Start(ctx context.Context, installID string, req StartRequest)
 
 	env := installer.Env(m.facts.Get(ctx), in)
 	env["port"] = port
+	env["models"] = m.models
 	if req.Model != nil {
-		env["model"] = map[string]any{"id": req.Model.ID, "path": req.Model.Path}
+		mm := map[string]any{"id": req.Model.ID, "path": req.Model.Path, "file": req.Model.Path, "dir": ""}
+		if req.Model.Path != "" {
+			mm["dir"] = filepath.Dir(req.Model.Path)
+		}
+		env["model"] = mm
 	} else {
 		env["model"] = map[string]any{}
 	}

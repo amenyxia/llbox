@@ -118,9 +118,9 @@ func (a *API) hfFiles(w http.ResponseWriter, r *http.Request, _ *auth.Principal)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"repo": q.Get("repo"), "vram": v, "files": g})
 }
 
-// defaultDest is the folder a repo downloads into: its name, under the
-// models folder ("unsloth/Qwen3-0.6B-GGUF" → "Qwen3-0.6B-GGUF").
-func defaultDest(repo string) string { return path.Base(repo) }
+// defaultDest is the folder a repo downloads into: org/name under the models
+// folder, the same place hf:// references resolve to.
+func defaultDest(repo string) string { return repo }
 
 func (a *API) hfDownload(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
 	var in struct {

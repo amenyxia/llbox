@@ -106,7 +106,20 @@ export type Instance = {
   freed?: boolean;
 };
 
-export type ModelFile = { path: string; role: "model" | "mmproj" | "draft" | "other" };
+export type ModelFile = {
+  path: string;
+  role: "model" | "mmproj" | "draft" | "other";
+  /** hf://org/repo/file — where it downloads from when missing. */
+  source?: string;
+};
+
+export type Problem = { level: "error" | "warning" | "info"; setting?: string; file?: string; message: string };
+export type ModelCheck = {
+  problems: Problem[];
+  files: (ModelFile & { present: boolean; size?: number })[];
+  /** Files are missing that can be downloaded. */
+  download: boolean;
+};
 export type Model = {
   id: string;
   install_id: string;
@@ -118,6 +131,8 @@ export type Model = {
   notes: string;
   created_at: string;
   updated_at: string;
+  /** Listings only: files still have to be downloaded. */
+  needs_download?: boolean;
 };
 
 export type Effective = { key: string; value: string; source: string; overridden?: string[] };

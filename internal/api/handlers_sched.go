@@ -96,7 +96,7 @@ func (e badRequest) Error() string { return string(e) }
 func (a *API) job(ctx context.Context, in loadRequest) (*loader.Job, error) {
 	switch {
 	case in.ModelID != "":
-		return a.d.Loader.PrepareModel(ctx, in.ModelID, loader.Options{})
+		return a.d.Loader.PrepareModel(ctx, in.ModelID, loader.Options{Download: true})
 	case in.InstallID != "":
 		return a.d.Loader.PrepareInstall(ctx, in.InstallID, engine.StartRequest{}, false)
 	}
@@ -149,8 +149,12 @@ func (a *API) load(w http.ResponseWriter, r *http.Request, j *loader.Job, wait b
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"plan": plan, "instance": x})
 		return
 	}
+	timeout := loadTimeout
+	if j.Fetch != nil {
+		timeout += 24 * time.Hour // files to download first
+	}
 	go func() {
-		bg, cancel := context.WithTimeout(context.Background(), loadTimeout)
+		bg, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		if _, _, err := a.d.Loader.Ensure(bg, j); err != nil {
 			a.log.Warn("load failed", "target", j.ID(), "err", err)

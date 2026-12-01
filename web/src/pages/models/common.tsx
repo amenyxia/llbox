@@ -79,7 +79,12 @@ export function useModelControls(modelId: string) {
       setBlocked(null);
       const p = r.plan;
       if (p?.already_loaded) toast.info(`${modelId} is already loaded.`);
-      else toast.success(`Loading ${modelId}`, { description: p?.summary || "It will be ready in a moment." });
+      else {
+        const dl = p?.notes?.find((n) => n.includes("downloaded first"));
+        toast.success(dl ? `Downloading and loading ${modelId}` : `Loading ${modelId}`, {
+          description: [dl, p?.summary || "It will be ready in a moment."].filter(Boolean).join(" "),
+        });
+      }
       refresh();
     },
     onError: (e) => toast.error(`Couldn't load ${modelId}`, { description: errorMessage(e) }),

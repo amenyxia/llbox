@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 )
@@ -100,6 +101,7 @@ type importedModel struct {
 	id     string
 	family string
 	files  map[string]string // role -> path
+	extra  []File            // shards and other files resolved from hf-repo
 	params map[string]string
 }
 
@@ -110,7 +112,91 @@ type importedModel struct {
 // replace=false, existing models are left alone and existing layer keys keep
 // their values; with replace=true they are overwritten (layers are replaced
 // wholesale). The import is atomic.
-func (s *Store) ImportINI(ctx context.Context, installID string, data []byte, cat Canonicalizer, replace bool) (*ImportResult, error) {
+// Paths converts file paths between the stored form (relative to the models
+// folder) and absolute paths, for INI import and export. Nil = no conversion.
+type Paths struct {
+	IsPath func(key string) bool            // a path-type setting
+	Rel    func(abs string) (string, bool)  // absolute → relative, ok if inside the models folder
+	Abs    func(rel string) (string, error) // relative → absolute
+	// HF resolves llama.cpp's hf-repo/hf-file settings ("org/repo:Q4_K_M",
+	// optional file) to the files to download, with sources set: the main
+	// file first (role model), then extra shards (other) and an mmproj.
+	// Nil = not supported here.
+	HF func(ctx context.Context, repo, file string) ([]File, error)
+}
+
+// hfKeys are llama.cpp's Hugging Face settings (long and short names).
+var hfKeys = map[string][]string{
+	"repo":       {"hf-repo", "hf", "hfr"},
+	"file":       {"hf-file", "hff"},
+	"repo-draft": {"hf-repo-draft", "hfd"},
+	"file-draft": {"hf-file-draft", "hffd"},
+}
+
+// takeHF removes llama.cpp's hf-* settings from kv and returns them.
+func takeHF(kv map[string]string) map[string]string {
+	out := map[string]string{}
+	for name, keys := range hfKeys {
+		for _, k := range keys {
+			if v, ok := kv[k]; ok {
+				delete(kv, k)
+				out[name] = strings.TrimSpace(v)
+			}
+		}
+	}
+	return out
+}
+
+// portable rewrites absolute paths inside the models folder as relative
+// ones and warns about those outside it.
+func (p *Paths) portable(where string, key, v string, warns *[]string) string {
+	if p == nil || p.Rel == nil || !filepath.IsAbs(v) {
+		return v
+	}
+	if r, ok := p.Rel(v); ok {
+		return r
+	}
+	*warns = append(*warns, fmt.Sprintf("%s: %s is outside the models folder, so it won't work on other computers", where, key))
+	return v
+}
+
+func (p *Paths) portableParams(where string, kv map[string]string, warns *[]string) {
+	if p == nil || p.IsPath == nil {
+		return
+	}
+	for k, v := range kv {
+		if v != "" && p.IsPath(k) {
+			kv[k] = p.portable(where, k, v, warns)
+		}
+	}
+}
+
+// absolute is the reverse of portable, for INI files used outside llbox.
+func (p *Paths) absolute(key, v string) string {
+	if p == nil || p.Abs == nil || v == "" || filepath.IsAbs(v) || strings.Contains(v, "${{") {
+		return v
+	}
+	if a, err := p.Abs(v); err == nil {
+		return a
+	}
+	return v
+}
+
+func (p *Paths) absoluteParams(kv map[string]string) map[string]string {
+	if p == nil || p.IsPath == nil {
+		return kv
+	}
+	out := make(map[string]string, len(kv))
+	for k, v := range kv {
+		if p.IsPath(k) {
+			v = p.absolute(k, v)
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func (s *Store) ImportINI(ctx context.Context, installID string, data []byte, cat Canonicalizer, replace bool, paths *Paths) (*ImportResult, error) {
 	if strings.TrimSpace(installID) == "" {
 		return nil, &ValidationError{"install_id", "is required"}
 	}
@@ -122,6 +208,7 @@ func (s *Store) ImportINI(ctx context.Context, installID string, data []byte, ca
 	var mods []*importedModel
 	for _, sec := range secs {
 		kvs := settings(sec, cat, &warns)
+		paths.portableParams("["+sec.name+"]", kvs, &warns)
 		switch {
 		case sec.name == "*":
 			install = kvs
@@ -142,16 +229,19 @@ func (s *Store) ImportINI(ctx context.Context, installID string, data []byte, ca
 			for k, v := range kvs {
 				switch {
 				case k == "model":
-					im.files[RoleModel] = v
+					im.files[RoleModel] = paths.portable("["+sec.name+"]", k, v, &warns)
 				case k == "mmproj":
-					im.files[RoleMMProj] = v
+					im.files[RoleMMProj] = paths.portable("["+sec.name+"]", k, v, &warns)
 				case k == "model-draft" || k == "md":
-					im.files[RoleDraft] = v
+					im.files[RoleDraft] = paths.portable("["+sec.name+"]", k, v, &warns)
 				case k == familyKey:
 					im.family = v
 				default:
 					im.params[k] = v
 				}
+			}
+			if hfs := takeHF(im.params); len(hfs) > 0 {
+				im.resolveHF(ctx, paths, hfs, &warns)
 			}
 			if im.files[RoleModel] == "" {
 				warns = append(warns, fmt.Sprintf("[%s]: no model file set", sec.name))
@@ -196,6 +286,7 @@ func (s *Store) ImportINI(ctx context.Context, installID string, data []byte, ca
 					files = append(files, File{Path: p, Role: role})
 				}
 			}
+			files = append(files, im.extra...)
 			existing, err := getModel(ctx, q, im.id)
 			switch {
 			case err == nil && existing.InstallID != installID:
@@ -242,6 +333,40 @@ func (s *Store) ImportINI(ctx context.Context, installID string, data []byte, ca
 	return res, nil
 }
 
+// resolveHF turns llama.cpp's hf-repo/hf-file (and -draft) settings into
+// downloadable files. Files set explicitly win.
+func (im *importedModel) resolveHF(ctx context.Context, paths *Paths, hfs map[string]string, warns *[]string) {
+	where := "[" + im.id + "]"
+	if paths == nil || paths.HF == nil {
+		*warns = append(*warns, where+": hf-repo can't be resolved here; set model = hf://org/repo/file instead")
+		return
+	}
+	add := func(repo, file, role string) {
+		if repo == "" {
+			return
+		}
+		fs, err := paths.HF(ctx, repo, file)
+		if err != nil {
+			*warns = append(*warns, fmt.Sprintf("%s: %s: %v", where, repo, err))
+			return
+		}
+		for i, f := range fs {
+			switch {
+			case i == 0 && im.files[role] == "":
+				im.files[role] = f.Source
+			case i == 0:
+				// an explicit file wins
+			case f.Role == RoleMMProj && role == RoleModel && im.files[RoleMMProj] == "":
+				im.files[RoleMMProj] = f.Source
+			case f.Role == RoleOther:
+				im.extra = append(im.extra, File{Path: f.Source, Role: RoleOther})
+			}
+		}
+	}
+	add(hfs["repo"], hfs["file"], RoleModel)
+	add(hfs["repo-draft"], hfs["file-draft"], RoleDraft)
+}
+
 func writeParams(b *bytes.Buffer, p map[string]string) {
 	keys := make([]string, 0, len(p))
 	for k := range p {
@@ -263,7 +388,10 @@ func writeParams(b *bytes.Buffer, p map[string]string) {
 // is deterministic and the output round-trips through ImportINI. Files with
 // role "other" and additional files of a role already written have no INI
 // form and are omitted.
-func (s *Store) ExportINI(ctx context.Context, installID string) ([]byte, error) {
+//
+// With paths set, relative paths are written as absolute ones (for running
+// llama-server directly); otherwise the file stays portable.
+func (s *Store) ExportINI(ctx context.Context, installID string, paths *Paths) ([]byte, error) {
 	var b bytes.Buffer
 	section := func(name string) {
 		if b.Len() > 0 {
@@ -277,7 +405,7 @@ func (s *Store) ExportINI(ctx context.Context, installID string) ([]byte, error)
 	}
 	if len(inst) > 0 {
 		section("*")
-		writeParams(&b, inst)
+		writeParams(&b, paths.absoluteParams(inst))
 	}
 	prefix := "family:" + installID + "/"
 	rows, err := s.db.QueryContext(ctx, `SELECT scope FROM param_layers WHERE substr(scope, 1, ?) = ? ORDER BY scope`, len(prefix), prefix)
@@ -303,7 +431,7 @@ func (s *Store) ExportINI(ctx context.Context, installID string) ([]byte, error)
 			return nil, err
 		}
 		section("family." + strings.TrimPrefix(sc, prefix))
-		writeParams(&b, p)
+		writeParams(&b, paths.absoluteParams(p))
 	}
 	ms, err := s.List(ctx, installID)
 	if err != nil {
@@ -316,14 +444,18 @@ func (s *Store) ExportINI(ctx context.Context, installID string) ([]byte, error)
 			for _, f := range m.Files {
 				if f.Role == role.role && !done[role.role] {
 					done[role.role] = true
-					fmt.Fprintf(&b, "%s = %s\n", role.key, f.Path)
+					v := paths.absolute(role.key, f.Path)
+					if f.Source != "" && paths == nil {
+						v = f.Source // portable: downloads itself where it's imported
+					}
+					fmt.Fprintf(&b, "%s = %s\n", role.key, v)
 				}
 			}
 		}
 		if m.Family != DefaultFamily(m.ID) {
 			fmt.Fprintf(&b, "%s = %s\n", familyKey, m.Family)
 		}
-		writeParams(&b, m.Params)
+		writeParams(&b, paths.absoluteParams(m.Params))
 	}
 	return b.Bytes(), nil
 }

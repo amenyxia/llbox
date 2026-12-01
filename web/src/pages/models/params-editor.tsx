@@ -30,8 +30,11 @@ function sourceLabel(s: string): string {
 }
 const shortSource = (s: string) => (s.startsWith("profile:") ? `profile ${s.slice(8)}` : s);
 
+/** A value using a macro (${{ … }}) is checked when the model loads. */
+const isMacro = (v: string) => v.includes("${{");
+
 function validate(p: Param, v: string): string | null {
-  if (v === "") return null;
+  if (v === "" || isMacro(v)) return null;
   if (p.type === "int" || p.type === "float") {
     const n = Number(v);
     if (!Number.isFinite(n)) return "Enter a number.";
@@ -57,12 +60,15 @@ function Control({ p, value, onChange, disabled, invalid }: { p: Param; value: s
     return <Select value={value} onChange={onChange} options={opts} disabled={disabled} />;
   }
   const numeric = p.type === "int" || p.type === "float";
+  const listId = p.type === "path" ? `paths-${p.key}` : undefined;
   return (
     <div className="flex items-center gap-2">
       <Input
         aria-label={p.label}
         aria-invalid={invalid}
-        type={numeric ? "number" : "text"}
+        // Text, not number: values may be macros like ${{ … }}.
+        type={numeric && !isMacro(value) ? "number" : "text"}
+        list={listId}
         inputMode={p.type === "int" ? "numeric" : numeric ? "decimal" : undefined}
         min={p.min}
         max={p.max}
@@ -70,10 +76,35 @@ function Control({ p, value, onChange, disabled, invalid }: { p: Param; value: s
         value={value}
         disabled={disabled}
         onChange={(e) => onChange(e.target.value)}
-        className={cn(invalid && "border-bad", p.type === "path" && "font-mono text-[12px]")}
+        className={cn(invalid && "border-bad", (p.type === "path" || isMacro(value)) && "font-mono text-[12px]")}
       />
+      {listId && !disabled ? <PathSuggestions id={listId} value={value} /> : null}
       {p.unit ? <span className="shrink-0 text-xs text-muted">{p.unit}</span> : null}
     </div>
+  );
+}
+
+/**
+ * Suggestions for a path setting: the entries of the models-folder subfolder
+ * being typed ("loras/st" lists "loras/"). Relative paths live in the
+ * models folder, so that's all that's offered.
+ */
+function PathSuggestions({ id, value }: { id: string; value: string }) {
+  const can = useCan("files.read");
+  const dir = value.startsWith("/") || isMacro(value) ? null : value.includes("/") ? value.slice(0, value.lastIndexOf("/")) : "";
+  const q = useQuery({
+    queryKey: ["files", "list", dir],
+    enabled: can && dir != null,
+    queryFn: () => api.get<{ entries: { name: string; path: string; dir: boolean }[] }>("/files", { path: dir ?? "" }),
+    staleTime: 15_000,
+    retry: false,
+  });
+  return (
+    <datalist id={id}>
+      {(q.data?.entries ?? []).map((e) => (
+        <option key={e.path} value={e.dir ? e.path + "/" : e.path} />
+      ))}
+    </datalist>
   );
 }
 

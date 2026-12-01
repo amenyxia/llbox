@@ -93,7 +93,7 @@ func (h *actionHost) Builtin(ctx context.Context, b action.Builtin) (string, err
 		var job *loader.Job
 		var err error
 		if modelID != "" {
-			job, err = n.loader.PrepareModel(ctx, modelID, loader.Options{Profile: b.Args["profile"]})
+			job, err = n.loader.PrepareModel(ctx, modelID, loader.Options{Profile: b.Args["profile"], Download: true})
 		} else {
 			job, err = n.loader.PrepareInstall(ctx, h.installID, engine.StartRequest{}, false)
 		}

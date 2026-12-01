@@ -71,6 +71,7 @@ type Node struct {
 	installer *installer.Service
 	engines   *engine.Manager
 	files     *files.Manager
+	hfClient  *hf.Client
 	models    *models.Store
 	secrets   *secrets.Store
 	sched     *sched.Scheduler
@@ -174,13 +175,15 @@ func Open(ctx context.Context, dataDir, version string, stderr io.Writer) (*Node
 	if n.files, err = files.New(modelsDir); err != nil {
 		return nil, fmt.Errorf("models folder: %w", err)
 	}
+	n.engines.SetModelsDir(n.files.Dir())
 	n.models = models.NewStore(n.db)
 	if n.secrets, err = secrets.Open(n.db, l.Secret); err != nil {
 		return nil, err
 	}
+	n.hfClient = hf.NewClient(nil, n.hfToken)
 	n.loader = loader.New(loader.Deps{
 		Models: n.models, Files: n.files, Installer: n.installer, Engines: n.engines,
-		Facts: n.facts, Params: n.paramsCatalog,
+		Facts: n.facts, Params: n.paramsCatalog, Fetch: n.fetchModelFiles,
 	})
 	if err := n.openScheduler(ctx); err != nil {
 		return nil, err
@@ -300,7 +303,7 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 		Models:     n.models,
 		Params:     n.paramsCatalog,
 		Secrets:    n.secrets,
-		HF:         hf.NewClient(nil, n.hfToken),
+		HF:         n.hfClient,
 		Sched:      n.sched,
 		SchedSave:  n.saveSchedPolicy,
 		Loader:     n.loader,

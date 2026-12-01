@@ -209,7 +209,7 @@ func Sanitize(b *Bundle) []string {
 		}
 		for j := range m.Files {
 			f := &m.Files[j]
-			if strings.ContainsAny(f.Name, `/\`) || IsAbsPath(f.Name) {
+			if !relPath(f.Name) {
 				f.Name = BaseName(f.Name)
 			}
 			if IsAbsPath(f.File) {
@@ -241,15 +241,23 @@ func Sanitize(b *Bundle) []string {
 }
 
 // FromModels converts stored models (and optional profile layers) into
-// bundle form: files become base-name references, then Sanitize is applied
-// by the caller.
+// bundle form: files keep their place in the models folder (absolute paths,
+// which may name the owner, become base names) and their Hugging Face
+// origin; then Sanitize is applied by the caller.
 func FromModels(list []models.Model) []ModelConfig {
 	out := make([]ModelConfig, 0, len(list))
 	for _, m := range list {
 		mc := ModelConfig{ID: m.ID, Name: m.Name, Family: m.Family, Params: m.Params, Tags: m.Tags, Notes: m.Notes}
 		for _, f := range m.Files {
-			if name := BaseName(f.Path); name != "" {
-				mc.Files = append(mc.Files, FileRef{Name: name, Role: f.Role})
+			ref := FileRef{Name: f.Path, Role: f.Role}
+			if !relPath(ref.Name) {
+				ref.Name = BaseName(f.Path)
+			}
+			if src, err := models.ParseHFSource(f.Source); err == nil {
+				ref.Repo, ref.File, ref.Revision = src.Repo, src.File, src.Revision
+			}
+			if ref.Name != "" {
+				mc.Files = append(mc.Files, ref)
 			}
 		}
 		out = append(out, mc)

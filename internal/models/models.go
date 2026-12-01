@@ -57,6 +57,9 @@ const (
 type File struct {
 	Path string `json:"path"` // absolute, or relative to the models dir
 	Role string `json:"role"` // model | mmproj | draft | other
+	// Source, when set, is where the file comes from (hf://…); a missing
+	// file is downloaded from it to Path (its LocalPath) before a load.
+	Source string `json:"source,omitempty"`
 }
 
 // Model is a routable model definition.
@@ -98,7 +101,18 @@ func DefaultFamily(id string) string {
 }
 
 func validateFiles(files []File) error {
-	for i, f := range files {
+	for i := range files {
+		f := &files[i]
+		if f.Source != "" || IsHFRef(f.Path) {
+			if f.Source == "" {
+				f.Source = f.Path
+			}
+			src, err := ParseHFSource(f.Source)
+			if err != nil {
+				return &ValidationError{fmt.Sprintf("files[%d].source", i), err.Error()}
+			}
+			f.Source, f.Path = src.String(), src.LocalPath()
+		}
 		if strings.TrimSpace(f.Path) == "" || strings.ContainsAny(f.Path, "\r\n") {
 			return &ValidationError{fmt.Sprintf("files[%d].path", i), "must be a non-empty single line"}
 		}

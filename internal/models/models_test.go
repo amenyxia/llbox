@@ -258,7 +258,7 @@ func TestResolveAliasCollisionInOneLayer(t *testing.T) {
 func TestImportFixture(t *testing.T) {
 	ctx := context.Background()
 	s := newStore(t)
-	res, err := s.ImportINI(ctx, "llama", fixture(t), testAliases, false)
+	res, err := s.ImportINI(ctx, "llama", fixture(t), testAliases, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +277,7 @@ func TestImportFixture(t *testing.T) {
 	if l.Family != "Laguna" || l.Params["ctx-size"] != "8192" || l.Params["n-gpu-layers"] != "48" || l.Params["split-mode"] != "tensor" || l.Params["spec-type"] != "draft-dflash" {
 		t.Fatalf("laguna = %+v", l)
 	}
-	wantFiles := []File{{"/srv/models/laguna/S-2.1/laguna-s-2.1-Q4_K_M.gguf", "model"}, {"/srv/models/laguna/S-2.1/laguna-s-2.1-DFlash-BF16.gguf", "draft"}}
+	wantFiles := []File{{Path: "/srv/models/laguna/S-2.1/laguna-s-2.1-Q4_K_M.gguf", Role: "model"}, {Path: "/srv/models/laguna/S-2.1/laguna-s-2.1-DFlash-BF16.gguf", Role: "draft"}}
 	if !reflect.DeepEqual(l.Files, wantFiles) {
 		t.Fatalf("files = %+v", l.Files)
 	}
@@ -326,7 +326,7 @@ func TestImportEdgeCases(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newStore(t)
-			res, err := s.ImportINI(ctx, "i", []byte(tc.ini), nil, false)
+			res, err := s.ImportINI(ctx, "i", []byte(tc.ini), nil, false, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -342,7 +342,7 @@ func TestImportEdgeCases(t *testing.T) {
 		})
 	}
 	s := newStore(t)
-	s.ImportINI(ctx, "i", []byte("[a]\nmodel = /x\nchat-template-kwargs = {\"a\":\"b=c\"}\n"), nil, false)
+	s.ImportINI(ctx, "i", []byte("[a]\nmodel = /x\nchat-template-kwargs = {\"a\":\"b=c\"}\n"), nil, false, nil)
 	if m, _ := s.Get(ctx, "a"); m.Params["chat-template-kwargs"] != `{"a":"b=c"}` {
 		t.Fatalf("verbatim: %q", m.Params["chat-template-kwargs"])
 	}
@@ -355,7 +355,7 @@ func TestImportReplace(t *testing.T) {
 	s.Create(ctx, Model{ID: "Gemma4-12B", InstallID: "other"})
 	s.SetLayer(ctx, "install:llama", map[string]string{"flash-attn": "false", "extra": "1"})
 
-	res, err := s.ImportINI(ctx, "llama", fixture(t), testAliases, false)
+	res, err := s.ImportINI(ctx, "llama", fixture(t), testAliases, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,7 +373,7 @@ func TestImportReplace(t *testing.T) {
 		t.Fatalf("merged layer = %v", inst)
 	}
 
-	res, err = s.ImportINI(ctx, "llama", fixture(t), testAliases, true)
+	res, err = s.ImportINI(ctx, "llama", fixture(t), testAliases, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,7 +390,7 @@ func TestImportReplace(t *testing.T) {
 	if g, _ := s.Get(ctx, "Gemma4-12B"); g.InstallID != "other" {
 		t.Fatal("other install's model touched")
 	}
-	if _, err := s.ImportINI(ctx, "", nil, nil, false); err == nil {
+	if _, err := s.ImportINI(ctx, "", nil, nil, false, nil); err == nil {
 		t.Fatal("empty install accepted")
 	}
 }
@@ -398,13 +398,13 @@ func TestImportReplace(t *testing.T) {
 func TestExportRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	s := newStore(t)
-	if _, err := s.ImportINI(ctx, "llama", fixture(t), testAliases, false); err != nil {
+	if _, err := s.ImportINI(ctx, "llama", fixture(t), testAliases, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	// A model whose family is not the ID default must survive too.
-	s.Create(ctx, Model{ID: "Custom-1", InstallID: "llama", Family: "Special", Files: []File{{"rel/x.gguf", "model"}}})
+	s.Create(ctx, Model{ID: "Custom-1", InstallID: "llama", Family: "Special", Files: []File{{Path: "rel/x.gguf", Role: "model"}}})
 	s.SetLayer(ctx, "family:llama/Special", map[string]string{"temp": "0.1"})
-	out1, err := s.ExportINI(ctx, "llama")
+	out1, err := s.ExportINI(ctx, "llama", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,20 +422,20 @@ func TestExportRoundTrip(t *testing.T) {
 	if strings.Contains(text, "[family.Gemma4]") {
 		t.Fatal("unexpected family section")
 	}
-	out2, _ := s.ExportINI(ctx, "llama")
+	out2, _ := s.ExportINI(ctx, "llama", nil)
 	if !bytes_equal(out1, out2) {
 		t.Fatal("export not deterministic")
 	}
 
 	s2 := newStore(t)
-	res, err := s2.ImportINI(ctx, "llama", out1, nil, false)
+	res, err := s2.ImportINI(ctx, "llama", out1, nil, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(res.Warnings) != 0 || len(res.Created) != 8 {
 		t.Fatalf("reimport: %+v", res)
 	}
-	out3, _ := s2.ExportINI(ctx, "llama")
+	out3, _ := s2.ExportINI(ctx, "llama", nil)
 	if !bytes_equal(out1, out3) {
 		t.Fatalf("round trip differs:\n--- first\n%s\n--- second\n%s", out1, out3)
 	}
@@ -448,7 +448,7 @@ func TestExportRoundTrip(t *testing.T) {
 		}
 	}
 	// Other installs are not exported.
-	if o, _ := s.ExportINI(ctx, "nothing"); len(o) != 0 {
+	if o, _ := s.ExportINI(ctx, "nothing", nil); len(o) != 0 {
 		t.Fatalf("empty install export = %q", o)
 	}
 }
