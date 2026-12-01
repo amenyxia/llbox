@@ -208,6 +208,36 @@ Cached, re-detectable from the UI.
   not a filesystem trick (works on Windows without dev mode).
 - Later: VRAM fit estimate from GGUF metadata (layers, size, ctx, kv type).
 
+### 4.1 One folder, portable settings
+
+The **models folder** is the single place for everything a model needs —
+weights, mmproj/draft files, LoRA adapters, chat templates, grammars — in
+any subfolders. Copying that folder plus a share code (or `models.ini`)
+reproduces a setup on another machine.
+
+- **Relative paths everywhere:** a relative path in a model's files or in
+  any `path`-type setting (LoRA, chat template file, …) means "inside the
+  models folder". Escaping it (`..`) is refused; absolute paths still work
+  but are flagged as not portable.
+- **Macros:** setting values (global, family, model, profile) and `.ini`
+  values may use the recipe syntax `${{ … }}` with a small environment:
+  `models` (the models folder), `model.id`, `model.file`, `model.dir`
+  (folder of the main file), `install_dir`, and the hardware facts
+  (`gpus`, `os`, `ram`, …). Recipes get `models` too. Examples:
+  `${{ model.dir }}/template.jinja`,
+  `${{ len(gpus) > 1 ? "layer" : "none" }}`. Evaluated at load time; an
+  error is shown as a problem, not a crash.
+- **INI:** import turns absolute paths inside the models folder into
+  relative ones (warns about the rest); export is portable by default
+  (relative paths), `?absolute=1` writes paths llama-server can use as is.
+- **Sharing** keeps paths inside the models folder (relative, with
+  subfolders); only paths outside it are reduced to a file name.
+- **Editor help:** path fields autocomplete from the models folder. A
+  **Problems** check (`GET /api/v2/models/{id}/check`, also shown on the
+  model page and in the list) reports missing files, paths that point
+  nowhere, macro errors, unknown settings and invalid values before a load.
+  The YAML/INI editors mark parse errors on their line.
+
 ## 5. Actions
 
 ```yaml
@@ -635,6 +665,26 @@ for an exposed host.
   registrations, stale locks, port conflicts, data-dir permissions, missing
   GPU tooling — and fixes what it can with `--fix`. No predecessor-specific
   cleanup code.
+- **Console lifecycle (no web UI needed):** every basic lifecycle task
+  works from a terminal, over SSH, with plain prompts (no full-screen TUI):
+  - `llbox init` — interactive first-time setup: *basic* (name, the address
+    other computers reach it on — detected LAN addresses offered —, whether
+    the UI is reachable from the network) or *advanced* (ports, trusted
+    proxies, public address, UI mode, data paths). Writes `config.yaml`;
+    every prompt has a flag for scripted installs. `install` offers to run
+    it.
+  - A running node listens on a **control socket** (`<data>/control.sock`,
+    mode 0600; Unix sockets also work on Windows 10+). Whoever can open it
+    already controls the data dir, so it acts as the owner; its actions are
+    logged as "console". Commands that use it: `llbox status`,
+    `llbox link invite [--worker]`, `llbox link join <code>`,
+    `llbox link list | remove <node>`, `llbox ui on | local | off`,
+    `llbox setup-code`.
+- **UI modes** (`ui:` in config, or `llbox ui …`): `on` (default), `local`
+  (web UI + management API only from this machine), `off` (none at all; the
+  mesh port stays open). A node with the UI off is still managed from any
+  member's UI through the mesh, and from the console — so turning every
+  UI off can't lock the owner out.
 - Later: `llbox update` (self-update from releases, verified checksum).
 
 ## 14. Storage, API, live updates
@@ -689,6 +739,49 @@ Every piece of data falls in exactly one class:
 - **UI:** node switcher across your mesh, per-node hardware + live stats in the
   network view, push recipes/bundles between your nodes.
 
+### Members and workers
+
+Two kinds of node, chosen when the pairing code is made:
+
+| | **Member** | **Worker** |
+|---|---|---|
+| For | your own computers | machines you don't fully trust: a rented VPS/GPU box, a friend's machine |
+| Gets | everything replicated (accounts, key hashes, limits, shares, settings) | only the member list (ids, public keys, addresses) |
+| Runs | web UI, management API, MCP, gateway, mesh | **only the mesh port** — no UI, no accounts, no gateway |
+| Accepted from it | sync, API forwarding, gateway forwarding | its own descriptor, and answers to requests members send it |
+| Managed by | itself and other members | members, through the mesh; its console |
+
+- A worker trusts members (it acts on their signed, on-behalf requests and
+  the capabilities they carry); members never trust a worker: its records
+  are ignored, it can't call their APIs, and nothing secret is sent to it.
+- Clients always enter through a member, which authenticates the key,
+  enforces limits, records usage, and forwards to the worker (one hop —
+  small next to inference time; it keeps the worker's attack surface to
+  one signed port).
+- A worker joins from its console: `llbox link join <code>` with a code a
+  member made with "Add a worker". Removing it revokes its key; its installs
+  and files stay on the machine.
+
+### Addresses and routing
+
+- **Addresses:** each node advertises an ordered list (`mesh.addresses`:
+  e.g. LAN, VPN, public). A node may also pin addresses for one specific
+  peer ("reach *workshop* at 10.8.0.3"). Links are **directed**: A reaching B
+  says nothing about B reaching A. Each node probes and remembers which
+  address works for each peer.
+- **Indirect links:** descriptors list which peers a node reaches directly.
+  A request for a node with no direct link goes along the shortest path of
+  *members* (workers never relay). Signatures are end to end (the final node
+  is in the signed `Llbox-To`), relays only add a hop header; max 3 hops,
+  visited list against loops. Replicated records already spread along any
+  path, since every node re-serves the records it holds.
+- **Public address:** one net-wide setting (Settings → Network, replicated),
+  used for share links and the addresses shown to people; any member can
+  serve any share link, so it's usually the one internet-facing node.
+  `network.public_url` in a node's config overrides it for that node.
+- The address a node is reached at by its peers is set in `llbox init`, in
+  the UI (Network → This computer), or in config.
+
 ## 16. Frontend
 
 **Stack:** React 19 · TypeScript · Vite · Tailwind v4 · shadcn/ui (Radix) ·
@@ -736,6 +829,15 @@ Generic importers only:
 9. ✅ **Mesh & sharing:** descriptors + replication + counters, share codes,
    bundles, catalogs, trust review.
 10. ✅ Default catalog repo with recipes for the owner's current setup (`catalog/`).
+11. **Portable settings:** models-folder-relative paths, macros in settings
+    and `.ini`, portable INI/share paths, path autocomplete, Problems check.
+12. **Console lifecycle:** control socket, `llbox init`, `status`, `link …`,
+    UI modes (`on/local/off`).
+13. **Addresses:** address lists, per-peer addresses, probing, net-wide
+    public address.
+14. **Workers:** worker pairing, filtered replication, member-only trust,
+    worker management through the mesh.
+15. **Indirect links:** reachability in descriptors, relaying over members.
 
 ## 19. Testing strategy
 
