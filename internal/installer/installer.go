@@ -56,8 +56,13 @@ type Lock struct {
 	Git        *GitLock       `json:"git,omitempty"`
 	Release    *ReleaseLock   `json:"release,omitempty"`
 	Binary     string         `json:"binary"` // path relative to the install dir
-	Facts      FactsSnapshot  `json:"facts"`
-	At         time.Time      `json:"at"`
+	// Catalog and CatalogSHA256 record where a catalog install came from
+	// (index URL and the recipe file's sha256) so "update available" can
+	// compare against the catalog's current version.
+	Catalog       string        `json:"catalog,omitempty"`
+	CatalogSHA256 string        `json:"catalog_sha256,omitempty"`
+	Facts         FactsSnapshot `json:"facts"`
+	At            time.Time     `json:"at"`
 }
 
 // FactsSnapshot is the subset of hardware facts that shaped the build.
@@ -74,7 +79,7 @@ type Install struct {
 	RecipeID      string         `json:"recipe_id"`
 	RecipeVersion string         `json:"recipe_version"`
 	RecipeHash    string         `json:"recipe_hash"`
-	RecipeSource  string         `json:"recipe_source"` // builtin | import
+	RecipeSource  string         `json:"recipe_source"` // builtin | import | catalog
 	Name          string         `json:"name"`
 	Kind          string         `json:"kind"`
 	Inputs        map[string]any `json:"inputs"`
@@ -96,6 +101,11 @@ func (in *Install) Recipe() (*recipe.Recipe, error) { return recipe.Parse(in.rec
 type Ref struct {
 	RecipeID string
 	Source   []byte
+	// Catalog and CatalogSHA256 mark Source as fetched from a remote
+	// catalog (index URL; sha256 of the recipe file): the install is
+	// recorded as source "catalog" instead of "import".
+	Catalog       string
+	CatalogSHA256 string
 }
 
 // Publisher receives install events.
@@ -152,6 +162,9 @@ func (s *Service) resolveRef(ref Ref) (*recipe.Recipe, string, error) {
 			return nil, "", errors.New("recipe is larger than 1 MiB")
 		}
 		r, err := recipe.Parse(ref.Source)
+		if ref.Catalog != "" {
+			return r, "catalog", err
+		}
 		return r, "import", err
 	default:
 		return nil, "", errors.New("no recipe given")
@@ -260,6 +273,9 @@ func (s *Service) Start(ctx context.Context, ref Ref, given map[string]any, id s
 	t := s.d.Tasks.Start("install", "Install "+r.Name, id, func(run *tasks.Run) error {
 		defer s.release(id)
 		lock, err := s.build(run, r, plan, values, dir, false, nil)
+		if lock != nil {
+			lock.Catalog, lock.CatalogSHA256 = ref.Catalog, ref.CatalogSHA256
+		}
 		return s.finish(id, lock, err)
 	})
 	_, _ = s.d.DB.ExecContext(ctx, `UPDATE installs SET task_id=? WHERE id=?`, t.ID, id)
@@ -293,6 +309,9 @@ func (s *Service) Update(ctx context.Context, id string) (*tasks.Task, error) {
 	t := s.d.Tasks.Start("update", "Update "+r.Name, id, func(run *tasks.Run) error {
 		defer s.release(id)
 		lock, err := s.build(run, r, plan, in.Inputs, in.Dir, true, &prev)
+		if lock != nil {
+			lock.Catalog, lock.CatalogSHA256 = prev.Catalog, prev.CatalogSHA256
+		}
 		return s.finish(id, lock, err)
 	})
 	_, _ = s.d.DB.ExecContext(ctx, `UPDATE installs SET task_id=? WHERE id=?`, t.ID, id)

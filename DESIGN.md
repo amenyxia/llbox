@@ -718,24 +718,24 @@ Generic importers only:
 ## 18. Phases
 
 0. ✅ Repo: git init, `.gitignore`, module layout.
-1. **Foundation:** module layout, config.yaml, SQLite + migrations, the two
+1. ✅ **Foundation:** module layout, config.yaml, SQLite + migrations, the two
    ports + HTTP hardening + trusted proxies, accounts + login + sessions,
    permission model, hashed keys, request history, SSE,
    `install / uninstall / doctor` (incl. exposure report), single instance.
-2. **Recipes:** detect, recipe parser + expr, install pipeline + tasks, launch
+2. ✅ **Recipes:** detect, recipe parser + expr, install pipeline + tasks, launch
    + param mapping, lifecycle (free/stop/prefer). Port llama.cpp, vLLM,
    sglang, ComfyUI recipes.
-3. **Models & files:** structured models/profiles, params catalog, `hf` picker
+3. ✅ **Models & files:** structured models/profiles, params catalog, `hf` picker
    + progress.
-4. **Scheduling:** resources, groups, rules, planner, dry-run.
-5. **Gateway & access:** protocol adapters, route table, key scopes + limits
+4. ✅ **Scheduling:** resources, groups, rules, planner, dry-run.
+5. ✅ **Gateway & access:** protocol adapters, route table, key scopes + limits
    + usage units, metrics/TPS, share links.
-6. **Actions & widgets:** action kinds, built-in + declarative + custom widgets.
-7. **MCP.**
-8. **Frontend** (built against the API as phases land; starts after 2).
-9. **Mesh & sharing:** descriptors + replication + counters, share codes,
+6. ✅ **Actions & widgets:** action kinds, built-in + declarative + custom widgets.
+7. ✅ **MCP.**
+8. ✅ **Frontend** (built against the API as phases land; starts after 2).
+9. ✅ **Mesh & sharing:** descriptors + replication + counters, share codes,
    bundles, catalogs, trust review.
-10. Default catalog repo with recipes for the owner's current setup.
+10. ✅ Default catalog repo with recipes for the owner's current setup (`catalog/`).
 
 ## 19. Testing strategy
 

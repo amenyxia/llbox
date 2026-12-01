@@ -79,6 +79,7 @@ type Deps struct {
 	Catalog   *catalog.Catalog                         // built-in recipes (serving metadata for older installs)
 	Meter     *usage.Meter
 	Pricing   func() usage.Pricing // nil = free
+	Remote    Remote               // other mesh nodes; nil = this node only
 	Config    *config.Config
 	Log       *slog.Logger
 }
@@ -164,7 +165,7 @@ func (g *Gateway) servePath(w http.ResponseWriter, r *http.Request) {
 	}
 	if !hasSlash {
 		// "/comfyui" → "/comfyui/" so relative URLs in the app resolve.
-		if _, ok := g.routes.mount(r.Context(), name); ok {
+		if g.mountExists(r.Context(), name) {
 			target := "/" + name + "/"
 			if r.URL.RawQuery != "" {
 				target += "?" + r.URL.RawQuery

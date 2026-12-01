@@ -28,6 +28,7 @@ type reqState struct {
 	infoSet                       bool
 	actorKind, actorID, actorName string
 	operation, target, summary    string
+	path                          string // history path override
 }
 
 type ctxKey struct{}
@@ -105,6 +106,16 @@ func SetOp(r *http.Request, operation, target string) {
 	if s := stateFrom(r); s != nil {
 		s.mu.Lock()
 		s.operation, s.target = operation, target
+		s.mu.Unlock()
+	}
+}
+
+// SetPath replaces the path stored in the request history. Routes whose
+// path carries a credential (share tokens) use it to keep that out of the log.
+func SetPath(r *http.Request, path string) {
+	if s := stateFrom(r); s != nil {
+		s.mu.Lock()
+		s.path = path
 		s.mu.Unlock()
 	}
 }
@@ -216,6 +227,9 @@ func buildEntry(s *reqState, r *http.Request, start time.Time, status int) histo
 		Status:    status,
 		Duration:  time.Since(start),
 		Summary:   s.summary,
+	}
+	if s.path != "" {
+		e.Path = s.path
 	}
 	if e.ActorKind == "" {
 		e.ActorKind = "anonymous"

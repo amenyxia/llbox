@@ -1,0 +1,322 @@
+package node
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+
+	"github.com/amenyxia/llbox/internal/catalog"
+	"github.com/amenyxia/llbox/internal/share"
+	"github.com/amenyxia/llbox/internal/store"
+)
+
+// Mesh-replicated record kinds (DESIGN §15): custom roles, accounts, API
+// keys (hashes only), key limits. Each maps one table: Snapshot builds the
+// record with SQLite's json_object (node-local columns such as last-used
+// times are left out), Apply upserts it with json_extract. Apply writes
+// rows directly, so it never fires the capture hooks.
+//
+// Registration order matters: roles before accounts before keys before
+// limits, so foreign keys hold when a node adopts a full set.
+
+type sqlKind struct {
+	name  string
+	db    *store.DB
+	list  string // SELECT id ...
+	snap  string // SELECT json_object(...) ... WHERE <id> = ?
+	apply func(ctx context.Context, tx *sql.Tx, id string, data json.RawMessage, deleted bool) error
+	after func(ctx context.Context, id string)
+}
+
+func (k *sqlKind) Name() string { return k.name }
+
+func (k *sqlKind) List(ctx context.Context) (map[string]json.RawMessage, error) {
+	rows, err := k.db.QueryContext(ctx, k.list)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make(map[string]json.RawMessage, len(ids))
+	for _, id := range ids {
+		d, ok, err := k.Snapshot(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			out[id] = d
+		}
+	}
+	return out, nil
+}
+
+func (k *sqlKind) Snapshot(ctx context.Context, id string) (json.RawMessage, bool, error) {
+	var s string
+	err := k.db.QueryRowContext(ctx, k.snap, id).Scan(&s)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return json.RawMessage(s), true, nil
+}
+
+func (k *sqlKind) Apply(ctx context.Context, id string, data json.RawMessage, deleted bool) error {
+	tx, err := k.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := k.apply(ctx, tx, id, data, deleted); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if k.after != nil {
+		k.after(ctx, id)
+	}
+	return nil
+}
+
+func (n *Node) meshKinds() []*sqlKind {
+	db := n.db
+	return []*sqlKind{
+		{
+			name: "role", db: db,
+			list: `SELECT name FROM roles WHERE builtin = 0`,
+			snap: `SELECT json_object('description', description, 'capabilities', json(capabilities))
+				FROM roles WHERE name = ? AND builtin = 0`,
+			apply: func(ctx context.Context, tx *sql.Tx, id string, d json.RawMessage, deleted bool) error {
+				if deleted {
+					_, err := tx.ExecContext(ctx, `DELETE FROM roles WHERE name = ? AND builtin = 0`, id)
+					return err
+				}
+				// Built-in roles are defined by the binary, never by a peer.
+				_, err := tx.ExecContext(ctx, `INSERT INTO roles (name, description, capabilities, builtin, updated_at)
+					VALUES (?, COALESCE(json_extract(?, '$.description'), ''), json(json_extract(?, '$.capabilities')), 0, ?)
+					ON CONFLICT(name) DO UPDATE SET description = excluded.description,
+					capabilities = excluded.capabilities, updated_at = excluded.updated_at WHERE roles.builtin = 0`,
+					id, string(d), string(d), store.Now())
+				return err
+			},
+		},
+		{
+			name: "account", db: db,
+			list: `SELECT id FROM accounts`,
+			snap: `SELECT json_object('username', username, 'password_hash', password_hash, 'role', role,
+				'disabled', disabled, 'created_at', created_at) FROM accounts WHERE id = ?`,
+			apply: func(ctx context.Context, tx *sql.Tx, id string, d json.RawMessage, deleted bool) error {
+				if deleted {
+					_, err := tx.ExecContext(ctx, `DELETE FROM accounts WHERE id = ?`, id)
+					return err
+				}
+				var a struct {
+					Username     string `json:"username"`
+					PasswordHash string `json:"password_hash"`
+					Role         string `json:"role"`
+					Disabled     int    `json:"disabled"`
+					CreatedAt    int64  `json:"created_at"`
+				}
+				if err := json.Unmarshal(d, &a); err != nil {
+					return err
+				}
+				if a.Username == "" || a.PasswordHash == "" || a.Role == "" {
+					return errors.New("incomplete account record")
+				}
+				var oldHash string
+				var oldDis int
+				err := tx.QueryRowContext(ctx, `SELECT password_hash, disabled FROM accounts WHERE id = ?`, id).Scan(&oldHash, &oldDis)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+				// The same username created on two nodes at once: the
+				// winning record takes it.
+				if _, err := tx.ExecContext(ctx, `DELETE FROM accounts WHERE username = ? COLLATE NOCASE AND id <> ?`, a.Username, id); err != nil {
+					return err
+				}
+				now := store.Now()
+				if _, err := tx.ExecContext(ctx, `INSERT INTO accounts (id, username, password_hash, role, disabled, created_at, updated_at)
+					VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET username = excluded.username,
+					password_hash = excluded.password_hash, role = excluded.role, disabled = excluded.disabled,
+					updated_at = excluded.updated_at`,
+					id, a.Username, a.PasswordHash, a.Role, a.Disabled, a.CreatedAt, now); err != nil {
+					return err
+				}
+				// Same rule as a local change: a new password or disabling
+				// the account signs it out everywhere.
+				if (oldHash != "" && oldHash != a.PasswordHash) || (a.Disabled != 0 && oldDis == 0) {
+					if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE account_id = ?`, id); err != nil {
+						return err
+					}
+					if _, err := tx.ExecContext(ctx, `DELETE FROM gateway_sessions WHERE account_id = ?`, id); err != nil {
+						return err
+					}
+				}
+				return nil
+			},
+		},
+		{
+			name: "key", db: db,
+			list: `SELECT id FROM api_keys`,
+			snap: `SELECT json_object('name', name, 'secret_hash', secret_hash, 'secret_hint', secret_hint,
+				'owner_id', owner_id, 'grants', json(grants), 'allow_cidrs', json(allow_cidrs),
+				'expires_at', expires_at, 'created_at', created_at, 'revoked_at', revoked_at)
+				FROM api_keys WHERE id = ?`,
+			apply: func(ctx context.Context, tx *sql.Tx, id string, d json.RawMessage, deleted bool) error {
+				if deleted {
+					_, err := tx.ExecContext(ctx, `DELETE FROM api_keys WHERE id = ?`, id)
+					return err
+				}
+				_, err := tx.ExecContext(ctx, `INSERT INTO api_keys (id, name, secret_hash, secret_hint, owner_id, grants,
+					allow_cidrs, expires_at, created_at, revoked_at)
+					SELECT ?, json_extract(j, '$.name'), json_extract(j, '$.secret_hash'), json_extract(j, '$.secret_hint'),
+					json_extract(j, '$.owner_id'), json(json_extract(j, '$.grants')), json(json_extract(j, '$.allow_cidrs')),
+					json_extract(j, '$.expires_at'), json_extract(j, '$.created_at'), json_extract(j, '$.revoked_at')
+					FROM (SELECT ? AS j) WHERE true
+					ON CONFLICT(id) DO UPDATE SET name = excluded.name, secret_hash = excluded.secret_hash,
+					secret_hint = excluded.secret_hint, owner_id = excluded.owner_id, grants = excluded.grants,
+					allow_cidrs = excluded.allow_cidrs, expires_at = excluded.expires_at, revoked_at = excluded.revoked_at`,
+					id, string(d))
+				return err
+			},
+		},
+		{
+			name: "key_limits", db: db,
+			list: `SELECT key_id FROM key_limits`,
+			snap: `SELECT limits FROM key_limits WHERE key_id = ?`,
+			apply: func(ctx context.Context, tx *sql.Tx, id string, d json.RawMessage, deleted bool) error {
+				if deleted {
+					_, err := tx.ExecContext(ctx, `DELETE FROM key_limits WHERE key_id = ?`, id)
+					return err
+				}
+				_, err := tx.ExecContext(ctx, `INSERT INTO key_limits (key_id, limits, updated_at) VALUES (?, json(?), ?)
+					ON CONFLICT(key_id) DO UPDATE SET limits = excluded.limits, updated_at = excluded.updated_at`,
+					id, string(d), store.Now())
+				return err
+			},
+			after: func(ctx context.Context, id string) {
+				if err := n.meter.ReloadLimits(ctx, id); err != nil {
+					n.Log.Warn("reload key limits", "key", id, "err", err)
+				}
+			},
+		},
+	}
+}
+
+// shareKind replicates share records so any node (e.g. the one with a
+// public URL) serves /s/ links created on another. The download count is
+// node-local and left out.
+type shareKind struct{ n *Node }
+
+func (shareKind) Name() string { return "share" }
+
+func (k shareKind) List(ctx context.Context) (map[string]json.RawMessage, error) {
+	all, err := k.n.shares.All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]json.RawMessage, len(all))
+	for i := range all {
+		all[i].Downloads = 0
+		b, err := json.Marshal(all[i])
+		if err != nil {
+			return nil, err
+		}
+		out[all[i].ID] = b
+	}
+	return out, nil
+}
+
+func (k shareKind) Snapshot(ctx context.Context, id string) (json.RawMessage, bool, error) {
+	rec, err := k.n.shares.Get(ctx, id)
+	if errors.Is(err, share.ErrNotFound) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	rec.Downloads = 0
+	b, err := json.Marshal(rec)
+	return b, err == nil, err
+}
+
+func (k shareKind) Apply(ctx context.Context, id string, data json.RawMessage, deleted bool) error {
+	if deleted {
+		_, err := k.n.db.ExecContext(ctx, `DELETE FROM shares WHERE id = ?`, id)
+		return err
+	}
+	var rec share.Record
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return err
+	}
+	if rec.ID != id {
+		return errors.New("share record id mismatch")
+	}
+	_, err := k.n.shares.Upsert(ctx, rec)
+	return err
+}
+
+// replicatedSettings are the settings that are mesh-wide.
+var replicatedSettings = map[string]bool{catalog.SettingKey: true}
+
+// settingKind replicates the mesh-wide settings (the catalog list).
+type settingKind struct{ n *Node }
+
+func (settingKind) Name() string { return "setting" }
+
+func (k settingKind) List(ctx context.Context) (map[string]json.RawMessage, error) {
+	out := map[string]json.RawMessage{}
+	for key := range replicatedSettings {
+		if d, ok, err := k.Snapshot(ctx, key); err != nil {
+			return nil, err
+		} else if ok {
+			out[key] = d
+		}
+	}
+	return out, nil
+}
+
+func (k settingKind) Snapshot(ctx context.Context, key string) (json.RawMessage, bool, error) {
+	if !replicatedSettings[key] {
+		return nil, false, nil
+	}
+	v, err := k.n.db.Setting(ctx, key)
+	if err != nil || v == "" {
+		return nil, false, err
+	}
+	b, _ := json.Marshal(v)
+	return b, true, nil
+}
+
+func (k settingKind) Apply(ctx context.Context, key string, data json.RawMessage, deleted bool) error {
+	if !replicatedSettings[key] {
+		return nil // a newer node's setting this one doesn't know
+	}
+	v := ""
+	if !deleted {
+		if err := json.Unmarshal(data, &v); err != nil {
+			return err
+		}
+	}
+	if err := k.n.db.SetSetting(ctx, key, v); err != nil {
+		return err
+	}
+	if key == catalog.SettingKey && k.n.remote != nil {
+		go k.n.remote.Refresh(context.Background())
+	}
+	return nil
+}

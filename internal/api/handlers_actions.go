@@ -162,7 +162,16 @@ func (a *API) listActions(w http.ResponseWriter, r *http.Request, _ *auth.Princi
 		}
 		out = append(out, v)
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"actions": out, "instance": instID})
+	resp := map[string]any{"actions": out, "instance": instID}
+	if a.d.GetApproval != nil {
+		sudo, err := a.d.GetApproval(ctx, installID)
+		if err != nil {
+			a.internal(w, err)
+			return
+		}
+		resp["approvals"] = map[string]bool{"sudo": sudo}
+	}
+	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
 func (a *API) runAction(w http.ResponseWriter, r *http.Request, p *auth.Principal) {

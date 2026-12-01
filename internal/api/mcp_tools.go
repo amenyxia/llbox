@@ -357,20 +357,59 @@ func mcpTools() []mcpTool {
 		{name: "recipe_preview", title: "Preview an install", cap: auth.InstallsRead, readOnly: true,
 			desc: "Check a recipe (by id, or YAML source) against this machine: resolved inputs, the install plan, unmet requirements. Changes nothing.",
 			props: map[string]any{"recipe_id": str("catalog recipe id"), "source": str("recipe YAML (instead of recipe_id)"),
-				"inputs": object("install inputs")},
+				"inputs": object("install inputs"), "catalog": str("remote catalog URL; with recipe_id, previews that catalog's recipe")},
 			run: func(s *mcpSession, a args) (any, error) {
 				var out any
 				return out, s.call(http.MethodPost, "/api/v2/recipes/preview",
-					map[string]any{"recipe_id": a.str("recipe_id"), "source": a["source"], "inputs": a.obj("inputs")}, &out)
+					map[string]any{"recipe_id": a.str("recipe_id"), "source": a["source"], "inputs": a.obj("inputs"), "catalog": a.str("catalog")}, &out)
 			}},
 		{name: "recipe_install", title: "Install an engine", cap: auth.InstallsManage, destructive: true,
 			desc: "Install a recipe (starts a background task; check it with tasks). Imported YAML needs confirm: true after the user reviewed it.",
 			props: map[string]any{"recipe_id": str("catalog recipe id"), "source": str("recipe YAML"), "inputs": object("install inputs"),
-				"id": str("install id (default: the recipe id)"), "confirm": boolean("the user reviewed an imported recipe")},
+				"id": str("install id (default: the recipe id)"), "confirm": boolean("the user reviewed an imported recipe"),
+				"catalog": str("remote catalog URL; with recipe_id, installs that catalog's recipe")},
 			run: func(s *mcpSession, a args) (any, error) {
 				var out any
 				return out, s.call(http.MethodPost, "/api/v2/installs", map[string]any{"recipe_id": a.str("recipe_id"),
-					"source": a["source"], "inputs": a.obj("inputs"), "id": a.str("id"), "confirm": a.boolean("confirm")}, &out)
+					"source": a["source"], "inputs": a.obj("inputs"), "id": a.str("id"), "confirm": a.boolean("confirm"), "catalog": a.str("catalog")}, &out)
+			}},
+
+		// ---- mesh ----
+		{name: "mesh_nodes", title: "List linked computers", cap: auth.SystemRead,
+			desc:  "This node and the other llbox nodes linked with it (same owner): whether each is online, its GPUs and RAM, and which models and apps it serves and has loaded. Requests for a model another node serves are routed there automatically.",
+			props: map[string]any{},
+			run: func(s *mcpSession, a args) (any, error) {
+				var out any
+				return out, s.call(http.MethodGet, "/api/v2/mesh", nil, &out)
+			}},
+
+		// ---- sharing ----
+		{name: "share_create", title: "Create a share link", cap: auth.SharesCreate,
+			desc: "Create a temporary share link (https://<node>/s/<token>) for an install's recipe, a recipe with its model configs, or one model's config. Secrets and local paths are stripped. The link is shown once; it expires (default 24h, max 30 days) and can be limited to a number of downloads.",
+			props: map[string]any{"kind": str("recipe, bundle or model (default: inferred)"), "install_id": str("install to share (recipe or bundle)"),
+				"model_id": str("model to share (kind model)"), "include_models": boolean("include the install's model configs"),
+				"title": str("title shown on the landing page"), "expires_in": integer("seconds until expiry (default 86400, max 2592000)"),
+				"max_downloads": integer("0 = unlimited")},
+			run: func(s *mcpSession, a args) (any, error) {
+				body := map[string]any{"kind": a.str("kind"), "install_id": a.str("install_id"), "model_id": a.str("model_id"),
+					"title": a.str("title"), "expires_in": a.num("expires_in", 0), "max_downloads": a.num("max_downloads", 0)}
+				if v, ok := a["include_models"].(bool); ok {
+					body["include_models"] = v
+				}
+				var out any
+				return out, s.call(http.MethodPost, "/api/v2/shares", body, &out)
+			}},
+		{name: "import_resolve", title: "Read a shared recipe or bundle", cap: auth.InstallsRead, readOnly: true,
+			desc:     "Resolve a share code (llbox1:...), bundle or recipe YAML, https URL or /s/ share link into its bundle plus the install trust review (plan, warnings, needs_confirm). Changes nothing; install with recipe_install after the user confirms.",
+			props:    map[string]any{"input": str("share code, YAML, https URL or share link")},
+			required: []string{"input"},
+			run: func(s *mcpSession, a args) (any, error) {
+				in, err := a.need("input")
+				if err != nil {
+					return nil, err
+				}
+				var out any
+				return out, s.call(http.MethodPost, "/api/v2/import/resolve", map[string]any{"input": in}, &out)
 			}},
 
 		// ---- files ----

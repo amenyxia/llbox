@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { Boxes, Download, FileDown, FileUp, FolderOpen, Plus, Search } from "lucide-react";
+import { Boxes, Download, FileDown, FileUp, FolderOpen, Plus, Search, Share2 } from "lucide-react";
 import { useCan } from "@/lib/auth";
 import { useInstalls, useInstances, useModels } from "@/lib/queries";
 import type { Model } from "@/lib/types";
@@ -14,6 +14,7 @@ import { cn } from "@/lib/utils";
 import { AddModelDialog } from "./add-dialog";
 import { LoadButton, StateBadge, runOf } from "./common";
 import { ImportDialog } from "./import-dialog";
+import { ImportFlow } from "../shared/import-flow";
 
 type Group = "family" | "install" | "none";
 
@@ -77,6 +78,7 @@ export function ModelsPage() {
   const [group, setGroup] = useState<Group>("family");
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [importingShared, setImportingShared] = useState(false);
 
   const runners = (installs.data ?? []).filter((i) => i.kind === "runner");
   const groups = useMemo(() => {
@@ -109,6 +111,9 @@ export function ModelsPage() {
                 <MenuContent>
                   <MenuItem icon={<FileUp />} onSelect={() => setImporting(true)}>
                     Import models.ini…
+                  </MenuItem>
+                  <MenuItem icon={<Share2 />} onSelect={() => setImportingShared(true)}>
+                    Import shared models…
                   </MenuItem>
                   {runners.length ? <MenuSeparator /> : null}
                   {runners.length ? <MenuLabel>Export models.ini</MenuLabel> : null}
@@ -195,6 +200,7 @@ export function ModelsPage() {
       )}
       <AddModelDialog open={adding} onOpenChange={setAdding} />
       <ImportDialog open={importing} onOpenChange={setImporting} />
+      <ImportFlow open={importingShared} onOpenChange={setImportingShared} />
     </div>
   );
 }

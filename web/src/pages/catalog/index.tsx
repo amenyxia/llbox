@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { ArrowRight, Boxes, ExternalLink, FileUp, Layers, Server, Store } from "lucide-react";
+import { ArrowRight, Boxes, ExternalLink, FileUp, Globe, Layers, Server, Store } from "lucide-react";
 import { api, errorMessage } from "@/lib/api";
 import { useQuery } from "@tanstack/react-query";
 import { useCan } from "@/lib/auth";
@@ -9,18 +9,11 @@ import type { Recipe } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Empty, PageHeader, Skeleton } from "@/components/ui/misc";
 import { Tooltip } from "@/components/ui/tooltip";
-import { CodeEditor } from "@/components/code-editor";
+import { Select } from "@/components/ui/select";
+import { ImportFlow } from "../shared/import-flow";
 import { InstallDialog, type RecipeRef } from "./install-dialog";
-
-const SAMPLE = `id: my-engine
-name: My engine
-version: "1"
-kind: runner
-description: What this engine does
-`;
 
 export function CatalogPage() {
   const q = useQuery({ queryKey: ["recipes"], queryFn: async () => (await api.get<{ recipes: Recipe[] }>("/recipes")).recipes, staleTime: 60_000 });
@@ -28,7 +21,10 @@ export function CatalogPage() {
   const canManage = useCan("installs.manage");
   const [target, setTarget] = useState<RecipeRef | null>(null);
   const [importing, setImporting] = useState(false);
-  const [yaml, setYaml] = useState("");
+  const [source, setSource] = useState("all");
+  const all = q.data ?? [];
+  const sources = useMemo(() => [...new Set(all.map((r) => r.source))], [all]);
+  const shown = source === "all" ? all : all.filter((r) => r.source === source);
 
   return (
     <>
@@ -38,25 +34,34 @@ export function CatalogPage() {
         actions={
           canManage ? (
             <Button variant="outline" onClick={() => setImporting(true)}>
-              <FileUp /> Import recipe
+              <FileUp /> Import
             </Button>
           ) : undefined
         }
       />
+      {sources.length > 1 ? (
+        <div className="mb-4 flex max-w-xs items-center gap-2">
+          <Select
+            value={source}
+            onChange={setSource}
+            options={[{ value: "all", label: "All sources" }, ...sources.map((x) => ({ value: x, label: x === "builtin" ? "Built in" : x }))]}
+          />
+        </div>
+      ) : null}
       {q.isPending ? (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {[0, 1, 2].map((k) => <Skeleton key={k} className="h-44" />)}
         </div>
       ) : q.isError ? (
         <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] text-bad">{errorMessage(q.error)}</p>
-      ) : !q.data.length ? (
-        <Card><Empty icon={<Store />} title="The catalog is empty">Import a recipe to add your own engine.</Empty></Card>
+      ) : !shown.length ? (
+        <Card><Empty icon={<Store />} title="Nothing here yet">Use Import to add an engine from a code, file or link, or add a catalog in Settings.</Empty></Card>
       ) : (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {q.data.map((r) => {
+          {shown.map((r) => {
             const have = installs.filter((i) => i.recipe_id === r.id);
             return (
-              <Card key={r.id} className="flex flex-col p-4">
+              <Card key={`${r.source}/${r.id}`} className="flex flex-col p-4">
                 <div className="flex items-start gap-3">
                   <div className="rounded-xl bg-accent-soft p-2 text-accent [&_svg]:size-5">{r.kind === "service" ? <Server /> : <Boxes />}</div>
                   <div className="min-w-0 flex-1">
@@ -66,6 +71,12 @@ export function CatalogPage() {
                         <Badge>{r.kind === "service" ? <Layers /> : <Boxes />} {r.kind === "service" ? "Service" : "Runner"}</Badge>
                       </Tooltip>
                       <Badge>version {r.version}</Badge>
+                      {r.source !== "builtin" ? (
+                        <Tooltip content={`From the catalog "${r.source}". Review it carefully before installing.`}>
+                          <Badge tone="accent"><Globe /> {r.source}</Badge>
+                        </Tooltip>
+                      ) : <Badge>Built in</Badge>}
+                      {r.tags?.slice(0, 3).map((t) => <Badge key={t}>{t}</Badge>)}
                       {have.length ? <Badge tone="ok">Installed{have.length > 1 ? ` (${have.length})` : ""}</Badge> : null}
                     </div>
                   </div>
@@ -73,7 +84,7 @@ export function CatalogPage() {
                 <p className="mt-3 flex-1 text-[13px] leading-relaxed text-muted">{r.description}</p>
                 <div className="mt-4 flex flex-wrap items-center gap-2">
                   {canManage ? (
-                    <Button variant={have.length ? "outline" : "primary"} onClick={() => setTarget({ recipeId: r.id })}>
+                    <Button variant={have.length ? "outline" : "primary"} onClick={() => setTarget({ recipeId: r.id, catalog: r.catalog_url })}>
                       {have.length ? "Install another copy" : "Install"}
                     </Button>
                   ) : null}
@@ -96,35 +107,7 @@ export function CatalogPage() {
 
       <InstallDialog recipe={target} onClose={() => setTarget(null)} />
 
-      <Dialog open={importing} onOpenChange={setImporting}>
-        <DialogContent
-          wide
-          title="Import a recipe"
-          description="A recipe is a short YAML file that tells llbox how to install and run an engine. Only import recipes from people you trust: they run commands on this computer."
-          footer={
-            <>
-              <Button variant="ghost" onClick={() => setImporting(false)}>Cancel</Button>
-              <Button
-                variant="primary"
-                disabled={!yaml.trim()}
-                onClick={() => {
-                  setImporting(false);
-                  setTarget({ source: yaml });
-                }}
-              >
-                Review and install <ArrowRight />
-              </Button>
-            </>
-          }
-        >
-          <CodeEditor value={yaml} onChange={setYaml} minHeight={280} />
-          {!yaml ? (
-            <button type="button" className="mt-2 text-xs text-accent hover:underline" onClick={() => setYaml(SAMPLE)}>
-              Start from a tiny example
-            </button>
-          ) : null}
-        </DialogContent>
-      </Dialog>
+      <ImportFlow open={importing} onOpenChange={setImporting} />
     </>
   );
 }

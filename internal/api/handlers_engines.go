@@ -81,11 +81,29 @@ func (a *API) hardwareRefresh(w http.ResponseWriter, r *http.Request, _ *auth.Pr
 
 // ---- recipes -------------------------------------------------------------
 
-func (a *API) listRecipes(w http.ResponseWriter, _ *http.Request, _ *auth.Principal) {
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"recipes": a.d.Catalog.List()})
+func (a *API) listRecipes(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	list := a.d.Catalog.List()
+	if a.d.Remote != nil {
+		list = append(list, a.d.Remote.Entries(r.Context())...)
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"recipes": list})
 }
 
 func (a *API) getRecipe(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	if cu := r.URL.Query().Get("catalog"); cu != "" {
+		rr, err := a.resolveRemote(r.Context(), cu, r.PathValue("id"))
+		if err != nil {
+			a.writeShareErr(w, err)
+			return
+		}
+		rec := rr.Recipe
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{
+			"id": rec.ID, "name": rec.Name, "version": rec.Version, "kind": rec.Kind,
+			"description": rec.Description, "homepage": rec.Homepage, "yaml": string(rr.YAML),
+			"source": rr.Entry.Source, "catalog_url": cu, "recipe_url": rr.Entry.RecipeURL, "sha256": rr.SHA256,
+		})
+		return
+	}
 	rec, err := a.d.Catalog.Get(r.PathValue("id"))
 	if err != nil {
 		a.writeEngineErr(w, err)
@@ -99,7 +117,8 @@ func (a *API) getRecipe(w http.ResponseWriter, r *http.Request, _ *auth.Principa
 
 type recipeRefInput struct {
 	RecipeID string         `json:"recipe_id"`
-	Source   string         `json:"source"` // YAML of an imported recipe
+	Source   string         `json:"source"`  // YAML of an imported recipe
+	Catalog  string         `json:"catalog"` // with recipe_id: install it from this remote catalog
 	Inputs   map[string]any `json:"inputs"`
 }
 
@@ -112,7 +131,12 @@ func (a *API) previewRecipe(w http.ResponseWriter, r *http.Request, _ *auth.Prin
 	if httpx.DecodeJSON(w, r, &in, maxBody+maxBody) != nil {
 		return
 	}
-	p, err := a.d.Installer.PreviewInstall(r.Context(), in.ref(), in.Inputs)
+	ref, err := a.resolveRef(r.Context(), in)
+	if err != nil {
+		a.writeShareErr(w, err)
+		return
+	}
+	p, err := a.d.Installer.PreviewInstall(r.Context(), ref, in.Inputs)
 	if err != nil {
 		a.writeEngineErr(w, err)
 		return
@@ -131,7 +155,7 @@ func (a *API) listInstalls(w http.ResponseWriter, r *http.Request, _ *auth.Princ
 	if list == nil {
 		list = []installer.Install{}
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"installs": list})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"installs": a.withUpdates(list)})
 }
 
 func (a *API) getInstall(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
@@ -140,7 +164,7 @@ func (a *API) getInstall(w http.ResponseWriter, r *http.Request, _ *auth.Princip
 		a.writeEngineErr(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, in)
+	httpx.WriteJSON(w, http.StatusOK, a.withUpdate(*in))
 }
 
 func (a *API) createInstall(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
@@ -152,7 +176,12 @@ func (a *API) createInstall(w http.ResponseWriter, r *http.Request, _ *auth.Prin
 	if httpx.DecodeJSON(w, r, &in, maxBody+maxBody) != nil {
 		return
 	}
-	inst, task, err := a.d.Installer.Start(r.Context(), in.ref(), in.Inputs, in.ID, in.Confirm)
+	ref, err := a.resolveRef(r.Context(), in.recipeRefInput)
+	if err != nil {
+		a.writeShareErr(w, err)
+		return
+	}
+	inst, task, err := a.d.Installer.Start(r.Context(), ref, in.Inputs, in.ID, in.Confirm)
 	if err != nil {
 		a.writeEngineErr(w, err)
 		return

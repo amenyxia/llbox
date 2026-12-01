@@ -12,6 +12,7 @@ import { Field, Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/misc";
 import { Switch } from "@/components/ui/switch";
+import { ModelImportPanel, type Bundle } from "../shared/model-import";
 import { TaskLog, TaskProgress, useTask } from "../engines/shared";
 
 type InputView = {
@@ -46,7 +47,8 @@ type Preview = {
   needs_confirm: boolean;
 };
 
-export type RecipeRef = { recipeId?: string; source?: string };
+/** What to install: a built-in recipe id, a recipe from a remote catalog, or imported YAML (with the bundle it came in, if any). */
+export type RecipeRef = { recipeId?: string; source?: string; catalog?: string; bundle?: Bundle };
 
 function useDebounced<T>(v: T, ms: number): T {
   const [d, setD] = useState(v);
@@ -79,8 +81,8 @@ function Flow({ recipe, onClose }: { recipe: RecipeRef; onClose: () => void }) {
   const debounced = useDebounced(given, 350);
 
   const q = useQuery({
-    queryKey: ["recipe-preview", recipe.recipeId ?? "", recipe.source ?? "", debounced],
-    queryFn: () => api.post<Preview>("/recipes/preview", { recipe_id: recipe.recipeId, source: recipe.source, inputs: debounced }),
+    queryKey: ["recipe-preview", recipe.recipeId ?? "", recipe.catalog ?? "", recipe.source ?? "", debounced],
+    queryFn: () => api.post<Preview>("/recipes/preview", { recipe_id: recipe.recipeId, catalog: recipe.catalog, source: recipe.source, inputs: debounced }),
     placeholderData: keepPreviousData,
     retry: false,
   });
@@ -102,6 +104,7 @@ function Flow({ recipe, onClose }: { recipe: RecipeRef; onClose: () => void }) {
     mutationFn: () =>
       api.post<{ install: { id: string }; task?: { id: string } }>("/installs", {
         recipe_id: recipe.recipeId,
+        catalog: recipe.catalog,
         source: recipe.source,
         inputs: given,
         id,
@@ -115,7 +118,7 @@ function Flow({ recipe, onClose }: { recipe: RecipeRef; onClose: () => void }) {
     onError: (e) => toast.error(errorMessage(e)),
   });
 
-  if (started) return <Progress started={started} title={p?.name ?? recipeId} onClose={onClose} />;
+  if (started) return <Progress started={started} title={p?.name ?? recipeId} bundle={recipe.bundle} onClose={onClose} />;
 
   const visible = (p?.inputs ?? []).filter((i) => i.visible);
   const basic = visible.filter((i) => !i.advanced);
@@ -327,7 +330,7 @@ function Devices({ input: i, value, onChange }: { input: InputView; value: unkno
   );
 }
 
-function Progress({ started, title, onClose }: { started: { id: string; task?: string }; title: string; onClose: () => void }) {
+function Progress({ started, title, bundle, onClose }: { started: { id: string; task?: string }; title: string; bundle?: Bundle; onClose: () => void }) {
   const task = useTask(started.task).data;
   const done = task?.status === "done";
   const failed = task && task.status !== "running" && task.status !== "done";
@@ -350,6 +353,7 @@ function Progress({ started, title, onClose }: { started: { id: string; task?: s
       <div className="space-y-4">
         {started.task ? <TaskProgress taskId={started.task} fallbackLabel="Starting…" /> : null}
         {failed && task?.error ? <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{task.error}</p> : null}
+        {bundle?.models?.length ? <ModelImportPanel installId={started.id} bundle={bundle} /> : null}
         {started.task ? <TaskLog taskId={started.task} height="max-h-72" /> : null}
       </div>
     </DialogContent>

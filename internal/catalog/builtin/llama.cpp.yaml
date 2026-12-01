@@ -1,7 +1,7 @@
 recipe: 1
 id: llama.cpp
 name: llama.cpp
-version: 2026.11.1
+version: 2026.12.1
 kind: runner
 description: >-
   Fast GGUF inference on almost any hardware. Build it for this exact machine
@@ -138,7 +138,8 @@ binary: >-
       : (os == "windows" ? "**/llama-server.exe" : "**/llama-server") }}
 
 launch:
-  run: ["${{ binary }}", --host, 127.0.0.1, --port, "${{ port }}"]
+  # --alias: clients see the model's llbox id, never its file path.
+  run: ["${{ binary }}", --host, 127.0.0.1, --port, "${{ port }}", --alias, "${{ model.id }}"]
   params:
     style: gnu
     rename: { model: -m }

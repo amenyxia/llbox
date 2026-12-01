@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/amenyxia/llbox/internal/auth"
@@ -78,6 +80,17 @@ func Exposure(cfg *config.Config, keys []auth.APIKey, view *RequestView, now tim
 		}
 	}
 
+	if u, err := url.Parse(cfg.MeshURL()); err == nil && u.Scheme == "http" && u.Host != "" {
+		host := u.Hostname()
+		if ip, err := netip.ParseAddr(host); err == nil {
+			if !isPrivate(ip) {
+				add(Warn, "mesh_plain_public", fmt.Sprintf("Other nodes reach this one over plain HTTP at a public address (%s). Mesh requests are signed, but their contents (accounts, keys, prompts) travel unencrypted: use HTTPS or a VPN.", u.Host))
+			}
+		} else if !privateName(host) {
+			add(Info, "mesh_plain", fmt.Sprintf("Other nodes reach this one over plain HTTP (%s). That's fine on a home network or VPN; across the internet use HTTPS.", u.Host))
+		}
+	}
+
 	if view != nil && view.Scheme != "https" && view.ClientIP.IsValid() && !isPrivate(view.ClientIP) {
 		add(Warn, "plain_http_public", "This page was loaded over plain HTTP from a public address: passwords and session cookies cross the network unencrypted.")
 	}
@@ -136,4 +149,18 @@ func isPrivate(ip netip.Addr) bool {
 	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
 		// CGNAT range, used by Tailscale and similar VPNs.
 		netip.MustParsePrefix("100.64.0.0/10").Contains(ip)
+}
+
+// privateName reports host names that only resolve on a local network.
+func privateName(h string) bool {
+	h = strings.ToLower(strings.TrimSuffix(h, "."))
+	if h == "localhost" || !strings.Contains(h, ".") {
+		return true
+	}
+	for _, suf := range []string{".local", ".lan", ".home", ".internal", ".home.arpa", ".ts.net"} {
+		if strings.HasSuffix(h, suf) {
+			return true
+		}
+	}
+	return false
 }

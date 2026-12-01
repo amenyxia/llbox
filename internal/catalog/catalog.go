@@ -1,5 +1,5 @@
 // Package catalog lists the recipes a node can install. Built-in recipes are
-// embedded in the binary; remote catalogs (DESIGN.md §3.4) come later.
+// embedded in the binary; remote catalogs (DESIGN.md §3.4) are in remote.go.
 package catalog
 
 import (
@@ -27,7 +27,12 @@ type Entry struct {
 	Kind        string `json:"kind"`
 	Description string `json:"description"`
 	Homepage    string `json:"homepage,omitempty"`
-	Source      string `json:"source"` // "builtin"
+	// Source is "builtin" or the remote catalog's name (its URL when unnamed).
+	Source     string   `json:"source"`
+	CatalogURL string   `json:"catalog_url,omitempty"` // remote entries only
+	RecipeURL  string   `json:"recipe_url,omitempty"`  // remote entries only
+	SHA256     string   `json:"sha256,omitempty"`      // pin from the index, if any
+	Tags       []string `json:"tags,omitempty"`
 }
 
 // Catalog is an immutable set of parsed recipes.

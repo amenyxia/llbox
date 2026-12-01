@@ -24,6 +24,10 @@ import (
 
 // authKey resolves the caller's API key for a model route.
 func (g *Gateway) authKey(w http.ResponseWriter, r *http.Request, proto string) (*auth.Principal, bool) {
+	if p := forwarded(r.Context()); p != nil {
+		httpx.SetActor(r, p.Kind, p.KeyID+p.AccountID, p.ActorName())
+		return p, true
+	}
 	k := bearer(r)
 	if k == "" {
 		protocol.WriteError(w, proto, http.StatusUnauthorized, "authentication_error",
@@ -67,8 +71,14 @@ func modelAllowed(p *auth.Principal, model, proto string) bool {
 
 func (g *Gateway) listModels(w http.ResponseWriter, r *http.Request, proto string, p *auth.Principal) {
 	var out []protocol.ModelInfo
-	for _, m := range g.routes.get(r.Context()).Models {
-		if m.speaks(proto) && modelAllowed(p, m.Model, proto) {
+	seen := map[string]bool{}
+	list := g.routes.get(r.Context()).Models
+	if g.d.Remote != nil && forwarded(r.Context()) == nil {
+		list = append(list, g.d.Remote.Models(r.Context())...)
+	}
+	for _, m := range list {
+		if !seen[m.Model] && m.speaks(proto) && modelAllowed(p, m.Model, proto) {
+			seen[m.Model] = true
 			out = append(out, protocol.ModelInfo{ID: m.Model, OwnedBy: "llbox", Created: m.Created})
 		}
 	}
@@ -111,6 +121,12 @@ func (g *Gateway) serveModel(w http.ResponseWriter, r *http.Request, proto strin
 	// Unknown and forbidden models get the same answer, so keys can't probe
 	// which models exist.
 	mr, ok := g.routes.model(ctx, route.Model)
+	if g.d.Remote != nil && forwarded(ctx) == nil && modelAllowed(p, route.Model, proto) {
+		if node := g.d.Remote.PickModel(ctx, route.Model, proto, ok && mr.speaks(proto)); node != "" {
+			g.d.Remote.Forward(w, r, node, r.URL.Path, body, p)
+			return
+		}
+	}
 	if !ok || !modelAllowed(p, route.Model, proto) {
 		protocol.WriteError(w, proto, http.StatusNotFound, "not_found_error",
 			fmt.Sprintf("model %q not found (or this key may not use it)", route.Model), 0)
@@ -165,6 +181,13 @@ func (g *Gateway) serveModel(w http.ResponseWriter, r *http.Request, proto strin
 		FlushInterval: -1,
 		ModifyResponse: func(res *http.Response) error {
 			status := res.StatusCode
+			if x.Model != nil {
+				if pairs := scrubPairs(x.Model.Path, x.Model.ID); pairs != nil {
+					res.Body = newScrubber(res.Body, pairs)
+					res.ContentLength = -1
+					res.Header.Del("Content-Length")
+				}
+			}
 			res.Body = protocol.Tap(proto, route.Stream, status, res.Body, start, func(st protocol.Stats) {
 				finish(status, st)
 				g.d.Runtime.Touch(x.ID)

@@ -127,6 +127,7 @@ func (s *Service) PutRole(ctx context.Context, r Role) (*Role, error) {
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	s.changed("role", r.Name)
 	return s.GetRole(ctx, r.Name)
 }
 
@@ -157,7 +158,11 @@ func (s *Service) DeleteRole(ctx context.Context, name string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM roles WHERE name = ?`, name); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.changed("role", name)
+	return nil
 }
 
 // RoleCaps returns the capability set of a role. Unknown capability names in

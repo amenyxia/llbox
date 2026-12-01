@@ -14,6 +14,7 @@ import { Confirm } from "@/components/ui/dialog";
 import { Empty, Skeleton, Stat } from "@/components/ui/misc";
 import { Select } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ShareButton } from "../shared/share-dialog";
 import { ActionControl, useActions } from "./actions";
 import { LogView, PanelCard, panelTitle, sizeClass, type PanelDef } from "./panels";
 import { InstallStatus, TaskLog, TaskProgress, instancePath, instanceTone, mountUrl, useGateway, useInstall, useInstallInstances, useRoutes } from "./shared";
@@ -25,6 +26,7 @@ export function EngineDetailPage({ id }: { id: string }) {
   const inst = useInstallInstances(id);
   const canManage = useCan("installs.manage");
   const canLoad = useCan("models.load");
+  const canShare = useCan("installs.read");
   const qc = useQueryClient();
   const nav = useNavigate();
 
@@ -87,6 +89,7 @@ export function EngineDetailPage({ id }: { id: string }) {
             <h1 className="text-xl font-semibold tracking-tight">{i.name}</h1>
             <InstallStatus status={i.status} />
             <Badge>{i.kind === "service" ? "Service" : "Runner"}</Badge>
+            {i.update_available ? <Badge tone="accent">Update available{i.latest_version ? ` (v${i.latest_version})` : ""}</Badge> : null}
           </div>
           <p className="mt-1 text-[13px] text-muted">
             {i.recipe_id} · version {i.recipe_version} · installed {timeAgo(i.created_at)}
@@ -104,6 +107,7 @@ export function EngineDetailPage({ id }: { id: string }) {
               </Button>
             )
           ) : null}
+          {ready && canShare ? <ShareButton kind="recipe" installId={id} /> : null}
           {canManage ? (
             <>
               <Confirm

@@ -211,6 +211,7 @@ func (s *Service) CreateKey(ctx context.Context, creator *Principal, k NewKey) (
 	if err != nil {
 		return "", nil, err
 	}
+	s.changed("key", id)
 	key, err := s.GetKey(ctx, id)
 	if err != nil {
 		return "", nil, err
@@ -298,6 +299,7 @@ func (s *Service) UpdateKey(ctx context.Context, editor *Principal, id string, p
 		cur.Name, string(gj), string(cj), exp, id); err != nil {
 		return nil, err
 	}
+	s.changed("key", id)
 	return s.GetKey(ctx, id)
 }
 
@@ -310,6 +312,7 @@ func (s *Service) RevokeKey(ctx context.Context, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	s.changed("key", id)
 	return nil
 }
 
@@ -410,4 +413,67 @@ func (s *Service) keyPrincipal(ctx context.Context, id, ownerName, ownerRole, ip
 		Kind: "key", AccountID: key.OwnerID, Username: ownerName, Role: ownerRole,
 		KeyID: key.ID, KeyName: key.Name, Caps: gcaps.Intersect(roleCaps), Grants: &g,
 	}, nil
+}
+
+// PrincipalFor rebuilds the identity a mesh peer forwarded a request for
+// ("account:<id>" or "key:<id>"). The forwarding node authenticated the
+// credential (and checked the key's IP allowlist against the real client);
+// this node re-checks that the account or key still exists, is enabled,
+// unexpired and unrevoked, and recomputes capabilities from its own copy of
+// the replicated rows.
+func (s *Service) PrincipalFor(ctx context.Context, onBehalf string) (*Principal, error) {
+	kind, id, ok := strings.Cut(onBehalf, ":")
+	if !ok || id == "" {
+		return nil, ErrInvalidCredentials
+	}
+	switch kind {
+	case "account":
+		a, err := s.GetAccount(ctx, id)
+		if err != nil || a.Disabled {
+			return nil, ErrInvalidCredentials
+		}
+		caps, err := s.RoleCaps(ctx, a.Role)
+		if err != nil {
+			return nil, err
+		}
+		return &Principal{Kind: "account", AccountID: a.ID, Username: a.Username, Role: a.Role, Caps: caps}, nil
+	case "key":
+		var ownerName, ownerRole string
+		var ownerDis int
+		var revoked, expires *int64
+		err := s.db.QueryRowContext(ctx, `SELECT k.revoked_at, k.expires_at, a.username, a.role, a.disabled
+			FROM api_keys k JOIN accounts a ON a.id = k.owner_id WHERE k.id = ?`, id).
+			Scan(&revoked, &expires, &ownerName, &ownerRole, &ownerDis)
+		if err != nil {
+			return nil, ErrInvalidCredentials
+		}
+		if revoked != nil || ownerDis != 0 || (expires != nil && s.nowMs() >= *expires) {
+			return nil, ErrInvalidCredentials
+		}
+		key, err := s.GetKey(ctx, id)
+		if err != nil {
+			return nil, ErrInvalidCredentials
+		}
+		roleCaps, err := s.RoleCaps(ctx, ownerRole)
+		if err != nil {
+			return nil, err
+		}
+		g := key.Grants
+		return &Principal{
+			Kind: "key", AccountID: key.OwnerID, Username: ownerName, Role: ownerRole,
+			KeyID: key.ID, KeyName: key.Name, Caps: NewCapSet(key.Grants.Capabilities...).Intersect(roleCaps), Grants: &g,
+		}, nil
+	}
+	return nil, ErrInvalidCredentials
+}
+
+// OnBehalf is the mesh identity string for p (see PrincipalFor).
+func (p *Principal) OnBehalf() string {
+	if p == nil {
+		return ""
+	}
+	if p.Kind == "key" {
+		return "key:" + p.KeyID
+	}
+	return "account:" + p.AccountID
 }

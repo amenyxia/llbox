@@ -30,6 +30,19 @@ type Service struct {
 	lim      *Limiter // per IP, per (user, IP), per key-IP
 	userLim  *Limiter // per user across all IPs: looser, stops distributed guessing
 	setupLim *Limiter // setup code (global; the code has ≥80 bits, so this only slows abuse)
+
+	onChange func(kind, id string) // mesh capture hook; nil = none
+}
+
+// SetOnChange registers a hook called after every committed write to a
+// mesh-replicated row: kind is "account", "role" or "key". Set it before
+// serving.
+func (s *Service) SetOnChange(f func(kind, id string)) { s.onChange = f }
+
+func (s *Service) changed(kind, id string) {
+	if s.onChange != nil {
+		s.onChange(kind, id)
+	}
 }
 
 // New creates a Service backed by db.

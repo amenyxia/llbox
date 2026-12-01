@@ -16,6 +16,7 @@ import { Field, Input, Textarea } from "@/components/ui/input";
 import { Empty, Skeleton } from "@/components/ui/misc";
 import { Select } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ShareButton } from "../shared/share-dialog";
 import { LoadButton, StateBadge, useModelRun } from "./common";
 import { FilePicker, guessRole, roleOptions, type FileRole, type PickedFile } from "./file-picker";
 import { ParamsEditor } from "./params-editor";
@@ -247,8 +248,9 @@ export function ModelDetailPage({ id }: { id: string }) {
           </div>
           {run.state === "failed" && run.instance?.error ? <p className="mt-2 text-[13px] text-bad">{run.instance.error}</p> : null}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <LoadButton modelId={id} size="md" />
+          <ShareButton kind="model" modelId={id} />
           {canEdit ? (
             <Confirm
               danger

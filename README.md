@@ -6,8 +6,8 @@ through one gateway with accounts, API keys, and limits.
 
 > **Status: early development.** Recipes and installs, models and profiles,
 > Hugging Face downloads, scheduling, the gateway with keys and limits,
-> actions and panels, MCP and the web UI are in place; linking nodes
-> (mesh) and the shared recipe catalog come next — see [DESIGN.md](DESIGN.md).
+> actions and panels, MCP, the web UI, linking computers (mesh), sharing
+> and recipe catalogs are in place — see [DESIGN.md](DESIGN.md).
 
 ## Quick start
 
@@ -30,6 +30,38 @@ account.
 Both bind to loopback until you change `config.yaml` in the data directory.
 To expose llbox publicly, put it behind an HTTPS reverse proxy and list the
 proxy in `network.trusted_proxies`.
+
+## Linking your computers
+
+Nodes owned by one person can be linked so they share accounts, API keys,
+limits, share links and the catalog list, and so any node's gateway serves
+models running on another (preferring one where the model is already
+loaded). Every node-to-node request is signed with the node's ed25519 key;
+use HTTPS or a private network (LAN, VPN) for privacy.
+
+1. On each node set the address the others reach it on, in `config.yaml`:
+   `mesh: {url: http://10.0.0.5:8470}` (or `network.public_url`).
+2. On the first node: **Network → Link a computer → Add** shows a one-time
+   code (15 minutes).
+3. On the new node: **Network → Link a computer → Join** and paste it. The
+   new node adopts the group's accounts and keys (its own are replaced).
+
+Removing a node revokes its key everywhere. API calls can target another
+node with `/api/v2/nodes/<node-id>/…`.
+
+## Sharing and catalogs
+
+- **Share code:** Engines or Models → **Share** gives a pasteable code (or
+  YAML) of a recipe and its model settings, with secrets and local paths
+  removed. **Catalog → Import** accepts a code, YAML, an https URL or a share
+  link, and always shows the trust review before installing.
+- **Share links:** `https://<node>/s/<token>` — temporary (default 24 h),
+  revocable, optionally download-limited; set `network.public_url` on the
+  node people should fetch from.
+- **Catalogs:** a catalog is an `index.yaml` URL listing recipes (with
+  sha256 pins). This repository's [`catalog/`](catalog/) is one; add
+  catalogs under Settings → Catalogs, or bake a default into your build with
+  `LLBOX_CATALOG_URL=… scripts/build.sh`.
 
 ## Commands
 

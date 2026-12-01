@@ -74,6 +74,7 @@ func (s *Service) CreateAccount(ctx context.Context, username, password, role st
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	s.changed("account", a.ID)
 	return a, nil
 }
 
@@ -187,6 +188,7 @@ func (s *Service) UpdateAccount(ctx context.Context, id string, p AccountPatch) 
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	s.changed("account", id)
 	return s.GetAccount(ctx, id)
 }
 
@@ -214,7 +216,11 @@ func (s *Service) SetPassword(ctx context.Context, id, newPassword string) error
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE account_id = ?`, id); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.changed("account", id)
+	return nil
 }
 
 // DeleteAccount removes an account (sessions and keys cascade).
@@ -239,10 +245,33 @@ func (s *Service) DeleteAccount(ctx context.Context, id string) error {
 			return ErrLastOwner
 		}
 	}
+	// The account's keys go with it (ON DELETE CASCADE); collect them so
+	// their removal replicates too.
+	var keyIDs []string
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM api_keys WHERE owner_id = ?`, id)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			rows.Close()
+			return err
+		}
+		keyIDs = append(keyIDs, k)
+	}
+	rows.Close()
 	if _, err := tx.ExecContext(ctx, `DELETE FROM accounts WHERE id = ?`, id); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	for _, k := range keyIDs {
+		s.changed("key", k)
+	}
+	s.changed("account", id)
+	return nil
 }
 
 var (

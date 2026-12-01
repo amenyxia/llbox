@@ -1,14 +1,16 @@
-import { CalendarClock, Coins, Palette, Server } from "lucide-react";
+import { CalendarClock, Coins, Palette, Server, Store } from "lucide-react";
 import { useCan } from "@/lib/auth";
 import { PageHeader } from "@/components/ui/misc";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AppearancePanel } from "./appearance";
+import { CatalogsPanel } from "./catalogs";
 import { NodePanel } from "./node";
 import { PricingPanel } from "./pricing";
 import { SchedulingPanel } from "./scheduling";
 
 export function SettingsPage() {
   const models = useCan("models.read");
+  const installs = useCan("installs.read");
   const first = models ? "scheduling" : "node";
   return (
     <div>
@@ -23,6 +25,11 @@ export function SettingsPage() {
           {models ? (
             <TabsTrigger value="pricing">
               <Coins /> Pricing
+            </TabsTrigger>
+          ) : null}
+          {installs ? (
+            <TabsTrigger value="catalogs">
+              <Store /> Catalogs
             </TabsTrigger>
           ) : null}
           <TabsTrigger value="node">
@@ -40,6 +47,11 @@ export function SettingsPage() {
         {models ? (
           <TabsContent value="pricing" className="pt-4">
             <PricingPanel />
+          </TabsContent>
+        ) : null}
+        {installs ? (
+          <TabsContent value="catalogs" className="pt-4">
+            <CatalogsPanel />
           </TabsContent>
         ) : null}
         <TabsContent value="node" className="pt-4">

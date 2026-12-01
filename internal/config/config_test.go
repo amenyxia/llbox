@@ -252,3 +252,23 @@ func TestLoadUnreadable(t *testing.T) {
 		t.Fatal("want error reading a directory")
 	}
 }
+
+func TestPublicURLValidation(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "", "https://llbox.example.com": "https://llbox.example.com", "https://llbox.example.com/": "https://llbox.example.com",
+		"http://10.0.0.5:8470": "http://10.0.0.5:8470",
+	} {
+		c := Default()
+		c.Network.PublicURL = in
+		if err := c.Validate(); err != nil || c.Network.PublicURL != want {
+			t.Errorf("%q: %v -> %q", in, err, c.Network.PublicURL)
+		}
+	}
+	for _, bad := range []string{"llbox.example.com", "ftp://x.example.com", "https://x.example.com/path", "https://u:p@x.example.com", "https://x.example.com/?q=1", "https://"} {
+		c := Default()
+		c.Network.PublicURL = bad
+		if c.Validate() == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}

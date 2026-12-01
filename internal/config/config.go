@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -31,6 +32,15 @@ type Config struct {
 	Session Session `yaml:"sessions"`
 	History History `yaml:"history"`
 	Models  Models  `yaml:"models"`
+	Mesh    Mesh    `yaml:"mesh"`
+}
+
+// Mesh configures linking this node with the owner's other nodes.
+type Mesh struct {
+	// URL is how the other nodes reach this node's llbox port (e.g.
+	// http://10.0.0.5:8470 over a VPN). Empty means network.public_url.
+	// Mesh traffic is signed; use HTTPS or a private network for privacy.
+	URL string `yaml:"url"`
 }
 
 // Models configures where model files live.
@@ -65,6 +75,10 @@ type Network struct {
 	AdminAllow []string `yaml:"admin_allow"`
 	// BaseDomain enables subdomain mounts (<mount>.<base_domain>).
 	BaseDomain string `yaml:"base_domain"`
+	// PublicURL is the externally reachable origin of this node's llbox
+	// port (e.g. https://llbox.example.com). Share links are built from it;
+	// when empty they use the origin of the request that created them.
+	PublicURL string `yaml:"public_url"`
 
 	trusted []netip.Prefix
 	allow   []netip.Prefix
@@ -165,6 +179,25 @@ func (c *Config) Validate() error {
 	if d := c.Network.BaseDomain; d != "" && (strings.ContainsAny(d, "/: ") || strings.HasPrefix(d, ".")) {
 		errs = append(errs, fmt.Errorf("network.base_domain %q: want a bare domain like llm.example.com", d))
 	}
+	if u := c.Network.PublicURL; u != "" {
+		pu, err := url.Parse(u)
+		if err != nil || (pu.Scheme != "https" && pu.Scheme != "http") || pu.Host == "" || pu.User != nil ||
+			(pu.Path != "" && pu.Path != "/") || pu.RawQuery != "" || pu.Fragment != "" {
+			errs = append(errs, fmt.Errorf("network.public_url %q: want an origin like https://llbox.example.com", u))
+		} else {
+			c.Network.PublicURL = strings.TrimRight(u, "/")
+		}
+	}
+	if u := c.Mesh.URL; u != "" {
+		// A path prefix is allowed (llbox behind a reverse proxy under /x).
+		pu, err := url.Parse(u)
+		if err != nil || (pu.Scheme != "https" && pu.Scheme != "http") || pu.Host == "" || pu.User != nil ||
+			pu.RawQuery != "" || pu.Fragment != "" {
+			errs = append(errs, fmt.Errorf("mesh.url %q: want an address like http://10.0.0.5:8470", u))
+		} else {
+			c.Mesh.URL = strings.TrimRight(u, "/")
+		}
+	}
 	if c.Session.IdleTimeout.Duration > c.Session.Lifetime.Duration {
 		errs = append(errs, errors.New("sessions.idle_timeout must not exceed sessions.lifetime"))
 	}
@@ -251,4 +284,12 @@ func sanitizeName(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// MeshURL is the address other mesh nodes use for this node ("" = none).
+func (c *Config) MeshURL() string {
+	if c.Mesh.URL != "" {
+		return c.Mesh.URL
+	}
+	return c.Network.PublicURL
 }

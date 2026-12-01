@@ -188,6 +188,49 @@ type Meter struct {
 	pending map[pkey]float64
 
 	flushMu sync.Mutex
+
+	remote   RemoteUsage        // other mesh nodes' usage; nil = single node
+	onChange func(keyID string) // limits written locally (mesh capture)
+}
+
+// SetOnChange registers a hook called after a key's limits are written.
+func (m *Meter) SetOnChange(f func(keyID string)) { m.onChange = f }
+
+// RemoteUsage returns other nodes' usage of keyID per target since day
+// fromDay (yyyymmdd, UTC), split into today and this month.
+type RemoteUsage func(ctx context.Context, keyID string, today int) (day, month map[string]Units, err error)
+
+// SetRemote makes quotas count usage on the other nodes of the mesh too
+// (DESIGN §15: per-node G-counters, enforced on the mesh-wide sum). Set it
+// before serving.
+func (m *Meter) SetRemote(f RemoteUsage) { m.remote = f }
+
+// ReloadLimits re-reads a key's limits after they changed elsewhere (mesh
+// replication). Usage totals are kept.
+func (m *Meter) ReloadLimits(ctx context.Context, keyID string) error {
+	ks := m.state(keyID)
+	ks.mu.Lock()
+	defer ks.mu.Unlock()
+	if !ks.loaded {
+		return nil // loaded fresh on first use
+	}
+	var lim Limits
+	var raw string
+	err := m.db.QueryRowContext(ctx, "SELECT limits FROM key_limits WHERE key_id = ?", keyID).Scan(&raw)
+	switch {
+	case err == sql.ErrNoRows:
+	case err != nil:
+		return err
+	default:
+		if err := json.Unmarshal([]byte(raw), &lim); err != nil {
+			return err
+		}
+	}
+	ks.limits = lim
+	if lim.RPM == 0 {
+		ks.stamps = nil
+	}
+	return nil
 }
 
 // NewMeter creates a Meter. A nil now means time.Now.
@@ -309,6 +352,16 @@ func (m *Meter) Limits(ctx context.Context, keyID string) (Limits, error) {
 // SetLimits stores the key's limits; the zero value deletes them. The change
 // takes effect immediately for new requests.
 func (m *Meter) SetLimits(ctx context.Context, keyID string, l Limits) error {
+	if err := m.setLimits(ctx, keyID, l); err != nil {
+		return err
+	}
+	if m.onChange != nil {
+		m.onChange(keyID)
+	}
+	return nil
+}
+
+func (m *Meter) setLimits(ctx context.Context, keyID string, l Limits) error {
 	if err := l.Validate(); err != nil {
 		return err
 	}
@@ -478,15 +531,21 @@ func (m *Meter) Admit(ctx context.Context, keyID, target string) (*Admission, er
 			"This key can only run %s at a time and that many are already running. Please wait for one to finish and try again.",
 			plural(l.Concurrent, "request"))}
 	}
+	var rDay, rMonth map[string]Units
+	if m.remote != nil && len(l.Quotas) > 0 {
+		// Best effort: if the mesh view is unavailable, enforce on local
+		// usage rather than refusing service.
+		rDay, rMonth, _ = m.remote(ctx, keyID, dayNum(now))
+	}
 	for _, q := range l.Quotas {
 		if !glob(q.Target, target) {
 			continue
 		}
-		tot := ks.day
+		tot, rtot := ks.day, rDay
 		if q.Period == "month" {
-			tot = ks.month
+			tot, rtot = ks.month, rMonth
 		}
-		used := sumTargets(tot, q.Unit, q.Target)
+		used := sumTargets(tot, q.Unit, q.Target) + sumTargets(rtot, q.Unit, q.Target)
 		reset := resetTime(q, now)
 		if used >= q.Max {
 			return nil, &LimitError{Limit: quotaID(q), Reset: reset, Message: fmt.Sprintf(

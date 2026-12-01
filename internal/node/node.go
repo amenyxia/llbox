@@ -4,6 +4,7 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -35,11 +36,14 @@ import (
 	"github.com/amenyxia/llbox/internal/installer"
 	"github.com/amenyxia/llbox/internal/instance"
 	"github.com/amenyxia/llbox/internal/loader"
+	"github.com/amenyxia/llbox/internal/mesh"
 	"github.com/amenyxia/llbox/internal/models"
 	"github.com/amenyxia/llbox/internal/panel"
 	"github.com/amenyxia/llbox/internal/paths"
+	"github.com/amenyxia/llbox/internal/safefetch"
 	"github.com/amenyxia/llbox/internal/sched"
 	"github.com/amenyxia/llbox/internal/secrets"
+	"github.com/amenyxia/llbox/internal/share"
 	"github.com/amenyxia/llbox/internal/store"
 	"github.com/amenyxia/llbox/internal/tasks"
 	"github.com/amenyxia/llbox/internal/usage"
@@ -73,6 +77,15 @@ type Node struct {
 	loader    *loader.Loader
 	meter     *usage.Meter
 	gw        *gateway.Gateway
+	shares    *share.Store
+	fetcher   *safefetch.Fetcher
+	remote    *catalog.Remote
+
+	mesh       *mesh.Mesh
+	meshRemote *meshRemote
+	meshOnce   sync.Once
+	meshRT     http.RoundTripper
+	api        *api.API
 
 	pricingMu    sync.Mutex
 	pricingCache usage.Pricing
@@ -174,11 +187,22 @@ func Open(ctx context.Context, dataDir, version string, stderr io.Writer) (*Node
 	}
 	n.loader.SetScheduler(n.sched)
 	n.meter = usage.NewMeter(n.db, nil)
+	if err := n.openMesh(); err != nil {
+		return nil, fmt.Errorf("mesh: %w", err)
+	}
 	n.gw = gateway.New(gateway.Deps{
 		Auth: n.auth, Models: n.models, Installer: n.installer,
 		Runtime: gateway.LoaderRuntime(n.loader), Meter: n.meter, Pricing: n.pricing, Catalog: n.catalog,
-		Config: n.Config, Log: n.Log,
+		Remote: n.meshRemote, Config: n.Config, Log: n.Log,
 	})
+
+	n.shares = share.NewStore(n.db, n.mesh.ID.ID, n.mesh.Clock.Stamp)
+	n.fetcher = safefetch.New(safefetch.Options{
+		// Mesh peers may live on a private network (share links, catalogs).
+		AllowHost: n.isPeerHost,
+	})
+	n.remote = catalog.NewRemote(n.fetcher, n.catalogURLs, n.Log)
+	n.registerSharedKinds()
 
 	if needed, err := n.auth.SetupNeeded(ctx); err != nil {
 		return nil, err
@@ -231,6 +255,9 @@ func (n *Node) Start(ctx context.Context) error {
 	})
 	n.servers = []*http.Server{llboxSrv, gatewaySrv}
 
+	n.wg.Add(2)
+	go func() { defer n.wg.Done(); n.remote.Run(ctx) }()
+	go func() { defer n.wg.Done(); n.mesh.Run(ctx) }()
 	n.wg.Add(6)
 	go func() { defer n.wg.Done(); n.meter.Run(ctx) }()
 	go func() { defer n.wg.Done(); n.history.Run(ctx) }()
@@ -288,17 +315,26 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 			}
 			return n.db.SetSetting(ctx, sudoApprovalKey(installID), v)
 		},
+		Mesh:         meshAPI{n},
+		Shares:       n.shares,
+		Fetcher:      n.fetcher,
+		Remote:       n.remote,
+		SaveCatalogs: n.saveCatalogURLs,
+		GetApproval: func(ctx context.Context, installID string) (bool, error) {
+			v, err := n.db.Setting(ctx, sudoApprovalKey(installID))
+			return v == "1", err
+		},
 	})
+	n.api = a
 	mux := http.NewServeMux()
 	mux.Handle("/api/", a)
 	mux.Handle("/mcp", a.MCPHandler(n.Version))
+	mux.Handle("/s/", a) // unauthenticated share links
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		httpx.SetOp(r, "health", "")
 		httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
-	mux.HandleFunc("/mesh/", func(w http.ResponseWriter, r *http.Request) {
-		httpx.WriteError(w, http.StatusNotFound, "not_found", "mesh is not enabled on this node")
-	})
+	mux.Handle("/mesh/", n.mesh.Handler())
 	mux.Handle("/", webui.Handler())
 
 	// /mesh/ (signature-authenticated) and /health (proxy probes) bypass
@@ -306,22 +342,48 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 	// smuggle an /api request through the exemption.
 	exempt := func(r *http.Request) bool {
 		p := path.Clean("/" + r.URL.Path)
-		return p == "/health" || strings.HasPrefix(p, "/mesh/") && !strings.Contains(r.URL.RawPath, "%")
+		return p == "/health" || strings.HasPrefix(p, "/s/") && !strings.Contains(r.URL.RawPath, "%") ||
+			strings.HasPrefix(p, "/mesh/") && !strings.Contains(r.URL.RawPath, "%")
 	}
 	skipHistory := func(r *http.Request) bool {
 		// Record API and mesh calls; skip static UI assets and health probes.
 		p := r.URL.Path
-		return !(strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/mesh/") || p == "/mcp")
+		return !(strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/mesh/") || strings.HasPrefix(p, "/s/") || p == "/mcp")
 	}
+	// Forwarded gateway traffic carries the mounted app's own headers;
+	// the admin UI's CSP would break it on the forwarding node.
+	isMeshGateway := func(r *http.Request) bool { return strings.HasPrefix(r.URL.Path, "/mesh/gateway/") }
+	isMesh := func(r *http.Request) bool { return strings.HasPrefix(r.URL.Path, "/mesh/") }
 	return httpx.Chain(mux,
 		httpx.WithRequestInfo(ip, "llbox"),
 		httpx.WithHistory(noiseFilter{n.history}, skipHistory),
-		httpx.SecurityHeaders,
+		unless(isMeshGateway, httpx.SecurityHeaders),
 		httpx.AllowCIDRs(n.Config.Network.AdminAllowPrefixes(), exempt),
 		// Generous per-IP ceiling for everything on this port; login/setup
-		// have their own much tighter limit in the API.
-		httpx.NewIPRateLimiter(30, 120).Middleware,
+		// have their own much tighter limit in the API. Peers forward all
+		// their users' traffic from one address, so /mesh/ (signature
+		// checked before any body is read) gets its own, larger budget.
+		split(isMesh, httpx.NewIPRateLimiter(300, 1000).Middleware, httpx.NewIPRateLimiter(30, 120).Middleware),
 	)
+}
+
+// unless applies mw except to requests matching skip.
+func unless(skip func(*http.Request) bool, mw func(http.Handler) http.Handler) func(http.Handler) http.Handler {
+	return split(skip, func(h http.Handler) http.Handler { return h }, mw)
+}
+
+// split applies a to requests matching match and b to the rest.
+func split(match func(*http.Request) bool, a, b func(http.Handler) http.Handler) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		ha, hb := a(next), b(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if match(r) {
+				ha.ServeHTTP(w, r)
+				return
+			}
+			hb.ServeHTTP(w, r)
+		})
+	}
 }
 
 func (n *Node) gatewayHandler(ip *httpx.ClientIP) http.Handler {
@@ -372,6 +434,33 @@ func (n *Node) exposure(r *http.Request) any {
 	return doctor.Exposure(n.Config, keys, &doctor.RequestView{Scheme: info.Scheme, ClientIP: info.ClientIP}, time.Now())
 }
 
+// catalogURLs returns the configured remote catalogs (setting
+// catalogs.urls, a JSON array), or the defaults when never set.
+func (n *Node) catalogURLs(ctx context.Context) []string {
+	v, err := n.db.Setting(ctx, catalog.SettingKey)
+	if err != nil || v == "" {
+		return catalog.DefaultCatalogURLs
+	}
+	var urls []string
+	if json.Unmarshal([]byte(v), &urls) != nil {
+		return catalog.DefaultCatalogURLs
+	}
+	return urls
+}
+
+// saveCatalogURLs stores the catalog list. An empty list is stored as "[]"
+// (not deleted) so it overrides the defaults.
+func (n *Node) saveCatalogURLs(ctx context.Context, urls []string) error {
+	b, err := json.Marshal(urls)
+	if err != nil {
+		return err
+	}
+	if err := n.db.SetSetting(ctx, catalog.SettingKey, string(b)); err != nil {
+		return err
+	}
+	return n.mesh.Records.Capture(ctx, "setting", catalog.SettingKey)
+}
+
 // housekeeping runs periodic maintenance until ctx ends.
 func (n *Node) housekeeping(ctx context.Context) {
 	t := time.NewTicker(10 * time.Minute)
@@ -386,6 +475,9 @@ func (n *Node) housekeeping(ctx context.Context) {
 			}
 			if err := n.auth.PruneGatewaySessions(ctx); err != nil && ctx.Err() == nil {
 				n.Log.Warn("prune gateway sessions", "err", err)
+			}
+			if _, err := n.shares.Prune(ctx); err != nil && ctx.Err() == nil {
+				n.Log.Warn("prune shares", "err", err)
 			}
 		}
 	}

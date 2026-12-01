@@ -23,6 +23,9 @@ func cookieName(mount string) string { return "llbox_gw_" + mount }
 // mountAuth resolves the caller of a mount request: an API key (header) or a
 // gateway session cookie. ok is false when no credentials were presented.
 func (g *Gateway) mountAuth(r *http.Request, mount string) (p *auth.Principal, presented bool, err error) {
+	if fp := forwarded(r.Context()); fp != nil {
+		return fp, true, nil
+	}
 	ip := clientIP(r)
 	if k := bearer(r); strings.HasPrefix(k, "llb_") {
 		p, err := g.d.Auth.ResolveKey(r.Context(), k, ip)
@@ -55,7 +58,11 @@ func (g *Gateway) serveMountName(w http.ResponseWriter, r *http.Request, name, r
 	ctx := r.Context()
 	httpx.SetOp(r, "gateway.mount", name)
 	m, ok := g.routes.mount(ctx, name)
-	if !ok {
+	node := ""
+	if g.d.Remote != nil && forwarded(ctx) == nil {
+		node = g.d.Remote.PickMount(ctx, name, ok)
+	}
+	if !ok && node == "" {
 		httpx.SetOp(r, "gateway.no_route", "")
 		httpx.WriteError(w, http.StatusNotFound, "no_route", "no model route or mount matches this request")
 		return
@@ -83,6 +90,10 @@ func (g *Gateway) serveMountName(w http.ResponseWriter, r *http.Request, name, r
 	httpx.SetActor(r, p.Kind, p.KeyID+p.AccountID, p.ActorName())
 	if !mountAllowed(p, name) {
 		httpx.WriteError(w, http.StatusForbidden, "forbidden", "this key or account may not use "+name)
+		return
+	}
+	if node != "" {
+		g.d.Remote.Forward(w, r, node, ForwardMountPath(name, rest, subdomain, r.URL.Path), nil, p)
 		return
 	}
 	adm, ok := g.admit(w, r, "", p.KeyID, "mount:"+name)
@@ -249,7 +260,7 @@ func (g *Gateway) gate(w http.ResponseWriter, r *http.Request) {
 	if isSub {
 		mount = sub
 	}
-	if _, ok := g.routes.mount(r.Context(), mount); !ok {
+	if !g.mountExists(r.Context(), mount) {
 		httpx.WriteError(w, http.StatusNotFound, "no_route", "no such mount")
 		return
 	}

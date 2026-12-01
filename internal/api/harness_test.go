@@ -81,6 +81,7 @@ func newHarnessWith(t *testing.T, deps func(*Deps), mutate ...func(*config.Confi
 	mux := http.NewServeMux()
 	mux.Handle("/api/", a)
 	mux.Handle("/mcp", a.MCPHandler("vtest"))
+	mux.Handle("/s/", a)
 	handler := httpx.Chain(mux,
 		httpx.WithRequestInfo(httpx.NewClientIP(cfg.Network.TrustedPrefixes()), "llbox"),
 		httpx.WithHistory(hs, nil),

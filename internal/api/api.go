@@ -33,6 +33,7 @@ import (
 	"github.com/amenyxia/llbox/internal/params"
 	"github.com/amenyxia/llbox/internal/sched"
 	"github.com/amenyxia/llbox/internal/secrets"
+	"github.com/amenyxia/llbox/internal/share"
 	"github.com/amenyxia/llbox/internal/tasks"
 	"github.com/amenyxia/llbox/internal/usage"
 )
@@ -85,14 +86,25 @@ type Deps struct {
 	ActionHost  func(installID, instanceID string) action.Host
 	Panels      *panel.Store
 	SetApproval func(ctx context.Context, installID string, sudo bool) error
+	GetApproval func(ctx context.Context, installID string) (bool, error)
+
+	// Phase 9: mesh. Optional.
+	Mesh Mesh
+
+	// Phase 9: sharing and remote catalogs. Optional.
+	Shares       *share.Store
+	Fetcher      catalog.Fetcher // safe fetcher for URL imports and catalog URL validation
+	Remote       *catalog.Remote
+	SaveCatalogs func(ctx context.Context, urls []string) error
 }
 
 // API is the /api/v2 handler.
 type API struct {
-	d         Deps
-	mux       *http.ServeMux
-	authLimit *httpx.IPRateLimiter // pre-auth endpoints (login, setup)
-	log       *slog.Logger
+	d          Deps
+	mux        *http.ServeMux
+	authLimit  *httpx.IPRateLimiter // pre-auth endpoints (login, setup)
+	shareLimit *httpx.IPRateLimiter // GET /s/{token}
+	log        *slog.Logger
 
 	streamsMu sync.Mutex
 	streams   map[string]int // open event streams per principal
@@ -142,7 +154,7 @@ func (a *API) handle(pattern, op string, c auth.Capability, h handlerFunc) {
 			return
 		}
 		if c == accountOnly {
-			if p.Kind != "account" {
+			if p.Kind != "account" || forwardedPrincipal(r) != nil {
 				httpx.WriteError(w, http.StatusForbidden, "forbidden", "this endpoint requires a signed-in account, not an API key")
 				return
 			}
@@ -166,6 +178,9 @@ func (a *API) public(pattern, op string, h http.HandlerFunc) {
 // cookie. Cookie-authenticated unsafe requests must carry the session's CSRF
 // token in X-CSRF-Token.
 func (a *API) authenticate(w http.ResponseWriter, r *http.Request) (*auth.Principal, bool) {
+	if fp := forwardedPrincipal(r); fp != nil {
+		return a.authForwarded(w, r, fp)
+	}
 	ctx := r.Context()
 	ip := httpx.Info(r).ClientIP.String()
 
@@ -334,6 +349,8 @@ func (a *API) routes() {
 	a.schedRoutes()
 	a.gatewayRoutes()
 	a.actionRoutes()
+	a.meshRoutes()
+	a.shareRoutes()
 
 	a.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusNotFound, "not_found", "no such endpoint")

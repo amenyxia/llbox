@@ -129,6 +129,7 @@ func (s *Service) CompleteSetup(ctx context.Context, code, username, password st
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	s.changed("account", a.ID)
 	s.setupLim.Success(setupLimitKey)
 	return a, nil
 }

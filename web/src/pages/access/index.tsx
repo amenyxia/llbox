@@ -1,9 +1,10 @@
-import { BarChart3, KeyRound, Monitor, Users } from "lucide-react";
+import { BarChart3, KeyRound, Link2, Monitor, Users } from "lucide-react";
 import { useCan, useMe } from "@/lib/auth";
 import { PageHeader } from "@/components/ui/misc";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AccountsPanel } from "./accounts";
 import { KeysPanel } from "./keys";
+import { SharedLinksPanel } from "./shared-links";
 import { SessionsPanel } from "./sessions";
 import { UsagePanel } from "./usage";
 
@@ -11,6 +12,7 @@ export function AccessPage() {
   const { me } = useMe();
   const accounts = useCan("accounts.manage");
   const usage = useCan("keys.admin");
+  const shares = useCan("shares.create");
   const isAccount = me.kind === "account";
   return (
     <div>
@@ -23,6 +25,11 @@ export function AccessPage() {
           {accounts ? (
             <TabsTrigger value="accounts">
               <Users /> People & roles
+            </TabsTrigger>
+          ) : null}
+          {shares ? (
+            <TabsTrigger value="shared">
+              <Link2 /> Shared links
             </TabsTrigger>
           ) : null}
           {isAccount ? (
@@ -42,6 +49,11 @@ export function AccessPage() {
         {accounts ? (
           <TabsContent value="accounts" className="pt-4">
             <AccountsPanel />
+          </TabsContent>
+        ) : null}
+        {shares ? (
+          <TabsContent value="shared" className="pt-4">
+            <SharedLinksPanel />
           </TabsContent>
         ) : null}
         {isAccount ? (

@@ -84,6 +84,8 @@ export type Install = {
   error?: string;
   dir: string;
   task_id?: string;
+  update_available?: boolean;
+  latest_version?: string;
   created_at: string;
   updated_at: string;
 };
@@ -189,5 +191,10 @@ export type Recipe = {
   kind: "runner" | "service";
   description: string;
   homepage?: string;
+  /** "builtin" or the name of the catalog it comes from. */
   source: string;
+  catalog_url?: string;
+  recipe_url?: string;
+  sha256?: string;
+  tags?: string[];
 };
