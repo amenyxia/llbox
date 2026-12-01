@@ -20,9 +20,14 @@ import (
 	"github.com/amenyxia/llbox/internal/detect"
 	"github.com/amenyxia/llbox/internal/engine"
 	"github.com/amenyxia/llbox/internal/events"
+	"github.com/amenyxia/llbox/internal/files"
+	"github.com/amenyxia/llbox/internal/hf"
 	"github.com/amenyxia/llbox/internal/history"
 	"github.com/amenyxia/llbox/internal/httpx"
 	"github.com/amenyxia/llbox/internal/installer"
+	"github.com/amenyxia/llbox/internal/models"
+	"github.com/amenyxia/llbox/internal/params"
+	"github.com/amenyxia/llbox/internal/secrets"
 	"github.com/amenyxia/llbox/internal/tasks"
 )
 
@@ -48,6 +53,16 @@ type Deps struct {
 	Installer *installer.Service
 	Engines   *engine.Manager
 	Tasks     *tasks.Manager
+
+	// Phase 3: model files. Optional.
+	Files    *files.Manager
+	FileRefs FileRefs // nil = no model references
+	Models   *models.Store
+	// Params returns an install's parameter catalog (nil when its recipe
+	// has none).
+	Params  func(ctx context.Context, installID string) (*params.Catalog, error)
+	Secrets *secrets.Store
+	HF      *hf.Client
 }
 
 // API is the /api/v2 handler.
@@ -291,6 +306,9 @@ func (a *API) routes() {
 	a.handle("GET /api/v2/system/exposure", "system.exposure", auth.SettingsManage, a.exposure)
 
 	a.engineRoutes()
+	a.fileRoutes()
+	a.modelRoutes()
+	a.hfRoutes()
 
 	a.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusNotFound, "not_found", "no such endpoint")

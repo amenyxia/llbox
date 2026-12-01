@@ -30,6 +30,15 @@ type Config struct {
 	Network Network `yaml:"network"`
 	Session Session `yaml:"sessions"`
 	History History `yaml:"history"`
+	Models  Models  `yaml:"models"`
+}
+
+// Models configures where model files live.
+type Models struct {
+	// Dir is the models folder: downloads land here and the file manager is
+	// confined to it. Empty means "models" inside the data directory; a
+	// relative path is resolved against the data directory.
+	Dir string `yaml:"dir"`
 }
 
 // Node identifies this machine.

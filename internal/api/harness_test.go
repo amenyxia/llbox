@@ -39,6 +39,12 @@ type harness struct {
 
 func newHarness(t *testing.T, mutate ...func(*config.Config)) *harness {
 	t.Helper()
+	return newHarnessWith(t, nil, mutate...)
+}
+
+// newHarnessWith is newHarness with extra API dependencies (phase 2+).
+func newHarnessWith(t *testing.T, deps func(*Deps), mutate ...func(*config.Config)) *harness {
+	t.Helper()
 	ctx := context.Background()
 	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "llbox.db"))
 	if err != nil {
@@ -63,11 +69,15 @@ func newHarness(t *testing.T, mutate ...func(*config.Config)) *harness {
 	}
 	hs := history.New(db, 10_000, 0)
 	br := events.NewBroker()
-	a := New(Deps{
+	d := Deps{
 		Auth: svc, History: hs, Events: br, Config: cfg,
 		System:   func() SystemInfo { return SystemInfo{Node: "test", Version: "vtest"} },
 		Exposure: func(r *http.Request) any { return map[string]string{"scheme": httpx.Info(r).Scheme} },
-	})
+	}
+	if deps != nil {
+		deps(&d)
+	}
+	a := New(d)
 	mux := http.NewServeMux()
 	mux.Handle("/api/", a)
 	handler := httpx.Chain(mux,

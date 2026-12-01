@@ -73,3 +73,30 @@ func TestBuiltinRecipesPlan(t *testing.T) {
 		}
 	}
 }
+
+func TestParamsCatalogs(t *testing.T) {
+	c, err := Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Every recipe's params catalog must exist and parse.
+	for _, e := range c.List() {
+		r, _ := c.Get(e.ID)
+		if r.Params == nil || r.Params.Catalog == "" {
+			continue
+		}
+		if _, err := Params(r.Params.Catalog); err != nil {
+			t.Errorf("%s: %v", e.ID, err)
+		}
+	}
+	lc, err := Params("llama-server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lc.Canonical("c") != "ctx-size" {
+		t.Fatalf("alias c -> %q", lc.Canonical("c"))
+	}
+	if _, err := Params("../x"); err == nil {
+		t.Fatal("bad name accepted")
+	}
+}

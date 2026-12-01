@@ -26,13 +26,17 @@ import (
 	"github.com/amenyxia/llbox/internal/doctor"
 	"github.com/amenyxia/llbox/internal/engine"
 	"github.com/amenyxia/llbox/internal/events"
+	"github.com/amenyxia/llbox/internal/files"
 	"github.com/amenyxia/llbox/internal/fsperm"
 	"github.com/amenyxia/llbox/internal/gateway"
+	"github.com/amenyxia/llbox/internal/hf"
 	"github.com/amenyxia/llbox/internal/history"
 	"github.com/amenyxia/llbox/internal/httpx"
 	"github.com/amenyxia/llbox/internal/installer"
 	"github.com/amenyxia/llbox/internal/instance"
+	"github.com/amenyxia/llbox/internal/models"
 	"github.com/amenyxia/llbox/internal/paths"
+	"github.com/amenyxia/llbox/internal/secrets"
 	"github.com/amenyxia/llbox/internal/store"
 	"github.com/amenyxia/llbox/internal/tasks"
 	"github.com/amenyxia/llbox/internal/webui"
@@ -58,6 +62,9 @@ type Node struct {
 	tasks     *tasks.Manager
 	installer *installer.Service
 	engines   *engine.Manager
+	files     *files.Manager
+	models    *models.Store
+	secrets   *secrets.Store
 
 	servers []*http.Server
 	cancel  context.CancelFunc
@@ -131,6 +138,21 @@ func Open(ctx context.Context, dataDir, version string, stderr io.Writer) (*Node
 		return nil, err
 	}
 	n.engines = engine.New(n.installer, n.facts, n.events, filepath.Join(l.LogDir, "instances"), n.Log)
+
+	modelsDir := n.Config.Models.Dir
+	if modelsDir == "" {
+		modelsDir = "models"
+	}
+	if !filepath.IsAbs(modelsDir) {
+		modelsDir = filepath.Join(l.Dir, modelsDir)
+	}
+	if n.files, err = files.New(modelsDir); err != nil {
+		return nil, fmt.Errorf("models folder: %w", err)
+	}
+	n.models = models.NewStore(n.db)
+	if n.secrets, err = secrets.Open(n.db, l.Secret); err != nil {
+		return nil, err
+	}
 
 	if needed, err := n.auth.SetupNeeded(ctx); err != nil {
 		return nil, err
@@ -216,6 +238,12 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 		Installer: n.installer,
 		Engines:   n.engines,
 		Tasks:     n.tasks,
+		Files:     n.files,
+		FileRefs:  modelFileRefs{n.models, n.files},
+		Models:    n.models,
+		Params:    n.paramsCatalog,
+		Secrets:   n.secrets,
+		HF:        hf.NewClient(nil, n.hfToken),
 	})
 	mux := http.NewServeMux()
 	mux.Handle("/api/", a)

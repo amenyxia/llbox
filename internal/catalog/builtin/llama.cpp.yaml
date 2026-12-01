@@ -146,6 +146,9 @@ launch:
     http: http://127.0.0.1:${{ port }}/health
   ready_timeout: 10m
 
+params:
+  catalog: llama-server
+
 lifecycle:
   # One model per llama-server process: freeing VRAM means stopping it.
   prefer: stop

@@ -73,6 +73,7 @@ type Layout struct {
 	Database string // llbox.db
 	LogDir   string // logs/
 	Lock     string // llbox.lock (single-instance lock)
+	Secret   string // secret.key (master key for secrets at rest)
 }
 
 // In returns the file layout of the given data directory.
@@ -83,6 +84,7 @@ func In(dir string) Layout {
 		Database: filepath.Join(dir, "llbox.db"),
 		LogDir:   filepath.Join(dir, "logs"),
 		Lock:     filepath.Join(dir, "llbox.lock"),
+		Secret:   filepath.Join(dir, "secret.key"),
 	}
 }
 
