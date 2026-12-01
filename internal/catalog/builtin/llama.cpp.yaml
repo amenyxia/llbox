@@ -159,3 +159,17 @@ lifecycle:
   # One model per llama-server process: freeing VRAM means stopping it.
   prefer: stop
   stop: { signal: TERM, grace: 10s }
+
+actions:
+  slots:
+    label: Show slots
+    help: What each parallel slot of the server is doing right now.
+    output: json
+    http: { method: GET, url: "http://127.0.0.1:${{ port }}/slots" }
+
+panels:
+  - { widget: tps }
+  - { widget: prompt-tester, size: wide }
+  - { widget: models }
+  - { widget: action-panel, actions: [slots] }
+  - { widget: logs, size: full }

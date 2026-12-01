@@ -1,6 +1,9 @@
 package catalog
 
 import (
+	"github.com/amenyxia/llbox/internal/action"
+	"github.com/amenyxia/llbox/internal/panel"
+
 	"testing"
 
 	"github.com/amenyxia/llbox/internal/expr"
@@ -98,5 +101,30 @@ func TestParamsCatalogs(t *testing.T) {
 	}
 	if _, err := Params("../x"); err == nil {
 		t.Fatal("bad name accepted")
+	}
+}
+
+func TestActionsAndPanels(t *testing.T) {
+	c, err := Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range c.List() {
+		r, _ := c.Get(e.ID)
+		acts, err := action.Parse(r.Actions)
+		if err != nil {
+			t.Errorf("%s actions: %v", e.ID, err)
+			continue
+		}
+		ps, err := panel.Parse(r.Panels)
+		if err != nil {
+			t.Errorf("%s panels: %v", e.ID, err)
+			continue
+		}
+		for _, ref := range panel.ActionRefs(ps) {
+			if action.Find(acts, ref) == nil {
+				t.Errorf("%s: panel references unknown action %q", e.ID, ref)
+			}
+		}
 	}
 }

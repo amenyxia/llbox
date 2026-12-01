@@ -140,6 +140,23 @@ func (m *Manager) Unfree(id string) error {
 	return nil
 }
 
+// ActionEnv returns a copy of a live instance's expression environment
+// (port, model, install_dir, binary, facts…) and its recipe, for running the
+// recipe's actions against it.
+func (m *Manager) ActionEnv(id string) (expr.Env, *recipe.Recipe, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	x, ok := m.instances[id]
+	if !ok || (x.State != StateReady && x.State != StateStarting) {
+		return nil, nil, ErrNotFound
+	}
+	env := make(expr.Env, len(x.env))
+	for k, v := range x.env {
+		env[k] = v
+	}
+	return env, x.recipe, nil
+}
+
 // Meta reports an instance's recipe lifecycle: whether it can free memory
 // without stopping, and its preferred eviction mode.
 func (m *Manager) Meta(id string) (canFree bool, prefer string, err error) {

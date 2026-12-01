@@ -68,3 +68,22 @@ lifecycle:
       url: http://127.0.0.1:${{ port }}/free
       json: { unload_models: true, free_memory: true }
   stop: { signal: TERM, grace: 15s }
+
+actions:
+  free_vram:
+    label: Free VRAM
+    icon: memory
+    help: Unload models from GPU memory. ComfyUI reloads them on the next job.
+    http: { method: POST, url: "http://127.0.0.1:${{ port }}/free", json: { unload_models: true, free_memory: true } }
+  interrupt:
+    label: Stop current job
+    icon: stop
+    confirm: Stop the job that's running now?
+    http: { method: POST, url: "http://127.0.0.1:${{ port }}/interrupt" }
+
+panels:
+  - { id: running, widget: value, title: Jobs running, source: { http: { path: /queue } }, extract: { path: "$.queue_running.length" }, render: stat, interval: 3s }
+  - { id: waiting, widget: value, title: Jobs waiting, source: { http: { path: /queue } }, extract: { path: "$.queue_pending.length" }, render: stat, interval: 3s }
+  - { widget: action-panel, actions: [free_vram, interrupt] }
+  - { widget: gpu }
+  - { widget: logs, size: full }

@@ -36,6 +36,7 @@ import (
 	"github.com/amenyxia/llbox/internal/instance"
 	"github.com/amenyxia/llbox/internal/loader"
 	"github.com/amenyxia/llbox/internal/models"
+	"github.com/amenyxia/llbox/internal/panel"
 	"github.com/amenyxia/llbox/internal/paths"
 	"github.com/amenyxia/llbox/internal/sched"
 	"github.com/amenyxia/llbox/internal/secrets"
@@ -278,6 +279,15 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 		Meter:      n.meter,
 		Pricing:    n.pricing,
 		SetPricing: n.setPricing,
+		ActionHost: n.newActionHost,
+		Panels:     panel.NewStore(n.db),
+		SetApproval: func(ctx context.Context, installID string, sudo bool) error {
+			v := ""
+			if sudo {
+				v = "1"
+			}
+			return n.db.SetSetting(ctx, sudoApprovalKey(installID), v)
+		},
 	})
 	mux := http.NewServeMux()
 	mux.Handle("/api/", a)

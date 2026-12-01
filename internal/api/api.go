@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/amenyxia/llbox/internal/action"
 	"github.com/amenyxia/llbox/internal/auth"
 	"github.com/amenyxia/llbox/internal/catalog"
 	"github.com/amenyxia/llbox/internal/config"
@@ -28,6 +29,7 @@ import (
 	"github.com/amenyxia/llbox/internal/installer"
 	"github.com/amenyxia/llbox/internal/loader"
 	"github.com/amenyxia/llbox/internal/models"
+	"github.com/amenyxia/llbox/internal/panel"
 	"github.com/amenyxia/llbox/internal/params"
 	"github.com/amenyxia/llbox/internal/sched"
 	"github.com/amenyxia/llbox/internal/secrets"
@@ -78,6 +80,11 @@ type Deps struct {
 	Meter      *usage.Meter
 	Pricing    func() usage.Pricing
 	SetPricing func(ctx context.Context, p usage.Pricing) error
+
+	// Phase 6: actions & panels. Optional.
+	ActionHost  func(installID, instanceID string) action.Host
+	Panels      *panel.Store
+	SetApproval func(ctx context.Context, installID string, sudo bool) error
 }
 
 // API is the /api/v2 handler.
@@ -326,6 +333,7 @@ func (a *API) routes() {
 	a.hfRoutes()
 	a.schedRoutes()
 	a.gatewayRoutes()
+	a.actionRoutes()
 
 	a.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusNotFound, "not_found", "no such endpoint")

@@ -98,3 +98,9 @@ lifecycle:
   # vLLM's sleep mode frees little host memory; stopping is the reliable path.
   prefer: stop
   stop: { signal: TERM, grace: 30s }
+
+panels:
+  - { widget: tps }
+  - { widget: prompt-tester, size: wide }
+  - { widget: models }
+  - { widget: logs, size: full }
