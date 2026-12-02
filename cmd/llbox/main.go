@@ -55,6 +55,8 @@ func commands() []command {
 		{"link", "link computers: invite | join <code> | list | remove <computer>", cmdLink},
 		{"worker", "set this machine up as a worker for your computers: worker <code> (get the line from your own computer)", cmdWorker},
 		{"addresses", "show or set the addresses other computers use to reach this one: set <address>... | clear", cmdAddresses},
+		{"features", "show or turn optional features on or off: features [<name> on|off]", cmdFeatures},
+		{"cost", "set what a computer costs per hour: cost <computer> <amount>/h | --watts N --kwh P", cmdCost},
 		{"ui", "show or set web access: on | local | off", cmdUI},
 		{"setup-code", "print a fresh first-run setup code", cmdSetupCode},
 		{"mcp", "serve MCP over stdio for desktop AI clients (uses $LLBOX_API_KEY)", cmdMCP},

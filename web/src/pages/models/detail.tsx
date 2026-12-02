@@ -8,6 +8,7 @@ import { useCan } from "@/lib/auth";
 import type { Model, ModelCheck, Plan } from "@/lib/types";
 import { formatBytes, formatDate } from "@/lib/utils";
 import { PromptTester } from "@/components/prompt-tester";
+import { ModelCostLine } from "@/components/estimate-line";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
@@ -294,6 +295,9 @@ export function ModelDetailPage({ id }: { id: string }) {
         </div>
       </div>
 
+      <div className="mb-4 empty:hidden">
+        <ModelCostLine model={id} />
+      </div>
       <DownloadBanner model={model} check={check.data} downloads={downloads} />
       {check.data ? <ProblemList problems={check.data.problems} /> : null}
 

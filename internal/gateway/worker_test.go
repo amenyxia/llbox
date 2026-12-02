@@ -142,3 +142,76 @@ func TestWorkerMountsNeedTheirOwnAddress(t *testing.T) {
 		t.Fatalf("path mount on a member: %d %q", res.StatusCode, body)
 	}
 }
+
+// cachedRemote is a worker whose answers report cached prompt tokens.
+type cachedRemote struct{ workerRemote }
+
+func (f *cachedRemote) ForwardWith(w http.ResponseWriter, r *http.Request, node, path string, body []byte, p *auth.Principal, modify func(*http.Response) error) {
+	res := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}},
+		Body: io.NopCloser(strings.NewReader(`{"choices":[{"message":{"content":"Hi"}}],"usage":{"prompt_tokens":100,"completion_tokens":3,"prompt_tokens_details":{"cached_tokens":80}}}`))}
+	if modify != nil {
+		modify(res)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	io.Copy(w, res.Body)
+	res.Body.Close()
+}
+
+// The same model costs what the computer that served it charges: traffic
+// forwarded to a worker is priced with the worker's prices, not this one's.
+func TestWorkerTrafficIsPricedByTheTargetComputer(t *testing.T) {
+	f := &workerRemote{fakeRemote: fakeRemote{models: map[string]string{"Remote-Only": "nW"}}}
+	e := newEnv(t)
+	e.gw.d.Remote = f
+	e.gw.d.Pricing = func() usage.Pricing {
+		return usage.Pricing{Computers: map[string]usage.ComputerPricing{
+			"me": {Models: usage.ModelPrices{"*": {"tokens_out": 1}}},
+			"nW": {Models: usage.ModelPrices{"Remote-*": {"tokens_out": 10}}},
+		}}
+	}
+	k := e.key(auth.Grants{Models: []string{"*"}})
+	id := keyID(t, e, k)
+	if res, body := e.do("POST", "/v1/chat/completions", k, `{"model":"Remote-Only"}`); res.StatusCode != 200 {
+		t.Fatalf("%d %s", res.StatusCode, body)
+	}
+	tot, _ := e.meter.Totals(context.Background(), id)
+	if got := tot["day"][usage.UnitCost]; got != 30 { // 3 tokens at the worker's 10
+		t.Fatalf("cost = %v, want 30 (3 output tokens at the worker's price)", got)
+	}
+}
+
+// Cached prompt tokens are their own unit: they are not counted as input
+// tokens, are priced on their own and can be limited on their own.
+func TestCachedTokensAreTheirOwnUnit(t *testing.T) {
+	f := &cachedRemote{workerRemote{fakeRemote: fakeRemote{models: map[string]string{"Remote-Only": "nW"}}}}
+	e := newEnv(t)
+	e.gw.d.Remote = f
+	e.gw.d.Pricing = func() usage.Pricing {
+		return usage.Pricing{Computers: map[string]usage.ComputerPricing{
+			"nW": {Models: usage.ModelPrices{"*": {"tokens_in": 1, "tokens_cached": 0.01, "tokens_out": 2}}},
+		}}
+	}
+	k := e.key(auth.Grants{Models: []string{"*"}})
+	id := keyID(t, e, k)
+	if err := e.meter.SetLimits(context.Background(), id, usage.Limits{Quotas: []usage.Quota{{Unit: usage.UnitTokensCached, Period: "day", Max: 100}}}); err != nil {
+		t.Fatal(err)
+	}
+	if res, body := e.do("POST", "/v1/chat/completions", k, `{"model":"Remote-Only"}`); res.StatusCode != 200 {
+		t.Fatalf("%d %s", res.StatusCode, body)
+	}
+	tot, _ := e.meter.Totals(context.Background(), id)
+	d := tot["day"]
+	if d[usage.UnitTokensIn] != 20 || d[usage.UnitTokensCached] != 80 || d[usage.UnitTokensOut] != 3 {
+		t.Fatalf("units = %v, want 20 fresh in, 80 cached, 3 out", d)
+	}
+	if want := 20*1 + 80*0.01 + 3*2; d[usage.UnitCost] < want-1e-9 || d[usage.UnitCost] > want+1e-9 {
+		t.Fatalf("cost = %v, want %v", d[usage.UnitCost], want)
+	}
+	// 80 of 100 cached tokens used: one more request is fine, then the cap bites.
+	if res, _ := e.do("POST", "/v1/chat/completions", k, `{"model":"Remote-Only"}`); res.StatusCode != 200 {
+		t.Fatalf("second request: %d", res.StatusCode)
+	}
+	if res, body := e.do("POST", "/v1/chat/completions", k, `{"model":"Remote-Only"}`); res.StatusCode != 429 || !strings.Contains(body, "cached input tokens") {
+		t.Fatalf("third request: %d %s", res.StatusCode, body)
+	}
+}

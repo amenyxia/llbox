@@ -22,6 +22,13 @@ type meshNode struct {
 
 func startMeshNode(t *testing.T, name, user string) *meshNode {
 	t.Helper()
+	return startMeshNodeWith(t, name, user, nil)
+}
+
+// startMeshNodeWith runs prepare on the database path before the node opens
+// it (what `llbox init` does to a computer that hasn't started yet).
+func startMeshNodeWith(t *testing.T, name, user string, prepare func(dbPath string)) *meshNode {
+	t.Helper()
 	dir := filepath.Join(t.TempDir(), "data")
 	llbox, gateway := freeAddr(t), freeAddr(t)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -30,6 +37,9 @@ func startMeshNode(t *testing.T, name, user string) *meshNode {
 	y := fmt.Sprintf("node: {name: %s}\nlisten: {llbox: %q, gateway: %q}\nmesh: {url: \"http://%s\"}\n", name, llbox, gateway, llbox)
 	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(y), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	if prepare != nil {
+		prepare(filepath.Join(dir, "llbox.db"))
 	}
 	stderr := &syncBuf{}
 	n, err := Open(context.Background(), dir, "vtest", stderr)

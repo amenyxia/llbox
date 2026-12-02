@@ -18,6 +18,7 @@ import (
 	"github.com/amenyxia/llbox/internal/auth"
 	"github.com/amenyxia/llbox/internal/catalog"
 	"github.com/amenyxia/llbox/internal/config"
+	"github.com/amenyxia/llbox/internal/costs"
 	"github.com/amenyxia/llbox/internal/detect"
 	"github.com/amenyxia/llbox/internal/engine"
 	"github.com/amenyxia/llbox/internal/events"
@@ -83,6 +84,10 @@ type Deps struct {
 	Pricing    func() usage.Pricing
 	SetPricing func(ctx context.Context, p usage.Pricing) error
 
+	// Phase 17: optional features and cost estimates. Optional.
+	Features Features
+	Costs    Costs
+
 	// Phase 16: shared state. Optional.
 	// Computers lists this computer and the others, with how fresh their
 	// shared numbers are. RequestStats adds up the last hours hours of
@@ -121,6 +126,35 @@ type Deps struct {
 	SetMeshEncryption func(ctx context.Context, mode string) error
 	NetPublicURL      func(ctx context.Context) string
 	SetNetPublicURL   func(ctx context.Context, u string) error
+}
+
+// Features are the optional features (DESIGN §16): each account has its own
+// switches (replicated; Basic = all off, Advanced = all on when the account is
+// made), and a feature with a server-side effect is on for the server when any account has it on
+// or it is in use.
+type Features interface {
+	Account(ctx context.Context, accountID string) map[string]bool
+	SetAccount(ctx context.Context, accountID string, set map[string]bool) error
+	// SetupHint is what `llbox init` chose ("basic", "advanced" or ""): it
+	// only pre-selects the choice on the first-owner setup page.
+	SetupHint(ctx context.Context) string
+	SetSetupHint(ctx context.Context, choice string) error
+	// InUse names the features something already depends on, with a reason.
+	InUse(ctx context.Context) map[string]string
+	// Users lists, per feature, the usernames of accounts that have it on.
+	Users(ctx context.Context) map[string][]string
+	AccountID(ctx context.Context, username string) (string, bool)
+}
+
+// Costs is what the cost endpoints need (DESIGN §8). Hourly costs live in
+// the pricing, per computer.
+type Costs interface {
+	Currency(ctx context.Context) string
+	SetCurrency(ctx context.Context, c string) error
+	SetHourly(ctx context.Context, computer string, h *costs.Hourly) error
+	SaveBenchmark(ctx context.Context, model string, b costs.Benchmark) error
+	Estimates(ctx context.Context, model, computer string) (*costs.Report, error)
+	Summary(ctx context.Context, from, to time.Time) (*costs.Summary, error)
 }
 
 // API is the /api/v2 handler.
@@ -391,6 +425,7 @@ func (a *API) routes() {
 	a.hfRoutes()
 	a.schedRoutes()
 	a.gatewayRoutes()
+	a.featureRoutes()
 	a.statsRoutes()
 	a.actionRoutes()
 	a.meshRoutes()

@@ -455,20 +455,42 @@ session. So:
   anything: wall time × GPUs held). Limits and costs are per unit (§12).
 - Per target: latency, errors; TTFT + PP/TG tok/s for model routes;
   units/min and active sessions for mounts.
-- **Cost estimates** (optional feature, §16): a computer has an hourly cost
-  (rented: the provider's price; own hardware: watts × electricity price).
-  With measured PP/TG tok/s for a model (benchmark in the prompt tester, or
-  the running average from real traffic), llbox estimates cost per 1M input
-  and output tokens: `hourly ÷ (tok/s × 3600) × 1e6`, and offers it as the
-  route's price ("use estimate"). Estimates are labelled as such, show which
-  measurement they came from, and assume one request at a time (batching
-  makes real cost lower). Usage pages can show estimated spend from
-  `gpu_seconds` × hourly cost.
+- **Pricing is per computer.** One replicated setting keyed by computer
+  (node id: prefixes can change) holds, for each computer, its **hourly
+  cost** and its own model-pattern → per-unit prices. The same model can
+  cost differently on two computers. A request is priced by the computer that
+  did the work (for traffic forwarded to a worker, the worker); each member
+  prices what it serves or forwards and the "cost" counters add up across
+  the group, so spend caps count every computer. The currency symbol is
+  one net-wide setting. (An older single price list becomes every current
+  computer's prices once, on first start.)
+- **Cost estimates** (optional feature `costs`, §16). A computer's hourly
+  cost is either "I pay per hour" (a rate) or "My own hardware" (watts while
+  busy, optional watts idle, electricity price per kWh; busy cost =
+  watts ÷ 1000 × price). With a model's measured speed on that computer,
+  llbox estimates cost per 1M input and output tokens:
+  `hourly ÷ (tok/s × 3600) × 1e6`. The speed is the average of the last 7
+  days of hourly rollups when at least 5 requests went into it (PP and TG
+  each on their own), otherwise the latest benchmark from the prompt tester
+  (saved per model per computer, one replicated setting per computer). No
+  speed or no hourly cost means no estimate, never a divide by zero.
+  Estimates are labelled as such, say where the speed came from and assume
+  one request at a time (batching makes real cost lower). They show in
+  Settings → Pricing (per model row "Use estimate" fills the prices; "Copy
+  prices from" another computer), on a model's page, in the prompt tester
+  after a benchmark, and on the computer's card in Network. The Usage page
+  adds **Estimated cost** (busy time × hourly cost) and **Running cost**
+  (rented computers: every hour of the period at the hourly price, busy or
+  not; own hardware: idle hours × idle electricity). API:
+  `GET /api/v2/costs/estimates?model=&computer=`, `GET /api/v2/costs/summary`,
+  `PUT /api/v2/costs/computers/{id}/hourly`; CLI `llbox cost`.
 - **Cached prompt tokens** are their own unit, `tokens_cached`. These are
   input tokens the engine reused from its prompt cache: they cost almost no
   compute. They're read from the engine's response (llama.cpp timings, or
-  OpenAI's `cached_tokens`) and priced and limited separately from
-  `tokens_in`.
+  OpenAI's `cached_tokens`) and priced and limited separately: a request's
+  `tokens_in` counts only the prompt tokens that had to be worked out, and
+  `tokens_cached` the reused ones. The estimate prices them at 1% of input
+  ("almost free").
 - Route table = model routes + mounts → node + install, advertised across
   the mesh (§15). `/api/v2/routes` lists everything.
 - **Computer prefixes.** Every computer has a short prefix, e.g. `d` for the
@@ -833,7 +855,9 @@ Every piece of data falls in exactly one class:
 
 | Class | Data | Mechanism |
 |---|---|---|
-| **Node-local** (never copied) | installs, model configs, files, tasks, logs, raw metrics, secrets, sessions, panel overlays | Owned by that node. Viewing/editing another node = the API call is forwarded to it over the mesh with your identity; *that* node authorizes it. |
+| **Shared library** (replicated, any member edits) | recipe files (the recipe book), `.ini` files | One copy for the whole group: adding, editing or deleting a recipe or `.ini` file on one computer does it on all. Using them stays per computer: engines are installed per computer, and a computer gets models from an `.ini` by importing it (re-importing applies later edits). Workers get what members send with their management calls, never the library. |
+| **Node-local, backed up** | model settings (models, profiles/layers), installed engines' install choices, actions, panel overlays, rules & groups, the node's config.yaml (minus secrets) | Owned and used only by that node. A copy is kept by every member (see *Backups*) so a dead drive loses nothing. Viewing/editing = forwarded as below. |
+| **Node-local** (never copied) | installs themselves (binaries, venvs), model files, tasks, logs, request history, raw metrics, secrets, sessions | Owned by that node. Viewing/editing another node = the API call is forwarded to it over the mesh with your identity; *that* node authorizes it. |
 | **Advertised** (one writer: the node itself) | liveness, route table entries (§8) + load state, hardware summary, live GPU/queue stats | Each node publishes a versioned **descriptor**. Peers hold a long-lived stream to each other (live deltas + heartbeat); a full re-fetch on reconnect or version gap. Replaces ping polling. |
 | **Mesh-replicated** (any node may write) | accounts, roles, API keys (**hashes only**) + scopes + limits, share records, catalog list, gateway pricing, public address, mesh membership & revocations | Small LWW map: every record carries `(hybrid-logical-clock, origin node, tombstone)`. Peers exchange "changes since HLC x" on connect and push changes live. Conflicts are rare (one owner) and resolve deterministically. |
 | **Counters** | per-key usage for limits and the usage pages | Each node counts its own usage; per-node counters replicate (G-counter, merged by max). Every member re-serves the counters it holds for *all* origins (pulled by a local sequence cursor), so counts spread along any path and an offline node's last counts survive on the others. Each node keeps a per-origin "as of" (when that node's counters were last current here, directly or through others). Enforcement and the usage pages use the same mesh-wide sum — eventually consistent, overshoot bounded by sync latency. Kept 400 days. Concurrency limits are per node. Workers send and receive none; members count worker traffic. |
@@ -897,6 +921,30 @@ Two kinds of node, chosen when the pairing code is made:
   with it lifts an earlier removal of that computer.
 - Removing a worker revokes its key; its installs and files stay on the
   machine.
+
+### Joining and backups
+
+- **One command for any computer.** "Link a computer" makes a code for a
+  member or a worker. Either way it shows one line to paste on the new
+  machine: `llbox join <code>`. It sets the machine up from the code and the
+  group (name, port, addresses; members get the web UI on, workers off),
+  installs the service, starts and joins. A member then adopts everything
+  replicated, so a new computer starts with the group's accounts, keys,
+  settings, catalogs and preferences. Nothing is asked. `llbox link join`
+  stays for a computer that's already running.
+- **Backups.** Each node's small configuration (the *backed up* class above)
+  is published as a versioned, signed bundle owned by that node (one
+  writer). Every member keeps the latest bundle of every node, workers
+  included, capped per node (e.g. 20 MB). Members never apply another node's
+  bundle. Workers receive no bundles. Secrets, files, logs and history are
+  never in it.
+- **Replacing a computer.** For an offline computer, "Replace this computer"
+  makes a code like the one above. `llbox join <code>` on the new machine
+  takes over its name and prefix, restores its bundle (actions, panels,
+  rules, config, model settings), reinstalls its engines from the shared recipes and saved
+  choices, and re-downloads Hugging Face models as they're
+  needed. It then revokes the old identity. Secrets (HF token, …) are asked
+  again.
 
 ### Addresses and routing
 
@@ -993,24 +1041,40 @@ completion) · cmdk (⌘K palette) · uPlot (fast charts). Embedded in the binar
 Top bar: node switcher · loaded-model pill · ⌘K · task indicator.
 
 **Optional features:** things most people never need are off by default and
-listed in Settings → *Features*, each with one sentence on what it adds:
-cost estimates & pricing, limits & spend caps, macros in settings, linking
-computers (Network), workers, actions & panel editing, raw engine flags.
-`llbox init` asks once: "Just the basics, or show advanced features?"
-(advanced turns them all on). A feature that's off only hides its UI; it
-never changes behaviour or security, and anything already in use (a key
-with a limit, a linked computer) shows its feature as on with a note. The
-list is a replicated setting, so all linked computers look the same.
-The UI must work, with nothing broken or empty, with every feature off,
-every feature on, and any mix.
+listed in Settings → *Your features*, each with one sentence on what it adds:
+cost estimates & pricing (and later cheapest/fastest routing), limits &
+spend caps, macros in settings, linking computers (Network), workers,
+actions & panel editing, raw engine flags.
 
-**Your preferences follow you.** Per-account UI preferences (theme,
-appearance, table and list choices, collapsed sections, the Home layout)
-are a replicated record per account, not browser storage, so every
-computer's UI looks the same to you. The UI also saves where you were (page,
-the computer being viewed, open tab, filters). Opening llbox fresh on any
-computer, at its start page, takes you back there; a link to a specific
-page always wins. Browser storage is only a cache for the first paint.
+- **Per person.** Each account has its own switches, kept in a replicated
+  per-account preferences record (`prefs.<account id>`, a setting family like
+  benchmarks; other UI preferences join it later), so a person sees the same
+  screens on every computer and nobody else's choices change them. Any
+  signed-in account may change its own; switching never grants a capability,
+  which still gates everything. An administrator can set another account's
+  (`PUT /api/v2/settings/features/accounts/{name}`, `llbox features
+  --account`).
+- **Basic or Advanced when an account is made.** The setup page (first owner)
+  and Access → Add a person both have a Basic / Advanced toggle, Basic by
+  default: Basic leaves every switch off, Advanced turns them all on. There is
+  no shared default. `llbox init` asks "Just the basics, or show advanced
+  features?"; the answer is kept on that computer only (never replicated) until
+  the owner exists and only pre-selects the toggle on the setup page; the owner
+  gets it if setup is completed without changing it. (Run later on a node
+  that has an owner, it sets the owner's switches.) `llbox features [name
+  on|off] [--account NAME]` shows and edits one account's, the owner's by
+  default.
+- **In use beats off.** A feature something already depends on (a key with a
+  limit, a linked computer) shows as on for everyone, with the reason, and its
+  switch can't be turned off. Off only hides UI; it never changes behaviour or
+  security.
+- **Server effect.** Some features also do something on the server (today
+  only *costs*, which gates the routing suffixes). `features.ServerOn(name)`
+  says it is on when any enabled account has it on, or it is in use;
+  `GET /api/v2/settings/features` returns it as `server_on` beside the
+  caller's own switch and `in_use`, and the page explains it to administrators
+  ("On for the server because alice uses it").
+
 Light/dark themes, responsive down to phone width.
 
 ## 17. Import & Migration
@@ -1058,11 +1122,19 @@ Generic importers only:
     computer, "as of"), transitive counter gossip, replicated hourly request
     rollups, last-known descriptors for offline computers, pricing as a
     replicated setting.
-17. **Optional features & cost estimates:** Settings → Features, init
-    question, hourly cost per computer, cost per token from benchmarks.
+17. ✅ **Optional features & cost estimates:** Settings → Your features
+    (per account, replicated; Basic/Advanced when an account is made; "in use"
+    forces a feature on; `ServerOn` for server effects), `llbox init
+    --features` and `llbox features [--account]`, per-computer
+    pricing with hourly cost, cost per token from measured speed or
+    benchmarks, `tokens_cached` unit, estimated and running cost on Usage.
 18. **Routing choice & preferences:** `:cheap` / `:fast` suffixes on plain
     model names (costs feature); replicated per-account UI preferences and
     last state; feature-toggle UI matrix.
+19. **Joining, shared library and backups:** shared recipe book and `.ini`
+    files; `llbox join <code>` for members and workers,
+    per-node config backups kept by every member, "Replace this computer"
+    restore.
 
 ## 19. Testing strategy
 

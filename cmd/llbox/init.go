@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"strings"
 
@@ -13,8 +15,10 @@ import (
 
 	"github.com/amenyxia/llbox/internal/cli/prompt"
 	"github.com/amenyxia/llbox/internal/config"
+	"github.com/amenyxia/llbox/internal/features"
 	"github.com/amenyxia/llbox/internal/fsperm"
 	"github.com/amenyxia/llbox/internal/netaddr"
+	"github.com/amenyxia/llbox/internal/node"
 	"github.com/amenyxia/llbox/internal/paths"
 )
 
@@ -27,6 +31,7 @@ type initOptions struct {
 	UI       string
 	Advanced bool
 	Yes      bool
+	Features string // basic | advanced: which optional features show (DESIGN §16)
 
 	// Advanced-only; nil/"" means "leave as is".
 	Gateway        string
@@ -47,6 +52,7 @@ func cmdInit(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&o.Listen, "listen", "", "address:port the web interface listens on (default 127.0.0.1:8470, or the --address IP)")
 	fs.StringVar(&o.UI, "ui", "", "web interface: on, local (this computer only) or off")
 	fs.BoolVar(&o.Advanced, "advanced", false, "also ask about ports, trusted proxies, public address and the models folder")
+	fs.StringVar(&o.Features, "features", "", "basic (default) or advanced: show the optional features (costs, limits, linking, ...) in the web interface")
 	fs.BoolVar(&o.Yes, "yes", false, "don't ask for confirmation")
 	gateway := fs.String("gateway", "", "address:port for the model gateway (advanced)")
 	proxies := fs.String("trusted-proxies", "", "comma-separated proxy addresses whose X-Forwarded headers are trusted (advanced)")
@@ -123,6 +129,24 @@ func runInit(in io.Reader, out io.Writer, interactive bool, dataDir string, o in
 		if name, err = ask("What should this computer be called?", cur.Node.Name); err != nil {
 			return err
 		}
+	}
+
+	// Optional features: a worker has no web interface, so it isn't asked.
+	feat := strings.ToLower(o.Features)
+	if feat != "" && feat != "basic" && feat != "advanced" {
+		return fmt.Errorf("--features %q: want basic or advanced", o.Features)
+	}
+	if o.Worker {
+		feat = ""
+	} else if feat == "" && interactive {
+		i, err := p.Choose("Just the basics, or show advanced features too? (you can change this later in Settings → Features)", []string{
+			"Just the basics",
+			"Show advanced features too (costs, limits, linking computers, …)",
+		}, 0)
+		if err != nil {
+			return err
+		}
+		feat = []string{"basic", "advanced"}[i]
 	}
 
 	// Port of the llbox listen address, used when we choose the IP.
@@ -253,6 +277,7 @@ func runInit(in io.Reader, out io.Writer, interactive bool, dataDir string, o in
 	}
 
 	if len(changes) == 0 {
+		applyFeatures(out, dataDir, l, feat)
 		fmt.Fprintln(out, "Nothing to change.")
 		if o.Worker {
 			workerNextSteps(out)
@@ -291,6 +316,7 @@ func runInit(in io.Reader, out io.Writer, interactive bool, dataDir string, o in
 		return err
 	}
 	fmt.Fprintln(out, "Saved.")
+	applyFeatures(out, dataDir, l, feat)
 	if o.Worker {
 		workerNextSteps(out)
 	}
@@ -324,6 +350,41 @@ func runInit(in io.Reader, out io.Writer, interactive bool, dataDir string, o in
 		fmt.Fprintln(out, "llbox is running: restart it for the other changes to take effect.")
 	}
 	return nil
+}
+
+// applyFeatures turns the chosen set of optional features on or off: through
+// the running node, or, when none runs, into its database, which the node
+// publishes to the group when it starts.
+func applyFeatures(out io.Writer, dataDir string, l paths.Layout, feat string) {
+	if feat == "" {
+		return
+	}
+	advanced := feat == "advanced"
+	c := newConsole(dataDir)
+	var setup struct {
+		Needed bool `json:"needed"`
+	}
+	if c.do("GET", "/setup", nil, &setup) == nil {
+		var err error
+		if setup.Needed {
+			err = c.do("PUT", "/setup/features", map[string]string{"features": feat}, nil)
+		} else if owner, oerr := c.ownerName(); oerr != nil {
+			err = oerr
+		} else {
+			all := map[string]bool{}
+			for _, f := range features.All {
+				all[f.Name] = advanced
+			}
+			err = c.do("PUT", "/settings/features/accounts/"+url.PathEscape(owner), map[string]any{"features": all}, nil)
+		}
+		if err != nil {
+			fmt.Fprintln(out, "Couldn't change the optional features on the running node:", err)
+		}
+		return
+	}
+	if err := node.StoreFeaturesOffline(context.Background(), l.Database, advanced); err != nil {
+		fmt.Fprintln(out, "Couldn't save the optional features:", err)
+	}
 }
 
 func workerNextSteps(out io.Writer) {

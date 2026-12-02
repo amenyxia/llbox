@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/amenyxia/llbox/internal/catalog"
 	"github.com/amenyxia/llbox/internal/config"
@@ -272,7 +273,26 @@ func (k shareKind) Apply(ctx context.Context, id string, data json.RawMessage, d
 }
 
 // replicatedSettings are the settings that are mesh-wide.
-var replicatedSettings = map[string]bool{catalog.SettingKey: true, NetPublicURLKey: true, pricingKey: true}
+var replicatedSettings = map[string]bool{
+	catalog.SettingKey: true, NetPublicURLKey: true, pricingKey: true, currencyKey: true,
+}
+
+// replicatedPrefixes are families of replicated settings: one key per
+// computer (benchmarks), so two computers never write the same
+// key.
+var replicatedPrefixes = []string{benchPrefix, prefsPrefix}
+
+func replicated(key string) bool {
+	if replicatedSettings[key] {
+		return true
+	}
+	for _, p := range replicatedPrefixes {
+		if strings.HasPrefix(key, p) && len(key) > len(p) && len(key) < 200 {
+			return true
+		}
+	}
+	return false
+}
 
 // settingKind replicates the mesh-wide settings (the catalog list, the
 // public address, gateway pricing). A computer that already has a value when
@@ -284,7 +304,26 @@ func (settingKind) Name() string { return "setting" }
 
 func (k settingKind) List(ctx context.Context) (map[string]json.RawMessage, error) {
 	out := map[string]json.RawMessage{}
+	keys := []string{}
 	for key := range replicatedSettings {
+		keys = append(keys, key)
+	}
+	for _, p := range replicatedPrefixes {
+		rows, err := k.n.db.QueryContext(ctx, `SELECT key FROM settings WHERE key LIKE ? ESCAPE '\'`, strings.ReplaceAll(p, "_", `\_`)+"%")
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var key string
+			if err := rows.Scan(&key); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			keys = append(keys, key)
+		}
+		rows.Close()
+	}
+	for _, key := range keys {
 		if d, ok, err := k.Snapshot(ctx, key); err != nil {
 			return nil, err
 		} else if ok {
@@ -295,7 +334,7 @@ func (k settingKind) List(ctx context.Context) (map[string]json.RawMessage, erro
 }
 
 func (k settingKind) Snapshot(ctx context.Context, key string) (json.RawMessage, bool, error) {
-	if !replicatedSettings[key] {
+	if !replicated(key) {
 		return nil, false, nil
 	}
 	v, err := k.n.db.Setting(ctx, key)
@@ -307,7 +346,7 @@ func (k settingKind) Snapshot(ctx context.Context, key string) (json.RawMessage,
 }
 
 func (k settingKind) Apply(ctx context.Context, key string, data json.RawMessage, deleted bool) error {
-	if !replicatedSettings[key] {
+	if !replicated(key) {
 		return nil // a newer node's setting this one doesn't know
 	}
 	v := ""
@@ -328,6 +367,10 @@ func (k settingKind) Apply(ctx context.Context, key string, data json.RawMessage
 	}
 	if key == pricingKey {
 		k.n.resetPricingCache()
+		go k.n.migratePricing(context.Background()) // an older computer's single price list
+	}
+	if strings.HasPrefix(key, prefsPrefix) {
+		k.n.events.Publish("settings.features", nil)
 	}
 	if key == catalog.SettingKey && k.n.remote != nil {
 		go k.n.remote.Refresh(context.Background())

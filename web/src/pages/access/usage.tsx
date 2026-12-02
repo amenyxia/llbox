@@ -10,6 +10,8 @@ import { Empty, Skeleton, Table } from "@/components/ui/misc";
 import { Select } from "@/components/ui/select";
 import { type UsageRow } from "./key-detail";
 import { ComputerBreakdown, type UsageComputer } from "./computers";
+import { CostSummaryCard } from "./cost-summary";
+import { useFeature } from "@/lib/features";
 import { UNITS, unitLabel } from "./shared";
 
 const iso = (d: Date) => d.toISOString().slice(0, 10);
@@ -23,6 +25,7 @@ function group(rows: UsageRow[], by: "KeyID" | "Target", unit: string) {
 export function UsagePanel() {
   const [from, setFrom] = useState(iso(new Date(Date.now() - 30 * 86400e3)));
   const [to, setTo] = useState(iso(new Date()));
+  const costs = useFeature("costs");
   const [unit, setUnit] = useState("tokens_out");
   const q = useQuery({
     queryKey: ["keys", "usage-all", from, to],
@@ -64,6 +67,7 @@ export function UsagePanel() {
         </div>
       </div>
       {computers.length > 1 ? <p className="text-[13px] text-muted">Numbers from all your computers, added together.</p> : null}
+      {costs ? <CostSummaryCard from={from} to={to} /> : null}
       {q.isLoading ? (
         <Skeleton className="h-40" />
       ) : q.error ? (

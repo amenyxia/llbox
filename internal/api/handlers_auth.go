@@ -15,13 +15,20 @@ func (a *API) getSetup(w http.ResponseWriter, r *http.Request) {
 		a.writeAuthErr(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]bool{"needed": needed})
+	out := map[string]any{"needed": needed}
+	if needed && a.d.Features != nil {
+		out["features"] = a.d.Features.SetupHint(r.Context()) // what llbox init chose: pre-selects Basic or Advanced
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
 type credentials struct {
 	Code     string `json:"code,omitempty"`
 	Username string `json:"username"`
 	Password string `json:"password"`
+	// Features is the new account's choice at setup: "basic" (all optional
+	// features off) or "advanced" (all on). Empty uses what init chose, else basic.
+	Features string `json:"features,omitempty"`
 }
 
 func (a *API) postSetup(w http.ResponseWriter, r *http.Request) {
@@ -33,6 +40,14 @@ func (a *API) postSetup(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		a.writeAuthErr(w, err)
 		return
+	}
+	if a.d.Features != nil {
+		preset := in.Features
+		if preset == "" {
+			preset = a.d.Features.SetupHint(r.Context())
+		}
+		a.applyPreset(r.Context(), acc.ID, preset)
+		_ = a.d.Features.SetSetupHint(r.Context(), "")
 	}
 	httpx.SetActor(r, "account", acc.ID, acc.Username)
 	httpx.SetSummary(r, "created owner account "+acc.Username)

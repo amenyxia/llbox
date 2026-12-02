@@ -6,7 +6,8 @@ import { Input } from "@/components/ui/input";
 /** Usage units the gateway counts, in plain words. */
 export const UNITS: { value: string; label: string; short: string }[] = [
   { value: "requests", label: "Requests", short: "requests" },
-  { value: "tokens_in", label: "Words read (input tokens)", short: "input tokens" },
+  { value: "tokens_in", label: "Words read (new input tokens)", short: "input tokens" },
+  { value: "tokens_cached", label: "Words reused from memory (cached input)", short: "cached input tokens" },
   { value: "tokens_out", label: "Words written (output tokens)", short: "output tokens" },
   { value: "images", label: "Images", short: "images" },
   { value: "audio_seconds", label: "Audio seconds", short: "audio seconds" },

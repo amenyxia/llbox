@@ -14,6 +14,7 @@ import { Field, Input } from "@/components/ui/input";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { Empty, Skeleton, Table } from "@/components/ui/misc";
 import { Select } from "@/components/ui/select";
+import { FeaturesChoiceField, type FeaturesChoice } from "@/components/features-choice";
 
 type Role = { name: string; description: string; capabilities: string[]; builtin: boolean };
 type Capability = { name: string; description: string };
@@ -185,8 +186,9 @@ function CreateAccount({ roles, onDone }: { roles: Role[]; onDone: () => void })
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [role, setRole] = useState("viewer");
+  const [choice, setChoice] = useState<FeaturesChoice>("basic");
   const m = useMutation({
-    mutationFn: () => api.post("/accounts", { username: username.trim(), password, role }),
+    mutationFn: () => api.post("/accounts", { username: username.trim(), password, role, features: choice }),
     onSuccess: () => {
       toast.success(`Added ${username}`);
       qc.invalidateQueries({ queryKey: ["accounts"] });
@@ -219,6 +221,7 @@ function CreateAccount({ roles, onDone }: { roles: Role[]; onDone: () => void })
         <Field label="Role" help="What they're allowed to do. See the roles below.">
           <Select value={role} onChange={setRole} options={roleOptions(roles)} />
         </Field>
+        <FeaturesChoiceField value={choice} onChange={setChoice} />
       </div>
     </DialogContent>
   );

@@ -4,6 +4,7 @@ import { Check, Copy, Gauge, KeyRound, Pencil, Plus, Trash2 } from "lucide-react
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
 import { useCan, useMe } from "@/lib/auth";
+import { useFeature } from "@/lib/features";
 import { useSystem } from "@/lib/queries";
 import type { ApiKey } from "@/lib/types";
 import { copyText, formatDate, timeAgo } from "@/lib/utils";
@@ -98,6 +99,7 @@ function gatewayBase(listen: string | undefined): string {
 export function KeysPanel() {
   const { me } = useMe();
   const admin = useCan("keys.admin");
+  const limitsOn = useFeature("limits");
   const [all, setAll] = useState(false);
   const [detail, setDetail] = useState<ApiKey | null>(null);
   const [editing, setEditing] = useState<ApiKey | null>(null);
@@ -188,8 +190,8 @@ export function KeysPanel() {
                     <td className="whitespace-nowrap text-right">
                       {!k.revoked_at ? (
                         <>
-                          <Button size="sm" variant="ghost" aria-label={`Usage and limits for ${k.name}`} onClick={() => setDetail(k)}>
-                            <Gauge /> <span className="hidden sm:inline">Usage & limits</span>
+                          <Button size="sm" variant="ghost" aria-label={`${limitsOn ? "Usage and limits" : "Usage"} for ${k.name}`} onClick={() => setDetail(k)}>
+                            <Gauge /> <span className="hidden sm:inline">{limitsOn ? "Usage & limits" : "Usage"}</span>
                           </Button>
                           <Button size="sm" variant="ghost" aria-label={`Edit ${k.name}`} onClick={() => setEditing(k)}>
                             <Pencil /> <span className="hidden sm:inline">Edit</span>

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LogIn, PlusCircle, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage } from "@/lib/api";
+import { useFeature } from "@/lib/features";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Field, Input, Textarea } from "@/components/ui/input";
@@ -60,6 +61,7 @@ function freeWorkerName(taken: string[]): string {
 }
 
 function Invite() {
+  const workersOn = useFeature("workers");
   const [worker, setWorker] = useState(false);
   const [name, setName] = useState("");
   const [address, setAddress] = useState("");
@@ -75,6 +77,7 @@ function Invite() {
   const line = make.data ? (worker ? (make.data.command ?? `llbox worker ${make.data.code}`) : make.data.code) : "";
   return (
     <div className="space-y-4">
+      {workersOn ? (
       <fieldset className="space-y-2">
         <legend className="sr-only">What kind of computer</legend>
         {[
@@ -94,6 +97,7 @@ function Invite() {
           </label>
         ))}
       </fieldset>
+      ) : null}
       {worker ? (
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Name" htmlFor="worker-name" help="Letters, digits, dashes and underscores.">

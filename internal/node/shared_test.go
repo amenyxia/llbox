@@ -155,7 +155,8 @@ func TestPricingIsReplicated(t *testing.T) {
 	ctx := context.Background()
 	a := startMeshNode(t, "alpha", "alice")
 	// A price from before prices were shared: only in this node's settings.
-	if err := a.n.db.SetSetting(ctx, pricingKey, `{"m":{"tokens_out":2}}`); err != nil {
+	aid := a.n.mesh.ID.ID
+	if err := a.n.db.SetSetting(ctx, pricingKey, `{"computers":{"`+aid+`":{"models":{"m":{"tokens_out":2}}}}}`); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.n.mesh.Records.CaptureAll(ctx); err != nil { // what start-up does
@@ -194,23 +195,25 @@ func TestPricingIsReplicated(t *testing.T) {
 	price := func(m *meshNode) float64 {
 		_, body := m.do(t, "GET", "/api/v2/gateway/pricing", "")
 		var p struct {
-			Pricing map[string]map[string]float64
+			Computers map[string]struct {
+				Models map[string]map[string]float64
+			}
 		}
 		json.Unmarshal(body, &p)
-		return p.Pricing["m"]["tokens_out"]
+		return p.Computers[aid].Models["m"]["tokens_out"]
 	}
 	eventually(t, "the price on beta", func() bool { return price(b) == 2 })
 	// Changing it on beta reaches alpha; the later write wins.
-	if s, body := b.do(t, "PUT", "/api/v2/gateway/pricing", `{"pricing":{"m":{"tokens_out":3}}}`); s != http.StatusNoContent {
+	if s, body := b.do(t, "PUT", "/api/v2/gateway/pricing", `{"computers":{"`+aid+`":{"models":{"m":{"tokens_out":3}}}}}`); s != http.StatusNoContent {
 		t.Fatalf("put: %d %s", s, body)
 	}
 	eventually(t, "the new price on alpha", func() bool { return price(a) == 3 })
 	time.Sleep(10 * time.Millisecond)
-	if s, body := a.do(t, "PUT", "/api/v2/gateway/pricing", `{"pricing":{"m":{"tokens_out":4}}}`); s != http.StatusNoContent {
+	if s, body := a.do(t, "PUT", "/api/v2/gateway/pricing", `{"computers":{"`+aid+`":{"models":{"m":{"tokens_out":4}}}}}`); s != http.StatusNoContent {
 		t.Fatalf("put: %d %s", s, body)
 	}
 	eventually(t, "the last write on both", func() bool { return price(a) == 4 && price(b) == 4 })
-	if a.n.pricing()["m"][usage.UnitTokensOut] != 4 {
+	if a.n.pricing().Cost(aid, "m", usage.Units{usage.UnitTokensOut: 1}) != 4 {
 		t.Fatal("the gateway still prices from the old value")
 	}
 }

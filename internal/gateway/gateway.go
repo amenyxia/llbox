@@ -79,6 +79,7 @@ type Deps struct {
 	Catalog   *catalog.Catalog                         // built-in recipes (serving metadata for older installs)
 	Meter     *usage.Meter
 	Pricing   func() usage.Pricing // nil = free
+	SelfID    func() string        // this computer's node id, to price what it serves; nil = ""
 	Remote    Remote               // other mesh nodes; nil = this node only
 	Self      func() []string      // this node's name and id, for key node grants; nil = no names
 	Worker    func() bool          // this node is a worker: forwarded requests skip key limits and usage (the member does them)

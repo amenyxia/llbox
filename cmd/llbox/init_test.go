@@ -59,7 +59,7 @@ func TestInitInteractive(t *testing.T) {
 	// avoided by using a scripted "type" path: pick the final option via a big
 	// number would re-ask, so find it from the detected list size.
 	n := len(netaddr.PrivateAddrs())
-	script := "1\nbox2\ny\n" + strconv.Itoa(n+1) + "\nnas.lan\n\n" + "3\ny\n"
+	script := "1\nbox2\n1\ny\n" + strconv.Itoa(n+1) + "\nnas.lan\n\n" + "3\ny\n"
 	var out bytes.Buffer
 	if err := runInit(strings.NewReader(script), &out, true, dir, initOptions{}); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
@@ -79,7 +79,7 @@ func TestInitInteractive(t *testing.T) {
 func TestInitCancelled(t *testing.T) {
 	dir := t.TempDir()
 	var out bytes.Buffer
-	err := runInit(strings.NewReader("1\nbox\nn\n1\nn\n"), &out, true, dir, initOptions{})
+	err := runInit(strings.NewReader("1\nbox\n1\nn\n1\nn\n"), &out, true, dir, initOptions{})
 	if err == nil || !strings.Contains(err.Error(), "cancelled") {
 		t.Fatalf("err = %v", err)
 	}

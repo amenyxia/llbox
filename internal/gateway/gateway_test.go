@@ -133,7 +133,10 @@ func newEnv(t *testing.T) *env {
 	cfg.Network.BaseDomain = "llm.test"
 	e.gw = New(Deps{
 		Auth: as, Runtime: e.rt, Meter: e.meter, Config: cfg,
-		Pricing: func() usage.Pricing { return usage.Pricing{"Qwen-9B": {"tokens_out": 0.5}} },
+		SelfID: func() string { return "me" },
+		Pricing: func() usage.Pricing {
+			return usage.Pricing{Computers: map[string]usage.ComputerPricing{"me": {Models: usage.ModelPrices{"Qwen-9B": {"tokens_out": 0.5}}}}}
+		},
 		Source: func(context.Context) (Table, error) {
 			return Table{
 				Models: []ModelRoute{

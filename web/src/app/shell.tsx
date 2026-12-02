@@ -10,6 +10,7 @@ import { toast } from "sonner";
 import { api, errorMessage, seg, setTarget } from "@/lib/api";
 import { useMe } from "@/lib/auth";
 import { useEventStream } from "@/lib/events";
+import { useFeaturesOn, type FeatureName } from "@/lib/features";
 import { isLive, useInstances, useSystem, useTasks } from "@/lib/queries";
 import { useComputers } from "@/lib/managed";
 import { useTheme } from "@/lib/theme";
@@ -23,7 +24,7 @@ import { ComputerSwitcher } from "@/components/computer-switcher";
 import { ManagingBanner, SharedNote } from "@/components/remote";
 import { CommandPalette, useCommandPalette } from "./palette";
 
-type NavItem = { to: string; label: string; icon: ReactNode; cap?: string; exact?: boolean };
+type NavItem = { to: string; label: string; icon: ReactNode; cap?: string; exact?: boolean; feature?: FeatureName };
 
 export const NAV: { section?: string; items: NavItem[] }[] = [
   { items: [{ to: "/", label: "Home", icon: <Home />, exact: true }] },
@@ -40,7 +41,7 @@ export const NAV: { section?: string; items: NavItem[] }[] = [
     section: "Manage",
     items: [
       { to: "/activity", label: "Activity", icon: <Activity /> },
-      { to: "/network", label: "Network", icon: <Network />, cap: "system.read" },
+      { to: "/network", label: "Network", icon: <Network />, cap: "system.read", feature: "linking" },
       { to: "/access", label: "Access", icon: <KeyRound />, cap: "keys.manage" },
       { to: "/settings", label: "Settings", icon: <Settings /> },
     ],
@@ -49,11 +50,12 @@ export const NAV: { section?: string; items: NavItem[] }[] = [
 
 function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
   const { can } = useMe();
+  const on = useFeaturesOn();
   const path = useRouterState({ select: (s) => s.location.pathname });
   return (
     <nav className="flex flex-col gap-4">
       {NAV.map((group, i) => {
-        const items = group.items.filter((it) => !it.cap || can(it.cap));
+        const items = group.items.filter((it) => (!it.cap || can(it.cap)) && (!it.feature || on(it.feature)));
         if (!items.length) return null;
         return (
           <div key={i} className="flex flex-col gap-0.5">

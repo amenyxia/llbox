@@ -4,6 +4,7 @@ import { Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
 import { useCan } from "@/lib/auth";
+import { useFeature } from "@/lib/features";
 import { formatNumber } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { LineChart } from "@/components/chart";
@@ -43,19 +44,24 @@ export function dailySeries(rows: UsageRow[], unit: string, days = 30) {
 }
 
 export function KeyDetailDialog({ apiKey }: { apiKey: ApiKey }) {
+  const limits = useFeature("limits");
   return (
-    <DialogContent wide title={apiKey.name} description="How much this key has been used, and what it's allowed to use.">
+    <DialogContent wide title={apiKey.name} description={limits ? "How much this key has been used, and what it's allowed to use." : "How much this key has been used."}>
       <Tabs defaultValue="usage">
-        <TabsList>
-          <TabsTrigger value="usage">Usage</TabsTrigger>
-          <TabsTrigger value="limits">Limits</TabsTrigger>
-        </TabsList>
+        {limits ? (
+          <TabsList>
+            <TabsTrigger value="usage">Usage</TabsTrigger>
+            <TabsTrigger value="limits">Limits</TabsTrigger>
+          </TabsList>
+        ) : null}
         <TabsContent value="usage" className="pt-4">
           <UsageTab id={apiKey.id} />
         </TabsContent>
-        <TabsContent value="limits" className="pt-4">
-          <LimitsTab id={apiKey.id} />
-        </TabsContent>
+        {limits ? (
+          <TabsContent value="limits" className="pt-4">
+            <LimitsTab id={apiKey.id} />
+          </TabsContent>
+        ) : null}
       </Tabs>
     </DialogContent>
   );

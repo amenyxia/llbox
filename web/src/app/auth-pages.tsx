@@ -1,10 +1,11 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Zap } from "lucide-react";
 import { api, errorMessage, setCsrf } from "@/lib/api";
 import type { Me } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/input";
+import { FeaturesChoiceField, type FeaturesChoice } from "@/components/features-choice";
 
 function Frame({ title, subtitle, children }: { title: string; subtitle: ReactNode; children: ReactNode }) {
   return (
@@ -78,6 +79,14 @@ export function SetupPage() {
   const [confirm, setConfirm] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // `llbox init` may have chosen Advanced: pre-select it, unless it's changed here.
+  const [choice, setChoice] = useState<FeaturesChoice>("basic");
+  useEffect(() => {
+    api
+      .get<{ features?: string }>("/setup")
+      .then((s) => s.features === "advanced" && setChoice("advanced"))
+      .catch(() => undefined);
+  }, []);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (password !== confirm) {
@@ -87,7 +96,7 @@ export function SetupPage() {
     setBusy(true);
     setError("");
     try {
-      done(await api.post<Me>("/setup", { code: code.trim(), username, password }));
+      done(await api.post<Me>("/setup", { code: code.trim(), username, password, features: choice }));
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -117,6 +126,7 @@ export function SetupPage() {
         <Field label="Confirm password" htmlFor="p2">
           <Input id="p2" type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} required />
         </Field>
+        <FeaturesChoiceField value={choice} onChange={setChoice} />
         {error ? <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] text-bad">{error}</p> : null}
         <Button variant="primary" type="submit" className="w-full" loading={busy}>
           Create owner account

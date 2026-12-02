@@ -64,8 +64,13 @@ func (a *API) createAccount(w http.ResponseWriter, r *http.Request, p *auth.Prin
 		Username string `json:"username"`
 		Password string `json:"password"`
 		Role     string `json:"role"`
+		Features string `json:"features"` // "basic" (default) or "advanced"
 	}
 	if httpx.DecodeJSON(w, r, &in, maxBody) != nil {
+		return
+	}
+	if in.Features != "" && in.Features != "basic" && in.Features != "advanced" {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid", `features must be "basic" or "advanced"`)
 		return
 	}
 	if err := a.roleWithin(r.Context(), p, in.Role); err != nil {
@@ -77,6 +82,7 @@ func (a *API) createAccount(w http.ResponseWriter, r *http.Request, p *auth.Prin
 		a.writeAuthErr(w, err)
 		return
 	}
+	a.applyPreset(r.Context(), acc.ID, in.Features)
 	httpx.SetOp(r, "accounts.create", acc.ID)
 	httpx.SetSummary(r, "created account "+acc.Username+" ("+acc.Role+")")
 	a.d.Events.Publish("account.created", toAccount(acc))

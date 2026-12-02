@@ -65,33 +65,59 @@ func (n *Node) saveSchedPolicy(ctx context.Context, src []byte) (*sched.Policy, 
 // pricingKey is the settings key holding gateway pricing (JSON).
 const pricingKey = "gateway.pricing"
 
-// pricing returns the configured per-unit prices (cached briefly: it's read
+// parsePricing reads the pricing setting. The first versions kept one map of
+// model patterns for the whole group; legacy is set for that shape.
+func parsePricing(src string) (p usage.Pricing, legacy usage.ModelPrices, err error) {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(src), &top); err != nil {
+		return p, nil, err
+	}
+	for k := range top {
+		if k != "computers" {
+			if err := json.Unmarshal([]byte(src), &legacy); err != nil {
+				return p, nil, err
+			}
+			return p, legacy, nil
+		}
+	}
+	err = json.Unmarshal([]byte(src), &p)
+	return p, nil, err
+}
+
+// pricing returns the group's prices per computer (cached briefly: it's read
 // on every gateway request).
 func (n *Node) pricing() usage.Pricing {
 	n.pricingMu.Lock()
 	defer n.pricingMu.Unlock()
 	if n.pricingCache != nil && time.Since(n.pricingAt) < 10*time.Second {
-		return n.pricingCache
+		return *n.pricingCache
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	p := usage.Pricing{}
 	if src, err := n.db.Setting(ctx, pricingKey); err == nil && src != "" {
-		if err := json.Unmarshal([]byte(src), &p); err != nil {
+		var err error
+		if p, _, err = parsePricing(src); err != nil {
 			n.Log.Error("pricing setting is invalid", "err", err)
+			p = usage.Pricing{}
 		}
 	}
-	n.pricingCache, n.pricingAt = p, time.Now()
+	n.pricingCache, n.pricingAt = &p, time.Now()
 	return p
 }
 
-// setPricing stores per-unit prices and shares them with the other computers.
+// setPricing stores the prices and shares them with the other computers.
 func (n *Node) setPricing(ctx context.Context, p usage.Pricing) error {
+	for id, c := range p.Computers {
+		if c.Hourly == nil && len(c.Models) == 0 {
+			delete(p.Computers, id)
+		}
+	}
 	b, err := json.Marshal(p)
 	if err != nil {
 		return err
 	}
-	if len(p) == 0 {
+	if p.Empty() {
 		b = nil
 	}
 	if err := n.db.SetSetting(ctx, pricingKey, string(b)); err != nil {
@@ -100,6 +126,39 @@ func (n *Node) setPricing(ctx context.Context, p usage.Pricing) error {
 	n.resetPricingCache()
 	// Prices are shared by every computer of the group (DESIGN §15).
 	return n.mesh.Records.Capture(ctx, "setting", pricingKey)
+}
+
+// migratePricing turns the older single price list into every current
+// computer's own model prices, once: afterwards the setting has the new
+// shape and nothing matches again.
+func (n *Node) migratePricing(ctx context.Context) {
+	src, err := n.db.Setting(ctx, pricingKey)
+	if err != nil || src == "" {
+		return
+	}
+	_, legacy, err := parsePricing(src)
+	if err != nil || legacy == nil {
+		return
+	}
+	p := usage.Pricing{Computers: map[string]usage.ComputerPricing{}}
+	ids := []string{n.mesh.ID.ID}
+	if peers, err := n.mesh.Peers(ctx); err == nil {
+		for _, peer := range peers {
+			if peer.RevokedAt == nil {
+				ids = append(ids, peer.ID)
+			}
+		}
+	}
+	for _, id := range ids {
+		m := usage.ModelPrices{}
+		for pat, u := range legacy {
+			m[pat] = u
+		}
+		p.Computers[id] = usage.ComputerPricing{Models: m}
+	}
+	if err := n.setPricing(ctx, p); err != nil {
+		n.Log.Warn("migrating prices to per-computer prices", "err", err)
+	}
 }
 
 func (n *Node) resetPricingCache() {

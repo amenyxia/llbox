@@ -4,6 +4,7 @@ import { ChevronDown, ChevronRight, CircleHelp, RotateCcw, Search } from "lucide
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
 import { useCan } from "@/lib/auth";
+import { useFeature } from "@/lib/features";
 import type { Effective, Model, Param, ParamCatalog } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -59,6 +60,7 @@ function Control({ p, value, onChange, disabled, invalid }: { p: Param; value: s
     if (value && !opts.some((o) => o.value === value)) opts.push({ value, label: value });
     return <Select value={value} onChange={onChange} options={opts} disabled={disabled} />;
   }
+  const macros = useFeature("macros");
   const numeric = p.type === "int" || p.type === "float";
   const listId = p.type === "path" ? `paths-${p.key}` : undefined;
   return (
@@ -66,8 +68,9 @@ function Control({ p, value, onChange, disabled, invalid }: { p: Param; value: s
       <Input
         aria-label={p.label}
         aria-invalid={invalid}
-        // Text, not number: values may be macros like ${{ … }}.
-        type={numeric && !isMacro(value) ? "number" : "text"}
+        // Text, not number, when macros are on: values may be macros like ${{ … }}.
+        type={numeric && !macros && !isMacro(value) ? "number" : "text"}
+        placeholder={macros && numeric ? "a number, or a macro like ${{ … }}" : undefined}
         list={listId}
         inputMode={p.type === "int" ? "numeric" : numeric ? "decimal" : undefined}
         min={p.min}
@@ -220,6 +223,8 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
 
   const [draft, setDraft] = useState<Params>(model.params);
   const [raw, setRaw] = useState("");
+  const macros = useFeature("macros");
+  const rawOn = useFeature("raw_flags");
   const [view, setView] = useState<"basic" | "advanced">("basic");
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState<Set<string> | null>(null);
@@ -299,7 +304,7 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
   const needle = search.trim().toLowerCase();
   const shown = all.filter((p) => {
     if (needle) return [p.key, p.label, p.help ?? "", ...(p.aliases ?? [])].some((s) => s.toLowerCase().includes(needle));
-    return view === "advanced" || p.basic;
+    return (rawOn && view === "advanced") || p.basic;
   });
   const groups = useMemo(() => {
     const m = new Map<string, Param[]>();
@@ -318,6 +323,7 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
     <div className="space-y-4">
       <p className="text-[13px] text-muted">
         These settings control how this model runs. Anything you leave alone uses the inherited value shown on each row. Changes apply the next time the model loads.
+        {macros ? " A value can be a macro such as ${{ model.dir }}/template.jinja, worked out when the model loads." : ""}
       </p>
 
       {needsReload && reload?.loaded ? (
@@ -338,7 +344,7 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
       ) : null}
 
       <div className="flex flex-wrap items-center gap-3">
-        <div role="group" aria-label="Settings detail" className="inline-flex rounded-lg border border-line bg-surface p-0.5">
+        {rawOn ? <div role="group" aria-label="Settings detail" className="inline-flex rounded-lg border border-line bg-surface p-0.5">
           {(["basic", "advanced"] as const).map((v) => (
             <button
               key={v}
@@ -350,7 +356,7 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
               {v}
             </button>
           ))}
-        </div>
+        </div> : null}
         <div className="relative w-full max-w-xs">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-faint" />
           <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search all settings…" aria-label="Search settings" className="pl-8" />
@@ -362,7 +368,7 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
 
       {shown.length === 0 ? (
         <Card className="p-6 text-center text-[13px] text-muted">{all.length === 0 ? "This engine has no editable settings." : "No settings match."}</Card>
-      ) : view === "basic" && !needle ? (
+      ) : (!rawOn || view === "basic") && !needle ? (
         <Card className="overflow-hidden">{shown.map(row)}</Card>
       ) : (
         <div className="space-y-3">
@@ -396,12 +402,12 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
         </div>
       )}
 
-      <Card>
+      {rawOn ? <Card>
         <CardHeader title="Other settings" description="Settings the list above doesn't know about, one per line as name=value. For power users." />
         <CardBody>
           <Textarea aria-label="Other settings" value={raw} onChange={(e) => editRaw(e.target.value)} disabled={!canEdit} rows={3} className="font-mono text-[12px]" placeholder="some-flag=value" />
         </CardBody>
-      </Card>
+      </Card> : null}
 
       {canEdit && (dirty || errors.length > 0 || save.isPending) ? (
         <div className={cn("sticky bottom-3 z-10 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface px-3 py-2.5 shadow-pop")}>

@@ -165,8 +165,8 @@ func (g *Gateway) serveModel(w http.ResponseWriter, r *http.Request, proto strin
 	var release func()
 	finish := func(status int, st protocol.Stats) {
 		finishOnce.Do(func() {
-			units := usage.Units{usage.UnitTokensIn: float64(st.TokensIn), usage.UnitTokensOut: float64(st.TokensOut)}
-			adm.Done(units, g.cost(route.Model, units))
+			units := usage.ModelUnits(st.TokensIn, st.TokensOut, st.CachedIn)
+			adm.Done(units, g.cost(g.selfID(), route.Model, units))
 			g.metrics.Record(route.Model, status, st)
 			if release != nil {
 				release()
@@ -246,8 +246,8 @@ func (g *Gateway) forwardModelToWorker(w http.ResponseWriter, r *http.Request, w
 	finishOnce := sync.Once{}
 	finish := func(status int, st protocol.Stats) {
 		finishOnce.Do(func() {
-			units := usage.Units{usage.UnitTokensIn: float64(st.TokensIn), usage.UnitTokensOut: float64(st.TokensOut)}
-			adm.Done(units, g.cost(route.Model, units))
+			units := usage.ModelUnits(st.TokensIn, st.TokensOut, st.CachedIn)
+			adm.Done(units, g.cost(node, route.Model, units))
 			g.metrics.RecordOn(node, route.Model, status, st)
 		})
 	}
@@ -290,11 +290,21 @@ func (g *Gateway) admit(w http.ResponseWriter, r *http.Request, proto, keyID, ta
 	return adm, true
 }
 
-func (g *Gateway) cost(target string, u usage.Units) float64 {
+// cost prices what computer (a node id) served: the same model can cost
+// differently on two computers, and a request forwarded to a worker is priced
+// by the worker.
+func (g *Gateway) cost(computer, target string, u usage.Units) float64 {
 	if g.d.Pricing == nil {
 		return 0
 	}
-	return g.d.Pricing().Cost(target, u)
+	return g.d.Pricing().Cost(computer, target, u)
+}
+
+func (g *Gateway) selfID() string {
+	if g.d.SelfID == nil {
+		return ""
+	}
+	return g.d.SelfID()
 }
 
 func writeProtoOrPlain(w http.ResponseWriter, proto string, status int, typ, msg string, retry time.Duration) {

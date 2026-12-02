@@ -52,7 +52,12 @@ func (n *Node) openMesh() error {
 			n.Log.Warn("mesh: capture", "kind", kind, "id", id, "err", err)
 		}
 	}
-	n.auth.SetOnChange(capture)
+	n.auth.SetOnChange(func(kind, id string) {
+		capture(kind, id)
+		if kind == "account" {
+			n.dropPrefs(context.Background(), id)
+		}
+	})
 	n.meter.SetOnChange(func(keyID string) { capture("key_limits", keyID) })
 	n.meter.SetRemote(n.remoteUsage)
 	n.meter.SetMesh(id.ID, n.remoteUsageRows)

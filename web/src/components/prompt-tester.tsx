@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Gauge, Send, Timer } from "lucide-react";
 import { api, errorMessage, seg } from "@/lib/api";
 import { formatDuration, formatNumber } from "@/lib/utils";
@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
+import { ModelCostLine } from "./estimate-line";
 
 export type PromptResult = {
   model: string;
@@ -29,9 +30,12 @@ export type PromptResult = {
 export function PromptTester({ models, defaultModel, compact }: { models: string[]; defaultModel?: string; compact?: boolean }) {
   const [model, setModel] = useState(defaultModel ?? models[0] ?? "");
   const [prompt, setPrompt] = useState("Write a haiku about a small server humming at night.");
+  const qc = useQueryClient();
   const run = useMutation({
     mutationFn: (benchmark: boolean) =>
       api.post<PromptResult>(`/models/${seg(model)}/prompt`, benchmark ? { benchmark: true } : { prompt, max_tokens: 2048 }),
+    // A benchmark is remembered per computer; cost estimates use it.
+    onSuccess: (_, benchmark) => benchmark && qc.invalidateQueries({ queryKey: ["costs"] }),
   });
   const r = run.data;
   return (
@@ -87,6 +91,7 @@ export function PromptTester({ models, defaultModel, compact }: { models: string
                 <span className="text-muted">(empty reply)</span>
               ))}
           </p>
+          {run.variables && r.model ? <ModelCostLine model={r.model} /> : null}
         </div>
       ) : null}
     </div>

@@ -90,7 +90,8 @@ type Node struct {
 	api        *api.API
 
 	pricingMu    sync.Mutex
-	pricingCache usage.Pricing
+	pricingWrite sync.Mutex // read-modify-write of the pricing and benchmark settings
+	pricingCache *usage.Pricing
 	pricingAt    time.Time
 
 	uiMode      atomic.Pointer[string]
@@ -207,7 +208,7 @@ func Open(ctx context.Context, dataDir, version string, stderr io.Writer) (*Node
 	}
 	n.gw = gateway.New(gateway.Deps{
 		Auth: n.auth, Models: n.models, Installer: n.installer,
-		Runtime: gateway.LoaderRuntime(n.loader), Meter: n.meter, Pricing: n.pricing, Catalog: n.catalog,
+		Runtime: gateway.LoaderRuntime(n.loader), Meter: n.meter, Pricing: n.pricing, SelfID: func() string { return n.mesh.ID.ID }, Catalog: n.catalog,
 		Remote: n.meshRemote, Config: n.Config, Log: n.Log,
 		Self:   func() []string { return []string{n.mesh.Name(), n.mesh.ID.ID} },
 		Worker: n.mesh.IsWorker,
@@ -316,6 +317,7 @@ func (n *Node) Start(ctx context.Context) error {
 		go func() { defer n.wg.Done(); n.serve(ctlSrv, ctlLn, "control") }()
 	}
 
+	n.migratePricing(ctx)
 	n.wg.Add(2)
 	go func() { defer n.wg.Done(); n.remote.Run(ctx) }()
 	go func() { defer n.wg.Done(); n.mesh.Run(ctx) }()
@@ -374,6 +376,8 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 		Meter:        n.meter,
 		Pricing:      n.pricing,
 		SetPricing:   n.setPricing,
+		Features:     featuresAPI{n},
+		Costs:        costsAPI{n},
 		Computers:    n.computers,
 		RequestStats: n.requestStats,
 		ActionHost:   n.newActionHost,

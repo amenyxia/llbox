@@ -75,7 +75,7 @@ func TestValidate(t *testing.T) {
 }
 
 func TestPricingSpecificity(t *testing.T) {
-	p := Pricing{
+	p := ModelPrices{
 		"*":             {"tokens_out": 1},
 		"Qwen-*":        {"tokens_out": 2},
 		"Qwen-27B":      {"tokens_out": 3, "tokens_in": 1},
@@ -99,11 +99,11 @@ func TestPricingSpecificity(t *testing.T) {
 			t.Errorf("%s: %v want %v", c.target, got, c.want)
 		}
 	}
-	if (Pricing{"a": {"images": 1}}).Cost("b", u) != 0 {
+	if (ModelPrices{"a": {"images": 1}}).Cost("b", u) != 0 {
 		t.Error("no match should be free")
 	}
 	// tie on specificity: lexical first
-	tie := Pricing{"a?c": {"images": 1}, "ab?": {"images": 2}}
+	tie := ModelPrices{"a?c": {"images": 1}, "ab?": {"images": 2}}
 	if got := tie.Cost("abc", Units{"images": 1}); got != 1 {
 		t.Errorf("tie: %v", got)
 	}
@@ -476,5 +476,26 @@ func TestFmtAmount(t *testing.T) {
 		if got := fmtAmount(in); got != want {
 			t.Errorf("%v: %s want %s", in, got, want)
 		}
+	}
+}
+
+func TestModelUnitsSplitCachedTokens(t *testing.T) {
+	u := ModelUnits(100, 7, 80)
+	if u[UnitTokensIn] != 20 || u[UnitTokensCached] != 80 || u[UnitTokensOut] != 7 {
+		t.Fatalf("%v", u)
+	}
+	if u := ModelUnits(10, 1, 50); u[UnitTokensIn] != 0 || u[UnitTokensCached] != 10 {
+		t.Fatalf("cached can't exceed the prompt: %v", u)
+	}
+	if _, ok := ModelUnits(10, 1, 0)[UnitTokensCached]; ok {
+		t.Fatal("no cached tokens, no unit")
+	}
+	l := Limits{Quotas: []Quota{{Unit: UnitTokensCached, Period: "day", Max: 5}}}
+	if err := l.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	p := ModelPrices{"*": {UnitTokensIn: 1, UnitTokensCached: 0.1}}
+	if got := p.Cost("m", u); got < 27.999 || got > 28.001 {
+		t.Fatalf("priced separately: %v, want 20 + 80*0.1", got)
 	}
 }

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"time"
 
@@ -162,32 +163,61 @@ func (a *API) computers(ctx context.Context) []Computer {
 	return nonNil(a.d.Computers(ctx))
 }
 
-func (a *API) getPricing(w http.ResponseWriter, _ *http.Request, _ *auth.Principal) {
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"pricing": nonNilMap(a.d.Pricing())})
+func (a *API) getPricing(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	p := a.d.Pricing()
+	if p.Computers == nil {
+		p.Computers = map[string]usage.ComputerPricing{}
+	}
+	cur := "$"
+	if a.d.Costs != nil {
+		cur = a.d.Costs.Currency(r.Context())
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"computers": p.Computers, "currency": cur})
 }
 
 func (a *API) putPricing(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
 	var in struct {
-		Pricing usage.Pricing `json:"pricing"`
+		Computers map[string]usage.ComputerPricing `json:"computers"`
+		Currency  *string                          `json:"currency"`
 	}
 	if httpx.DecodeJSON(w, r, &in, maxBody) != nil {
 		return
 	}
-	for pat, units := range in.Pricing {
-		if pat == "" {
-			httpx.WriteError(w, http.StatusBadRequest, "invalid", "pricing: empty target pattern")
+	for id, c := range in.Computers {
+		if id == "" || len(id) > 128 {
+			httpx.WriteError(w, http.StatusBadRequest, "invalid", "pricing: a computer id is needed")
 			return
 		}
-		for u, v := range units {
-			if v < 0 || !validUnit(u) {
-				httpx.WriteError(w, http.StatusBadRequest, "invalid", "pricing."+pat+": bad unit or negative price "+u)
+		if c.Hourly != nil {
+			if err := c.Hourly.Validate(); err != nil {
+				httpx.WriteError(w, http.StatusBadRequest, "invalid", "pricing: "+err.Error())
 				return
 			}
 		}
+		for pat, units := range c.Models {
+			if pat == "" {
+				httpx.WriteError(w, http.StatusBadRequest, "invalid", "pricing: empty target pattern")
+				return
+			}
+			for u, v := range units {
+				if v < 0 || math.IsNaN(v) || math.IsInf(v, 0) || !validUnit(u) {
+					httpx.WriteError(w, http.StatusBadRequest, "invalid", "pricing."+pat+": bad unit or negative price "+u)
+					return
+				}
+			}
+		}
 	}
-	if err := a.d.SetPricing(r.Context(), in.Pricing); err != nil {
-		a.internal(w, err)
-		return
+	if in.Currency != nil && a.d.Costs != nil {
+		if err := a.d.Costs.SetCurrency(r.Context(), *in.Currency); err != nil {
+			httpx.WriteError(w, http.StatusBadRequest, "invalid", err.Error())
+			return
+		}
+	}
+	if in.Computers != nil {
+		if err := a.d.SetPricing(r.Context(), usage.Pricing{Computers: in.Computers}); err != nil {
+			a.internal(w, err)
+			return
+		}
 	}
 	httpx.SetSummary(r, "updated gateway pricing")
 	w.WriteHeader(http.StatusNoContent)
@@ -195,7 +225,7 @@ func (a *API) putPricing(w http.ResponseWriter, r *http.Request, _ *auth.Princip
 
 func validUnit(u string) bool {
 	switch u {
-	case usage.UnitRequests, usage.UnitTokensIn, usage.UnitTokensOut, usage.UnitImages, usage.UnitAudioSeconds, usage.UnitGPUSeconds:
+	case usage.UnitRequests, usage.UnitTokensIn, usage.UnitTokensOut, usage.UnitTokensCached, usage.UnitImages, usage.UnitAudioSeconds, usage.UnitGPUSeconds:
 		return true
 	}
 	return false

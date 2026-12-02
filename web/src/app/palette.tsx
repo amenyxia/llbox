@@ -7,6 +7,7 @@ import { Boxes, Cpu, Moon, Play, Sun } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
 import { useMe } from "@/lib/auth";
+import { useFeaturesOn } from "@/lib/features";
 import { useInstalls, useModels } from "@/lib/queries";
 import { useTheme } from "@/lib/theme";
 import { NAV } from "./shell";
@@ -32,6 +33,7 @@ const group = "px-1 [&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pt-
 
 export function CommandPalette({ state }: { state: { open: boolean; setOpen: (v: boolean) => void } }) {
   const { can } = useMe();
+  const featureOn = useFeaturesOn();
   const nav = useNavigate();
   const qc = useQueryClient();
   const [, setTheme] = useTheme();
@@ -62,7 +64,7 @@ export function CommandPalette({ state }: { state: { open: boolean; setOpen: (v:
               <Command.Empty className="py-8 text-center text-[13px] text-muted">No matches.</Command.Empty>
               <Command.Group heading="Go to" className={group}>
                 {NAV.flatMap((g) => g.items)
-                  .filter((it) => !it.cap || can(it.cap))
+                  .filter((it) => (!it.cap || can(it.cap)) && (!it.feature || featureOn(it.feature)))
                   .map((it) => (
                     <Command.Item key={it.to} value={`go ${it.label}`} onSelect={() => go(it.to)} className={item}>
                       {it.icon}

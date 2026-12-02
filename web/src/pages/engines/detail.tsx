@@ -5,6 +5,7 @@ import { AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, Eye, EyeOff, Pin, PinOff,
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
 import { useCan } from "@/lib/auth";
+import { useFeature } from "@/lib/features";
 import { cn, formatDate, timeAgo } from "@/lib/utils";
 import { isLive } from "@/lib/queries";
 import { Badge } from "@/components/ui/badge";
@@ -200,6 +201,7 @@ function Overview({ id }: { id: string }) {
   const inst = useInstallInstances(id);
   const mounts = (useRoutes().data?.mounts ?? []).filter((m) => m.install === id);
   const gw = useGateway();
+  const customize = useFeature("customize");
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<PanelRow[]>([]);
   useEffect(() => {
@@ -256,7 +258,7 @@ function Overview({ id }: { id: string }) {
         </Card>
       ) : null}
 
-      {canManage && (q.data?.length ?? 0) > 0 ? (
+      {canManage && customize && (q.data?.length ?? 0) > 0 ? (
         <div className="flex justify-end gap-2">
           {editing ? (
             <>

@@ -16,6 +16,7 @@ import { AddressesDialog } from "./addresses-dialog";
 import { AddressList } from "./address-list";
 import { EncryptionSetting, EncryptionState, ReceiverEncryptionSetting } from "./encryption-setting";
 import { PrefixSetting } from "./prefix-setting";
+import { ComputerCostRow } from "@/components/computer-cost";
 import { useSystem } from "@/lib/queries";
 import { hostOf, isOnline, type Descriptor, type MeshStatus, type Peer } from "./types";
 
@@ -73,6 +74,7 @@ export function SelfCard({ st, canManage }: { st: MeshStatus; canManage: boolean
           <ReceiverEncryptionSetting canManage={canManage} />
         </div>
       </dl>
+      <ComputerCostRow id={st.id} name={st.name || "this computer"} />
       <AddressesDialog open={editing} onOpenChange={setEditing} current={addresses} />
     </Card>
   );
@@ -171,6 +173,7 @@ export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: 
         ) : null}
       </div>
 
+      {removed ? null : <ComputerCostRow id={peer.id} name={peer.name} />}
       {d && !removed ? (
         <div className="mt-3 space-y-3 border-t border-line pt-3 text-[13px]">
           {!online && peer.descriptor_at ? (

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/amenyxia/llbox/internal/auth"
+	"github.com/amenyxia/llbox/internal/costs"
 	"github.com/amenyxia/llbox/internal/httpx"
 	"github.com/amenyxia/llbox/internal/loader"
 	"github.com/amenyxia/llbox/internal/protocol"
@@ -144,6 +145,12 @@ func (a *API) promptModel(w http.ResponseWriter, r *http.Request, _ *auth.Princi
 	if err != nil {
 		a.writePromptErr(w, err)
 		return
+	}
+	if in.Benchmark && a.d.Costs != nil {
+		// Remembered per model for this computer: the estimate's fallback
+		// when real traffic hasn't measured the speed yet.
+		_ = a.d.Costs.SaveBenchmark(r.Context(), res.Model, costs.Benchmark{
+			PP: res.PromptPerSec, TG: res.GenPerSec, TokensIn: res.TokensIn, TokensOut: res.TokensOut})
 	}
 	httpx.WriteJSON(w, http.StatusOK, res)
 }

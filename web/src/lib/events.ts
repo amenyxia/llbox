@@ -12,6 +12,7 @@ const invalidates: Record<string, string[][]> = {
   "sched.": [["scheduler"], ["instances"]],
   "account.": [["accounts"]],
   "key.": [["keys"]],
+  "settings.": [["features"]],
 };
 
 type Listener = (type: string, data: unknown) => void;
@@ -65,7 +66,7 @@ export function useEventStream(node: string) {
       for (const t of [
         "task.updated", "task.log", "install.updated", "install.removed", "instance.updated",
         "sched.plan", "sched.idle", "sched.load_failed",
-        "account.created", "account.updated", "account.deleted", "key.created",
+        "account.created", "account.updated", "account.deleted", "key.created", "settings.features",
       ]) es.addEventListener(t, handle as EventListener);
       es.addEventListener("resync", () => qc.invalidateQueries());
       es.onmessage = handle;

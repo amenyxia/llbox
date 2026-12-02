@@ -18,14 +18,18 @@ import (
 	"sync"
 	"time"
 
+	"github.com/amenyxia/llbox/internal/costs"
 	"github.com/amenyxia/llbox/internal/store"
 )
 
 // Usage units. "cost" is money in the owner's currency.
 const (
-	UnitRequests     = "requests"
-	UnitTokensIn     = "tokens_in"
-	UnitTokensOut    = "tokens_out"
+	UnitRequests  = "requests"
+	UnitTokensIn  = "tokens_in"
+	UnitTokensOut = "tokens_out"
+	// UnitTokensCached counts prompt tokens the engine reused from its
+	// prompt cache. They are not counted in UnitTokensIn.
+	UnitTokensCached = "tokens_cached"
 	UnitImages       = "images"
 	UnitAudioSeconds = "audio_seconds"
 	UnitGPUSeconds   = "gpu_seconds"
@@ -33,7 +37,7 @@ const (
 )
 
 var knownUnits = map[string]bool{
-	UnitRequests: true, UnitTokensIn: true, UnitTokensOut: true,
+	UnitRequests: true, UnitTokensIn: true, UnitTokensOut: true, UnitTokensCached: true,
 	UnitImages: true, UnitAudioSeconds: true, UnitGPUSeconds: true, UnitCost: true,
 }
 
@@ -105,13 +109,35 @@ func glob(pattern, target string) bool {
 	return err == nil && ok
 }
 
-// Pricing maps target patterns to a price per unit.
-type Pricing map[string]Units
+// ModelPrices maps model (or mount) patterns to a price per unit.
+type ModelPrices map[string]Units
+
+// ComputerPricing is what one computer costs to run and what it charges.
+type ComputerPricing struct {
+	// Hourly is what an hour of the computer costs (DESIGN §8).
+	Hourly *costs.Hourly `json:"hourly,omitempty"`
+	// Models are its prices per unit, by model pattern.
+	Models ModelPrices `json:"models,omitempty"`
+}
+
+// Pricing is the group's pricing, keyed by computer (node id; prefixes can
+// change, ids can't). The same model can cost differently on two computers.
+type Pricing struct {
+	Computers map[string]ComputerPricing `json:"computers,omitempty"`
+}
+
+// Empty reports whether nothing is priced.
+func (p Pricing) Empty() bool { return len(p.Computers) == 0 }
+
+// Cost prices u for target as served by computer.
+func (p Pricing) Cost(computer, target string, u Units) float64 {
+	return p.Computers[computer].Models.Cost(target, u)
+}
 
 // Cost prices u for target using the most specific matching pattern: an exact
 // target beats a glob, a glob with more literal characters beats a shorter
 // one, ties go to the lexically first pattern. The "cost" unit is ignored.
-func (p Pricing) Cost(target string, u Units) float64 {
+func (p ModelPrices) Cost(target string, u Units) float64 {
 	best, bestScore := "", -1
 	for pat := range p {
 		if pat != target && !glob(pat, target) {
@@ -440,7 +466,8 @@ type Admission struct {
 
 var unitNames = map[string]string{
 	UnitRequests: "requests", UnitTokensIn: "input tokens", UnitTokensOut: "output tokens",
-	UnitImages: "images", UnitAudioSeconds: "seconds of audio", UnitGPUSeconds: "seconds of GPU time",
+	UnitTokensCached: "cached input tokens",
+	UnitImages:       "images", UnitAudioSeconds: "seconds of audio", UnitGPUSeconds: "seconds of GPU time",
 }
 
 func fmtAmount(v float64) string {
@@ -812,4 +839,22 @@ func (m *Meter) Totals(ctx context.Context, keyID string) (map[string]Units, err
 		}
 	}
 	return map[string]Units{"day": day, "month": month}, nil
+}
+
+// ModelUnits are the units one finished model request used. tokensIn is the
+// whole prompt; the part the engine served from its prompt cache is counted
+// as its own unit (priced and limited separately), so tokens_in is only the
+// prompt tokens that had to be worked out.
+func ModelUnits(tokensIn, tokensOut, cached int64) Units {
+	if cached < 0 {
+		cached = 0
+	}
+	if cached > tokensIn {
+		cached = tokensIn
+	}
+	u := Units{UnitTokensIn: float64(tokensIn - cached), UnitTokensOut: float64(tokensOut)}
+	if cached > 0 {
+		u[UnitTokensCached] = float64(cached)
+	}
+	return u
 }

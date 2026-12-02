@@ -1,10 +1,12 @@
-import { CalendarClock, Coins, Palette, Server, Store } from "lucide-react";
+import { CalendarClock, Coins, Palette, Server, SlidersHorizontal, Store } from "lucide-react";
 import { useCan } from "@/lib/auth";
+import { useFeature } from "@/lib/features";
 import { SharedNote } from "@/components/remote";
 import { PageHeader } from "@/components/ui/misc";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AppearancePanel } from "./appearance";
 import { CatalogsPanel } from "./catalogs";
+import { FeaturesPanel } from "./features";
 import { NodePanel } from "./node";
 import { PricingPanel } from "./pricing";
 import { SchedulingPanel } from "./scheduling";
@@ -12,10 +14,11 @@ import { SchedulingPanel } from "./scheduling";
 export function SettingsPage() {
   const models = useCan("models.read");
   const installs = useCan("installs.read");
+  const costs = useFeature("costs");
   const first = models ? "scheduling" : "node";
   return (
     <div>
-      <PageHeader title="Settings" description="How this node shares its memory, what it charges, and how it looks." />
+      <PageHeader title="Settings" description="How this node shares its memory, which optional features show, and how it looks." />
       <Tabs defaultValue={first}>
         <TabsList>
           {models ? (
@@ -23,7 +26,7 @@ export function SettingsPage() {
               <CalendarClock /> Scheduling
             </TabsTrigger>
           ) : null}
-          {models ? (
+          {models && costs ? (
             <TabsTrigger value="pricing">
               <Coins /> Pricing
             </TabsTrigger>
@@ -36,6 +39,9 @@ export function SettingsPage() {
           <TabsTrigger value="node">
             <Server /> This node
           </TabsTrigger>
+          <TabsTrigger value="features">
+            <SlidersHorizontal /> Your features
+          </TabsTrigger>
           <TabsTrigger value="appearance">
             <Palette /> Appearance
           </TabsTrigger>
@@ -45,7 +51,7 @@ export function SettingsPage() {
             <SchedulingPanel />
           </TabsContent>
         ) : null}
-        {models ? (
+        {models && costs ? (
           <TabsContent value="pricing" className="pt-4">
             <SharedNote />
             <PricingPanel />
@@ -59,6 +65,9 @@ export function SettingsPage() {
         ) : null}
         <TabsContent value="node" className="pt-4">
           <NodePanel />
+        </TabsContent>
+        <TabsContent value="features" className="pt-4">
+          <FeaturesPanel />
         </TabsContent>
         <TabsContent value="appearance" className="pt-4">
           <AppearancePanel />

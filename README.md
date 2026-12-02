@@ -193,6 +193,26 @@ failover. `GET /v1/models` lists exactly what the key can ask for: each
 plain name that some computer it may use has, plus `<prefix>:<model>` for
 each of those computers. The key form shows that list as you type.
 
+## Optional features and cost estimates
+
+llbox starts with just the basics. **Settings → Your features** switches on
+the rest: costs & pricing, limits & spend caps, macros in settings, linking
+computers (the Network page), workers, panel editing and raw engine flags.
+The switches are yours (every person has their own, the same on all your
+computers). A feature that is off only hides its screens, and one you already
+use stays visible. New accounts, including the first owner on the setup page,
+choose Basic or Advanced; `llbox init` asks the same question
+(`--features basic|advanced`) and pre-selects it on the setup page.
+`llbox features [name on|off] [--account NAME]` does it from a terminal.
+
+With costs on, tell llbox what each computer costs per hour (a rented price,
+or watts × your electricity price: Settings → Pricing, the computer's card in
+Network, or `llbox cost <computer> 0.50/h` / `--watts 450 --kwh 0.30`).
+llbox then estimates a model's cost per million tokens from its measured
+speed (or a benchmark from the prompt tester), offers it as the price ("Use
+estimate"), and the Usage page shows estimated and running costs. Prices are
+per computer. Estimates assume one request at a time.
+
 ## Sharing and catalogs
 
 - **Share code:** Engines or Models → **Share** gives a pasteable code (or
@@ -226,6 +246,8 @@ llbox link pin C ADDR... choose the addresses to reach computer C at (--clear to
 llbox link prefix C P    set the model prefix of computer C (this one, or a worker) to P
 llbox link encryption C auto|always|off   how this computer talks to C (--this-computer required|optional: what it accepts from the internet)
 llbox addresses [set A...|clear]  show or set the addresses other computers use for this one
+llbox features [N on|off] show or turn an account's optional features on or off (--account NAME, default the owner)
+llbox cost C 0.50/h      set what computer C costs per hour (--watts N --kwh P for your own hardware, --clear)
 llbox ui [on|local|off]  show or set who can open the web interface
 llbox setup-code         print a fresh first-run setup code
 llbox reset-password U   reset an account's password (needs access to the data dir)
