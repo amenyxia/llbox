@@ -45,7 +45,7 @@ import (
 const bundleVersion = 1
 
 // maxBundleContent bounds what a bundle may expand to.
-const maxBundleContent = 256 << 20
+const maxBundleContent = 64 << 20
 
 // bundleDoc is the bundle as stored (before gzip). Hash covers Data only, so
 // the same configuration gives the same hash whenever it is packed.
@@ -478,7 +478,10 @@ func validModelsDir(dir string) bool {
 		return false
 	}
 	if !filepath.IsAbs(dir) {
-		return true
+		// Inside the data directory only: a backup (a worker's, say) can't
+		// point the models folder out of it with "..".
+		c := filepath.Clean(dir)
+		return c != ".." && !strings.HasPrefix(c, ".."+string(filepath.Separator))
 	}
 	if fi, err := os.Stat(dir); err == nil {
 		return fi.IsDir()
@@ -574,6 +577,11 @@ func (n *Node) restoreBackup(ctx context.Context, b *mesh.Backup, info *mesh.Rep
 		byID[in.ID] = in
 	}
 	sort.Strings(ids)
+	// Engines are reinstalled one at a time, in order: the first is started
+	// now (so a computer that can't run it hears so at once); each of the
+	// others starts when the one before it has ended, as its own visible task.
+	var firstTask string
+	var rest []func()
 	queued := 0
 	for _, id := range ids {
 		in := byID[id]
@@ -582,20 +590,59 @@ func (n *Node) restoreBackup(ctx context.Context, b *mesh.Backup, info *mesh.Rep
 			continue
 		}
 		ref := installer.Ref{Source: []byte(in.RecipeYAML), Catalog: in.Catalog, CatalogSHA256: in.CatalogSHA256, Library: in.Library}
+		builtin := false
 		if in.RecipeSource == "builtin" {
 			if _, err := n.catalog.Get(in.RecipeID); err == nil {
 				ref = installer.Ref{RecipeID: in.RecipeID}
+				builtin = true
 			}
 		}
-		if _, err := n.startInstall(ctx, ref, in.Inputs, id); err != nil {
-			rep.Installs = append(rep.Installs, RestoredInstall{ID: id, State: "failed", Message: plainInstallError(err)})
+		if worker && !builtin {
+			// A worker isn't fully trusted: what its backup says to run is
+			// only run here when it is a recipe that ships with llbox.
+			rep.Installs = append(rep.Installs, RestoredInstall{ID: id, State: "failed", Message: "a worker's own recipe isn't run from its backup; install it again by hand"})
 			continue
 		}
+		if queued == 0 {
+			t, err := n.startInstall(ctx, ref, in.Inputs, id)
+			if err != nil {
+				rep.Installs = append(rep.Installs, RestoredInstall{ID: id, State: "failed", Message: plainInstallError(err)})
+				continue
+			}
+			if t != nil {
+				firstTask = t.ID
+			}
+			rep.Installs = append(rep.Installs, RestoredInstall{ID: id, State: "queued", Message: "reinstalling; watch it in Activity"})
+		} else {
+			rep.Installs = append(rep.Installs, RestoredInstall{ID: id, State: "queued", Message: "reinstalls after the one before it; watch it in Activity"})
+			rest = append(rest, func() {
+				t, err := n.startInstall(n.bgContext(), ref, in.Inputs, id)
+				if err != nil {
+					n.Log.Warn("restore: couldn't reinstall an engine", "engine", id, "err", plainInstallError(err))
+					return
+				}
+				if t != nil {
+					n.tasks.Wait(t.ID)
+				}
+			})
+		}
 		queued++
-		rep.Installs = append(rep.Installs, RestoredInstall{ID: id, State: "queued", Message: "reinstalling; watch it in Activity"})
 		for _, name := range in.SecretInputs {
 			rep.Attention = append(rep.Attention, fmt.Sprintf("Enter %q again for %s (it is a secret, so it wasn't backed up).", name, id))
 		}
+	}
+	if len(rest) > 0 {
+		go func() {
+			if firstTask != "" {
+				n.tasks.Wait(firstTask)
+			}
+			for _, f := range rest {
+				if n.bgContext().Err() != nil {
+					return
+				}
+				f()
+			}
+		}()
 	}
 	if queued > 0 {
 		rep.Restored = append(rep.Restored, plural(queued, "engine being reinstalled", "engines being reinstalled"))
@@ -619,6 +666,15 @@ func (n *Node) restoreBackup(ctx context.Context, b *mesh.Backup, info *mesh.Rep
 	n.events.Publish("models.changed", nil)
 	n.events.Publish("installs.changed", nil)
 	return rep, nil
+}
+
+// bgContext is the context of work that outlives a request: it ends when the
+// node shuts down.
+func (n *Node) bgContext() context.Context {
+	if n.runCtx != nil {
+		return n.runCtx
+	}
+	return context.Background()
 }
 
 // plainInstallError turns an installer error into a sentence.

@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"github.com/amenyxia/llbox/internal/paths"
+	"github.com/amenyxia/llbox/internal/store"
 	"net"
 	"os"
 	"path/filepath"
@@ -278,5 +281,29 @@ func TestJoinWorkerInstallsAService(t *testing.T) {
 	err = runJoin(context.Background(), &out, &out, joinOptions{Code: workerCode(t, member), DataDir: shortDir(t), Yes: true})
 	if err == nil || !strings.Contains(err.Error(), "already installed as a service") {
 		t.Fatalf("already installed: %v", err)
+	}
+}
+
+// Replacing a computer's own accounts is never done without a yes: with
+// nobody to ask and no --yes, the join stops before changing anything.
+func TestJoinMemberWontReplaceAccountsSilently(t *testing.T) {
+	dir := shortDir(t)
+	n, err := node.Open(context.Background(), dir, "test", &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.Shutdown(context.Background())
+	db, err := store.Open(context.Background(), paths.In(dir).Database, store.NoMigrate())
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.ExecContext(context.Background(), `INSERT INTO accounts(id, username, password_hash, role, created_at, updated_at) VALUES('a1','me','x','owner',1,1)`)
+	db.Close()
+	pc := `{"u":"http://127.0.0.1:1","n":"node-x","s":"secret"}`
+	code := "llbox-pair:" + base64.RawURLEncoding.EncodeToString([]byte(pc))
+	var out bytes.Buffer
+	err = runJoin(context.Background(), &out, &out, joinOptions{Code: code, DataDir: dir, Foreground: true})
+	if err == nil || !strings.Contains(err.Error(), "--yes") {
+		t.Fatalf("err %v\n%s", err, out.String())
 	}
 }

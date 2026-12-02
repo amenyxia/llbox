@@ -90,22 +90,23 @@ type Mesh struct {
 	verify  *Verifier
 	log     *slog.Logger
 
-	poke        chan string // peer id to sync now ("" = all)
-	cursors     sync.Map    // peer id -> int64 seq cursor
-	gossipCur   sync.Map    // peer id -> gossipCursor (counters and rollups)
-	gossipMu    sync.Mutex  // serializes writes to mesh_counters and request_rollups
-	ownFull     atomic.Bool // this node's own counters were mirrored in full once
-	revoked     atomic.Bool // this node was removed from the mesh
-	role        atomic.Pointer[string]
-	verifyAny   *Verifier // like verify, but also knows removed nodes (see serveSync)
-	verifyProbe *Verifier // like verify, but also knows the node this one is joining
-	joining     atomic.Pointer[pendingJoin]
-	peerGen     atomic.Int64
-	syncMu      sync.Map // peer id -> *sync.Mutex
-	recheckBusy sync.Map // peer id -> true while its addresses are being rechecked
-	pushSoon    atomic.Bool
-	backupDraft atomic.Pointer[json.RawMessage] // this node's backup while it is being published (backup.go)
-	prefixMu    sync.Mutex                      // serializes changes to computer prefixes (prefix.go)
+	poke           chan string // peer id to sync now ("" = all)
+	cursors        sync.Map    // peer id -> int64 seq cursor
+	gossipCur      sync.Map    // peer id -> gossipCursor (counters and rollups)
+	workerBackupAt sync.Map    // worker id -> time its backup was last taken
+	gossipMu       sync.Mutex  // serializes writes to mesh_counters and request_rollups
+	ownFull        atomic.Bool // this node's own counters were mirrored in full once
+	revoked        atomic.Bool // this node was removed from the mesh
+	role           atomic.Pointer[string]
+	verifyAny      *Verifier // like verify, but also knows removed nodes (see serveSync)
+	verifyProbe    *Verifier // like verify, but also knows the node this one is joining
+	joining        atomic.Pointer[pendingJoin]
+	peerGen        atomic.Int64
+	syncMu         sync.Map // peer id -> *sync.Mutex
+	recheckBusy    sync.Map // peer id -> true while its addresses are being rechecked
+	pushSoon       atomic.Bool
+	backupDraft    atomic.Pointer[json.RawMessage] // this node's backup while it is being published (backup.go)
+	prefixMu       sync.Mutex                      // serializes changes to computer prefixes (prefix.go)
 
 	// Reverse links (reverse.go).
 	revMu      sync.Mutex
@@ -604,8 +605,8 @@ func (m *Mesh) syncPeer(ctx context.Context, p *Peer) {
 	if _, err := m.Peer(ctx, p.ID); err != nil {
 		return // forgotten while this sync waited (a worker that was removed)
 	}
-	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
+	// No total time limit: each page has an idle deadline (callWire).
+	cctx := ctx
 	cur, _ := m.cursors.Load(p.ID)
 	since, _ := cur.(int64)
 	gc := m.gossipCursor(p.ID)
@@ -1069,6 +1070,11 @@ func (m *Mesh) serveJoin(w http.ResponseWriter, r *http.Request) {
 		// Check what can be checked before the one-time code is used up.
 		if old, perr := m.Peer(ctx, replace); perr != nil || old.RevokedAt != nil || old.Role != role {
 			writeErr(w, http.StatusConflict, "replace_failed", "the computer this code replaces is already gone or replaced; make a new code")
+			return
+		} else if m.peerOnline(old) {
+			// It came back since the code was made: a computer that is still
+			// there is never replaced behind its owner's back.
+			writeErr(w, http.StatusConflict, "replace_failed", "the computer this code replaces is online again; remove it first if you still want to replace it")
 			return
 		}
 	}

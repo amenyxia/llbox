@@ -184,7 +184,11 @@ func runJoin(ctx context.Context, stdout, stderr io.Writer, o joinOptions) error
 		if accounts, models, installs := localSummary(dataDir); accounts > 0 {
 			fmt.Fprintf(stdout, "This computer has %s of its own. Joining replaces them with the accounts, keys and settings of the computers you join; you'll sign in with an account from there. Its models and engines (%d and %d) stay.\n",
 				plural(accounts, "account", "accounts"), models, installs)
-			if !o.Yes && o.Interactive && !ask("Replace them?") {
+			if !o.Yes && !o.Interactive {
+				// Nobody to ask: replacing accounts is never done silently.
+				return errors.New("this would replace this computer's accounts, and there is no one to ask here; run it again with --yes if that is what you want")
+			}
+			if !o.Yes && !ask("Replace them?") {
 				return errors.New("cancelled; nothing was changed")
 			}
 		}

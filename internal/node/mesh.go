@@ -756,9 +756,8 @@ func (m meshAPI) Join(ctx context.Context, code string) (any, error) {
 // restoreReplaced fetches the backup of the computer this one replaced from
 // the computer that made the code, and applies it.
 func (n *Node) restoreReplaced(ctx context.Context, res *mesh.JoinResult) (*RestoreReport, string) {
-	fctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	b, err := n.mesh.FetchBackup(fctx, res.Peer, res.Replace.Node)
+	// No total limit: the transfer has an idle deadline of its own.
+	b, err := n.mesh.FetchBackup(ctx, res.Peer, res.Replace.Node)
 	if err != nil {
 		n.Log.Warn("replacing a computer: couldn't get its backup", "err", err)
 		if errors.Is(err, mesh.ErrNoBackup) {

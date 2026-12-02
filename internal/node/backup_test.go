@@ -483,7 +483,8 @@ func TestReplaceRestoresAMember(t *testing.T) {
 	for _, in := range rep.Installs {
 		states[in.ID] = in
 	}
-	if states["eng"].State != "queued" || states["keyed"].State != "failed" || !strings.Contains(states["keyed"].Message, "graphics card") {
+	// Engines go one at a time: the first answers now, the rest after it.
+	if states["eng"].State != "queued" || states["keyed"].State != "queued" {
 		t.Fatalf("install states: %+v", rep.Installs)
 	}
 	// What needs attention, in plain words.
@@ -696,5 +697,143 @@ func TestBackupDownloadRoute(t *testing.T) {
 	}
 	if _, _, err := decodeBundle(body[:len(body)/2], bid); err == nil {
 		t.Fatal("a truncated bundle was accepted")
+	}
+}
+
+// Engines are reinstalled one at a time, in order, each as its own task.
+func TestRestoreReinstallsOneAtATime(t *testing.T) {
+	src := openOnly(t, "a")
+	seedConfiguration(t, src)
+	_, gz, err := src.buildBundle(context.Background(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := openOnly(t, "b")
+	var mu sync.Mutex
+	var started []string
+	running := 0
+	maxRunning := 0
+	release := make(chan struct{})
+	dst.installFn = func(_ context.Context, _ installer.Ref, _ map[string]any, id string) (*tasks.Task, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		started = append(started, id)
+		running++
+		maxRunning = max(maxRunning, running)
+		return dst.tasks.Start("install", id, id, func(r *tasks.Run) error {
+			<-release
+			mu.Lock()
+			running--
+			mu.Unlock()
+			return nil
+		}), nil
+	}
+	rep, err := dst.restoreBackup(context.Background(), &mesh.Backup{Data: gz}, &mesh.ReplaceInfo{Node: src.mesh.ID.ID, Name: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Installs) != 2 || rep.Installs[0].State != "queued" || rep.Installs[1].State != "queued" {
+		t.Fatalf("report: %+v", rep.Installs)
+	}
+	time.Sleep(200 * time.Millisecond)
+	mu.Lock()
+	if len(started) != 1 || started[0] != "eng" {
+		t.Fatalf("started too early: %v", started)
+	}
+	mu.Unlock()
+	release <- struct{}{}
+	eventually(t, "the second engine to start after the first ended", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(started) == 2 && started[1] == "keyed"
+	})
+	release <- struct{}{}
+	mu.Lock()
+	defer mu.Unlock()
+	if maxRunning != 1 {
+		t.Fatalf("%d installs ran at once", maxRunning)
+	}
+}
+
+// A backup can't point the models folder out of the data directory.
+func TestModelsDirStaysInside(t *testing.T) {
+	for _, d := range []string{"../elsewhere", "..", "a/../../b"} {
+		if validModelsDir(d) {
+			t.Errorf("%q accepted", d)
+		}
+	}
+	if !validModelsDir("models") || !validModelsDir("a/b") {
+		t.Error("an inside folder was refused")
+	}
+}
+
+// A worker's backup never makes its replacement run a recipe of its own.
+func TestWorkerBackupRunsNoCustomRecipes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a node")
+	}
+	src := openOnly(t, "a")
+	seedConfiguration(t, src)
+	_, gz, err := src.buildBundle(context.Background(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := startMeshNode(t, "alpha", "alice")
+	w, _ := startWorkerNode(t, "vps")
+	st, out := a.do(t, "POST", "/api/v2/mesh/invite", `{"worker":true}`)
+	var inv struct{ Code string }
+	json.Unmarshal(out, &inv)
+	if st != 200 {
+		t.Fatalf("invite: %d %s", st, out)
+	}
+	if st, out := console(w.n, "POST", "/api/v2/mesh/join", fmt.Sprintf(`{"code":%q}`, inv.Code)); st != 200 {
+		t.Fatalf("join: %d %s", st, out)
+	}
+	rec := &installRecorder{}
+	w.n.installFn = rec.fn
+	if !w.n.mesh.IsWorker() {
+		t.Fatal("not a worker")
+	}
+	rep, err := w.n.restoreBackup(context.Background(), &mesh.Backup{Data: gz}, &mesh.ReplaceInfo{Node: src.mesh.ID.ID, Name: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.calls) != 0 {
+		t.Fatalf("a worker's custom recipe ran: %v", rec.calls)
+	}
+	for _, in := range rep.Installs {
+		if in.State != "failed" {
+			t.Fatalf("%+v", in)
+		}
+	}
+}
+
+// A replace code can't be used once the computer it replaces is back online.
+func TestReplaceCodeRefusedWhenTheOldOneIsBack(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts three nodes")
+	}
+	a, b := startMeshNode(t, "alpha", "alice"), startMeshNode(t, "beta", "bob")
+	link(t, a, b)
+	bid := b.n.mesh.ID.ID
+	goOffline(t, a, b, bid)
+	st, out := a.do(t, "POST", "/api/v2/mesh/peers/"+bid+"/replace", `{"without_restore":true}`)
+	var code struct{ Code string }
+	json.Unmarshal(out, &code)
+	if st != 200 {
+		t.Fatalf("replace: %d %s", st, out)
+	}
+	// It shows signs of life again.
+	a.n.db.ExecContext(context.Background(), "UPDATE mesh_peers SET last_seen = ? WHERE id = ?", time.Now().UnixMilli(), bid)
+	c := startMeshNode(t, "newbeta", "carol")
+	st, jout := console(c.n, "POST", "/api/v2/mesh/join", fmt.Sprintf(`{"code":%q}`, code.Code))
+	if st == 200 || !strings.Contains(jout, "online again") {
+		t.Fatalf("join: %d %s", st, jout)
+	}
+	ps, _ := a.n.mesh.Peers(context.Background())
+	for _, p := range ps {
+		if p.ID == bid && p.RevokedAt != nil {
+			t.Fatal("the computer that was back was removed")
+		}
 	}
 }

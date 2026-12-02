@@ -339,6 +339,22 @@ func (m *Mesh) callAt(ctx context.Context, h hop, mode string, p *Peer, method, 
 }
 
 func (m *Mesh) callWire(w wire, p, relay *Peer, method, path, onBehalf string, body []byte) (data []byte, retry bool, err error) {
+	// A sync or backup answer can be ~20 MB: instead of a fixed total time it
+	// gets an idle deadline that restarts whenever bytes arrive.
+	long := isLongPath(path)
+	var idle *idleGuard
+	if long {
+		var cancel context.CancelFunc
+		w.ctx, cancel = context.WithCancel(w.ctx)
+		defer cancel()
+		idle = newIdleGuard(cancel, idleTimeout)
+		defer idle.stop()
+		if w.client != nil && w.client.Timeout != 0 {
+			c := *w.client
+			c.Timeout = 0
+			w.client = &c
+		}
+	}
 	req, err := m.requestAt(w.ctx, w.base, p, method, path, onBehalf, body)
 	if err != nil {
 		return nil, true, err
@@ -357,10 +373,13 @@ func (m *Mesh) callWire(w wire, p, relay *Peer, method, path, onBehalf string, b
 	// Sync and backup answers can carry a whole backup (up to 20 MB); nothing
 	// else a computer sends is more than a few MB.
 	limit := maxControlBody
-	if strings.HasPrefix(path, "/mesh/sync") || strings.HasPrefix(path, "/mesh/backup") {
+	var rd io.Reader = resp.Body
+	if long {
 		limit = maxSyncBody
+		idle.poke()
+		rd = &idleReader{r: resp.Body, g: idle}
 	}
-	data, err = io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
+	data, err = io.ReadAll(io.LimitReader(rd, int64(limit)+1))
 	if err != nil {
 		return nil, true, err
 	}
@@ -409,7 +428,7 @@ func (m *Mesh) Call(ctx context.Context, p *Peer, method, path, onBehalf string,
 	var lastErr error
 	for i, h := range hs {
 		cctx, cancel := ctx, context.CancelFunc(func() {})
-		if i < len(hs)-1 {
+		if i < len(hs)-1 && !isLongPath(path) {
 			cctx, cancel = context.WithTimeout(ctx, attemptTimeout)
 		}
 		data, secure, retry, err := m.callAt(cctx, h, r.mode, p, method, path, onBehalf, body)
@@ -618,4 +637,39 @@ func (t *routeTransport) RoundTrip(in *http.Request) (*http.Response, error) {
 		t.m.noteFailedHop(ctx, &t.peer, hs[len(hs)-1], lastErr)
 	}
 	return nil, lastErr
+}
+
+// idleTimeout is how long a sync or backup transfer may go without a byte
+// (a variable for tests).
+var idleTimeout = 20 * time.Second
+
+func isLongPath(path string) bool {
+	return strings.HasPrefix(path, "/mesh/sync") || strings.HasPrefix(path, "/mesh/backup")
+}
+
+// idleGuard cancels a request when nothing happened for d.
+type idleGuard struct {
+	t *time.Timer
+	d time.Duration
+}
+
+func newIdleGuard(cancel context.CancelFunc, d time.Duration) *idleGuard {
+	return &idleGuard{t: time.AfterFunc(d, cancel), d: d}
+}
+
+func (g *idleGuard) poke() { g.t.Reset(g.d) }
+func (g *idleGuard) stop() { g.t.Stop() }
+
+// idleReader restarts the guard whenever bytes arrive.
+type idleReader struct {
+	r io.Reader
+	g *idleGuard
+}
+
+func (r *idleReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	if n > 0 {
+		r.g.poke()
+	}
+	return n, err
 }

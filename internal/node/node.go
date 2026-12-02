@@ -115,6 +115,7 @@ type Node struct {
 	gwMu       sync.Mutex
 	gatewaySrv *http.Server // nil on a worker: it serves only the mesh port
 	cancel     context.CancelFunc
+	runCtx     context.Context // ends when the node shuts down (nil before Start)
 	wg         sync.WaitGroup
 }
 
@@ -260,6 +261,7 @@ func Open(ctx context.Context, dataDir, version string, stderr io.Writer) (*Node
 // background.
 func (n *Node) Start(ctx context.Context) error {
 	ctx, n.cancel = context.WithCancel(ctx)
+	n.runCtx = ctx
 	cfg := n.Config
 
 	llboxLn, err := net.Listen("tcp", cfg.Listen.Llbox)

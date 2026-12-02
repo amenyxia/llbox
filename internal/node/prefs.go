@@ -128,7 +128,7 @@ func (n *Node) PatchPrefs(ctx context.Context, accountID string, in api.PrefsPat
 var noResume = []string{"/login", "/logout", "/setup", "/join"}
 
 func validLastPath(p string) bool {
-	if p == "" || len(p) > 2048 || p[0] != '/' || strings.HasPrefix(p, "//") || strings.ContainsAny(p, "\\\r\n\x00") {
+	if p == "" || len(p) > 2048 || p[0] != '/' || strings.HasPrefix(p, "//") || strings.ContainsAny(p, "\\\r\n\t\x00") {
 		return false
 	}
 	path, _, _ := strings.Cut(p, "?")

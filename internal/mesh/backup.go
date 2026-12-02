@@ -33,6 +33,12 @@ const (
 	// replaceWindow is how long a replacement worker may fetch the backup of
 	// the computer it replaced.
 	replaceWindow = 24 * time.Hour
+)
+
+// workerBackupEvery is the least time between two backups kept from one worker.
+var workerBackupEvery = 5 * time.Minute
+
+const (
 
 	// KindBackup is the record kind.
 	KindBackup       = "backup"
@@ -233,13 +239,20 @@ func (m *Mesh) takeWorkerBackup(ctx context.Context, p *Peer, recs []Record) {
 		if r.Kind != KindBackup || r.ID != p.ID || r.Origin != p.ID || r.Deleted {
 			continue
 		}
+		// A worker can't make the members re-store and re-send a big bundle
+		// every few seconds by changing it all the time.
+		if v, ok := m.workerBackupAt.Load(p.ID); ok && time.Since(v.(time.Time)) < workerBackupEvery {
+			continue
+		}
 		if _, err := parseBackup(r.Data, p.ID); err != nil {
 			m.log.Warn("mesh: a worker's backup was refused", "peer", p.Name, "err", err)
 			continue
 		}
 		if err := m.Records.Store(ctx, KindBackup, p.ID, r.Data); err != nil {
 			m.log.Warn("mesh: a worker's backup could not be kept", "peer", p.Name, "err", err)
+			continue
 		}
+		m.workerBackupAt.Store(p.ID, time.Now())
 	}
 }
 
