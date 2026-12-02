@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy, Gauge, KeyRound, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -20,6 +20,50 @@ import { PatternInput } from "./shared";
 
 type Capability = { name: string; description: string };
 type Routes = { models: { model: string; name: string; protocols: string[] }[]; mounts: { name: string }[] };
+
+/** A value that follows `value` after it has stopped changing for `ms`. */
+function useDebounced<T>(value: T, ms: number): T {
+  const [v, setV] = useState(value);
+  useEffect(() => {
+    const t = setTimeout(() => setV(value), ms);
+    return () => clearTimeout(t);
+  }, [value, ms]);
+  return v;
+}
+
+/** The model names a key with these grants can use, as the gateway itself would list them. */
+function ModelPreview({ models, protocols, choose }: { models: string[]; protocols: string[]; choose: boolean }) {
+  const grants = useDebounced({ models, protocols, mounts: [], nodes: [], capabilities: [], choose_computer: choose }, 300);
+  const q = useQuery({
+    queryKey: ["status", "key-preview", grants],
+    queryFn: async () => (await api.post<{ models: string[] }>("/keys/preview-models", { grants })).models,
+    placeholderData: (prev) => prev,
+    retry: false,
+  });
+  const shown = 40;
+  const list = q.data ?? [];
+  return (
+    <div className="space-y-1.5 rounded-xl border border-line bg-raised/40 p-3" aria-live="polite">
+      <div className="text-[13px] font-medium">This key can use</div>
+      {q.error ? (
+        <p className="text-xs text-bad">{errorMessage(q.error)}</p>
+      ) : q.isLoading ? (
+        <Skeleton className="h-6" />
+      ) : list.length === 0 ? (
+        <p className="text-xs text-muted">No models right now. Check the patterns above, and that a model is installed.</p>
+      ) : (
+        <div className="flex flex-wrap gap-1.5">
+          {list.slice(0, shown).map((m) => (
+            <span key={m} className="max-w-full truncate rounded-md border border-line bg-surface px-2 py-0.5 font-mono text-[12px]">
+              {m}
+            </span>
+          ))}
+          {list.length > shown ? <span className="px-1 py-0.5 text-xs text-muted">and {list.length - shown} more</span> : null}
+        </div>
+      )}
+    </div>
+  );
+}
 
 const EXPIRY = [
   { v: "30", label: "30 days" },
@@ -181,7 +225,7 @@ function SecretBody({ apiKey, secret }: { apiKey: ApiKey; secret: string }) {
   const sys = useSystem();
   const [done, setDone] = useState<string>("");
   const base = gatewayBase(sys.data?.listen.gateway);
-  const model = apiKey.grants.models.find((m) => !/[*?[]/.test(m)) ?? "MODEL_NAME";
+  const model = apiKey.grants.models.find((m) => !m.startsWith("re:") && !/[*?[]/.test(m)) ?? "MODEL_NAME";
   const curl = `curl ${base}/v1/chat/completions \\\n  -H "Authorization: Bearer ${secret}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model": "${model}", "messages": [{"role": "user", "content": "Hello!"}]}'`;
   const copy = async (what: string, text: string) => {
     if (await copyText(text)) {
@@ -238,6 +282,7 @@ function CreateKeyDialog({ onCreated }: { onCreated: (r: { key: ApiKey; secret: 
   const [models, setModels] = useState<string[]>(["*"]);
   const [mounts, setMounts] = useState<string[]>([]);
   const [protocols, setProtocols] = useState<string[]>([]);
+  const [choose, setChoose] = useState(true);
   const [caps, setCaps] = useState<string[]>([]);
   const [manage, setManage] = useState(false);
   const [expiry, setExpiry] = useState("90");
@@ -257,6 +302,7 @@ function CreateKeyDialog({ onCreated }: { onCreated: (r: { key: ApiKey; secret: 
     setModels(["*"]);
     setMounts([]);
     setProtocols([]);
+    setChoose(true);
     setCaps([]);
     setManage(false);
     setExpiry("90");
@@ -267,7 +313,7 @@ function CreateKeyDialog({ onCreated }: { onCreated: (r: { key: ApiKey; secret: 
     mutationFn: () =>
       api.post<{ key: ApiKey; secret: string }>("/keys", {
         name: name.trim(),
-        grants: { models, protocols, mounts, nodes: [], capabilities: manage ? caps : [] },
+        grants: { models, protocols, mounts, nodes: [], choose_computer: choose, capabilities: manage ? caps : [] },
         allow_cidrs: cidrs
           .split(/[\s,]+/)
           .filter(Boolean)
@@ -316,7 +362,10 @@ function CreateKeyDialog({ onCreated }: { onCreated: (r: { key: ApiKey; secret: 
             <Input id="key-name" value={name} onChange={(e) => setName(e.target.value)} autoFocus placeholder="My chat app" />
           </Field>
 
-          <Field label="Models it can use" help="Names or patterns. “*” means every model, “qwen*” means every model starting with qwen. Leave empty to allow none.">
+          <Field
+            label="Models it can use"
+            help="Names or patterns. “*” means every model, “qwen*” every model starting with qwen. Start a pattern with re: to write a regular expression, like re:^qwen3-(8|14)b$. A pattern can name a computer: “d:qwen*” means only on the computer whose prefix is d. Leave empty to allow none."
+          >
             <PatternInput
               label="Model pattern"
               value={models}
@@ -325,6 +374,19 @@ function CreateKeyDialog({ onCreated }: { onCreated: (r: { key: ApiKey; secret: 
               suggestions={["*", ...(routes.data?.models.map((m) => m.model) ?? [])].slice(0, 12)}
             />
           </Field>
+
+          {models.length > 0 ? <ModelPreview models={models} protocols={protocols} choose={choose} /> : null}
+
+          <div className="flex items-start justify-between gap-3 rounded-xl border border-line p-3">
+            <label htmlFor="key-choose" className="min-w-0 text-[13px] font-medium">
+              Let apps pick which computer runs the model
+              <span className="block text-xs font-normal text-muted">
+                With this on, an app can ask for “d:qwen3” to use one computer (its prefix is on the Network page), and gets an error if that computer is offline. Off: it only
+                names the model, and llbox picks a computer that has it and moves on to another if one is down.
+              </span>
+            </label>
+            <Switch id="key-choose" checked={choose} onChange={setChoose} label="Let apps pick which computer runs the model" />
+          </div>
 
           {(routes.data?.mounts.length ?? 0) > 0 || mounts.length > 0 ? (
             <Field label="Apps it can open" help="Web apps installed on this node (like an image tool).">

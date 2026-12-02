@@ -965,7 +965,7 @@ Generic importers only:
     public address.
 14. ✅ **Workers:** worker pairing, filtered replication, member-only trust,
     worker management through the mesh.
-    14c. **Worker setup & mesh encryption:** `llbox worker <code>` set up by
+    14c. ✅ **Worker setup & mesh encryption:** `llbox worker <code>` set up by
     the member, workers own their name/addresses, rejoin after removal,
     built-in TLS with pinned keys (auto/always/off, required on public paths unless a node opts out), computer prefixes for model names.
 15. **Indirect links:** reachability in descriptors, relaying over members.

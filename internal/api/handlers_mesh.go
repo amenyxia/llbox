@@ -1,14 +1,18 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/amenyxia/llbox/internal/auth"
+	"github.com/amenyxia/llbox/internal/config"
 	"github.com/amenyxia/llbox/internal/httpx"
 	"github.com/amenyxia/llbox/internal/mesh"
 	"github.com/amenyxia/llbox/internal/netaddr"
@@ -26,6 +30,13 @@ type Mesh interface {
 	// SetPinned chooses the addresses this node uses for a peer (empty
 	// clears them) and returns the cleaned list.
 	SetPinned(ctx context.Context, id string, addrs []string) ([]string, error)
+	// SetEncryption chooses how this node talks to a peer: auto, always or
+	// off. Off for a peer with a public address needs confirm
+	// (mesh.ErrNeedConfirm otherwise).
+	SetEncryption(ctx context.Context, id, mode string, confirm bool) error
+	// SetPrefix changes the model prefix of this computer or of one of its
+	// workers (mesh.ErrNotYours for another member's).
+	SetPrefix(ctx context.Context, id, prefix string) (string, error)
 	// Forward proxies an API request to another node (or serves it here
 	// when node is this node) on behalf of p.
 	Forward(w http.ResponseWriter, r *http.Request, node, rest string, p *auth.Principal)
@@ -46,6 +57,12 @@ func (a *API) meshRoutes() {
 	a.handle("GET /api/v2/mesh/addresses", "mesh.addresses", auth.SystemRead, a.meshAddresses)
 	a.handle("GET /api/v2/mesh/address-suggestions", "mesh.address_suggestions", auth.MeshManage, a.meshAddressSuggestions)
 	a.handle("PUT /api/v2/mesh/peers/{id}/addresses", "mesh.pin", auth.MeshManage, a.meshPin)
+	a.handle("PUT /api/v2/mesh/peers/{id}/prefix", "mesh.set_prefix", auth.MeshManage, a.meshSetPrefix)
+	a.handle("PUT /api/v2/mesh/peers/{id}/encryption", "mesh.peer_encryption", auth.MeshManage, a.meshPeerEncryption)
+	if a.d.MeshEncryption != nil && a.d.SetMeshEncryption != nil {
+		a.handle("GET /api/v2/mesh/encryption", "mesh.encryption", auth.SystemRead, a.getMeshEncryption)
+		a.handle("PUT /api/v2/mesh/encryption", "mesh.set_encryption", auth.MeshManage, a.putMeshEncryption)
+	}
 	if a.d.SetMeshAddresses != nil {
 		a.handle("PUT /api/v2/mesh/addresses", "mesh.set_addresses", auth.MeshManage, a.meshSetAddresses)
 	}
@@ -243,6 +260,51 @@ func (a *API) meshPin(w http.ResponseWriter, r *http.Request, _ *auth.Principal)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"addresses": nonNil(list)})
 }
 
+// meshSetPrefix changes a computer's model prefix: this one's, a worker's,
+// or (sent on to it) another member's, which only that computer may change.
+func (a *API) meshSetPrefix(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
+	id := r.PathValue("id")
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
+	if err != nil {
+		httpx.WriteError(w, http.StatusRequestEntityTooLarge, "too_large", "request too large")
+		return
+	}
+	var in struct {
+		Prefix string `json:"prefix"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid", "send {\"prefix\": \"d\"}")
+		return
+	}
+	prefix, err := a.d.Mesh.SetPrefix(r.Context(), id, in.Prefix)
+	var pe *mesh.PrefixError
+	switch {
+	case err == nil:
+		httpx.SetSummary(r, "set the model prefix of node "+id+" to "+prefix)
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"prefix": prefix})
+	case errors.Is(err, mesh.ErrUnknownPeer):
+		httpx.WriteError(w, http.StatusNotFound, "not_found", "no such node")
+	case errors.Is(err, mesh.ErrNotYours):
+		if p.Kind == consoleKind {
+			httpx.WriteError(w, http.StatusConflict, "not_yours", err.Error())
+			return
+		}
+		// The member itself changes it: send the request there.
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		a.d.Mesh.Forward(w, r, id, "mesh/peers/"+id+"/prefix", p)
+	case errors.As(err, &pe):
+		status := http.StatusBadRequest
+		if strings.Contains(pe.Msg, "already used") {
+			status = http.StatusConflict
+		}
+		httpx.WriteError(w, status, "invalid", pe.Msg)
+	case errors.Is(err, mesh.ErrNotLinked):
+		httpx.WriteError(w, http.StatusConflict, "not_linked", err.Error())
+	default:
+		a.internal(w, err)
+	}
+}
+
 func (a *API) pinPort() string {
 	if a.d.Config != nil {
 		return netaddr.Port(a.d.Config.Listen.Llbox)
@@ -270,4 +332,71 @@ func (a *API) meshForward(w http.ResponseWriter, r *http.Request, p *auth.Princi
 	httpx.SetOp(r, "mesh.forward", r.PathValue("node"))
 	extendWrite(w, loadTimeout) // e.g. a model load on the other node
 	a.d.Mesh.Forward(w, r, r.PathValue("node"), rest, p)
+}
+
+// plainWarning is what turning encryption off or optional is warned with.
+const plainWarning = "Anyone between these computers can read prompts and replies."
+
+// meshPeerEncryption sets how this computer talks to one linked computer.
+func (a *API) meshPeerEncryption(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	var in struct {
+		Mode    string `json:"mode"`
+		Confirm bool   `json:"confirm"`
+	}
+	if httpx.DecodeJSON(w, r, &in, 1<<10) != nil {
+		return
+	}
+	if !mesh.ValidEncryption(in.Mode) {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid", "mode must be auto, always or off")
+		return
+	}
+	if err := a.d.Mesh.SetEncryption(r.Context(), r.PathValue("id"), in.Mode, in.Confirm); err != nil {
+		switch {
+		case errors.Is(err, mesh.ErrUnknownPeer):
+			httpx.WriteError(w, http.StatusNotFound, "not_found", "no such node")
+		case errors.Is(err, mesh.ErrNeedConfirm):
+			httpx.WriteError(w, http.StatusConflict, "confirm_needed", plainWarning)
+		default:
+			httpx.WriteError(w, http.StatusBadRequest, "invalid", err.Error())
+		}
+		return
+	}
+	httpx.SetSummary(r, "set encryption to "+in.Mode+" for node "+r.PathValue("id"))
+	httpx.WriteJSON(w, http.StatusOK, map[string]string{"mode": in.Mode})
+}
+
+func (a *API) getMeshEncryption(w http.ResponseWriter, _ *http.Request, _ *auth.Principal) {
+	httpx.WriteJSON(w, http.StatusOK, map[string]string{"mode": a.d.MeshEncryption()})
+}
+
+// putMeshEncryption sets what this computer asks of connections from the
+// internet. It can be changed from this computer only (its own console or a
+// session on it): a request another node forwarded is refused, so no other
+// computer of the mesh can ever turn it down.
+func (a *API) putMeshEncryption(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	if forwardedPrincipal(r) != nil {
+		httpx.WriteError(w, http.StatusForbidden, "forbidden", "This can only be changed on this computer itself, not from another one.")
+		return
+	}
+	var in struct {
+		Mode    string `json:"mode"`
+		Confirm bool   `json:"confirm"`
+	}
+	if httpx.DecodeJSON(w, r, &in, 1<<10) != nil {
+		return
+	}
+	if !config.ValidMeshEncryption(in.Mode) {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid", "mode must be required or optional")
+		return
+	}
+	if in.Mode == config.EncryptionOptional && !in.Confirm {
+		httpx.WriteError(w, http.StatusConflict, "confirm_needed", plainWarning)
+		return
+	}
+	if err := a.d.SetMeshEncryption(r.Context(), in.Mode); err != nil {
+		a.internal(w, err)
+		return
+	}
+	httpx.SetSummary(r, "set the encryption other computers must use to "+in.Mode)
+	httpx.WriteJSON(w, http.StatusOK, map[string]string{"mode": in.Mode})
 }

@@ -54,40 +54,9 @@ func (g *Gateway) authKey(w http.ResponseWriter, r *http.Request, proto string) 
 	return p, true
 }
 
-// modelAllowed reports whether the key may use model via proto.
-func modelAllowed(p *auth.Principal, model, proto string) bool {
-	if p.Grants == nil || !p.Grants.AllowsModel(model) {
-		return false
-	}
-	if len(p.Grants.Protocols) == 0 {
-		return true
-	}
-	for _, x := range p.Grants.Protocols {
-		if x == proto {
-			return true
-		}
-	}
-	return false
-}
-
 func (g *Gateway) listModels(w http.ResponseWriter, r *http.Request, proto string, p *auth.Principal) {
-	var out []protocol.ModelInfo
-	seen := map[string]bool{}
-	var list []ModelRoute
-	if g.selfAllowed(p) {
-		list = g.routes.get(r.Context()).Models
-	}
-	if g.d.Remote != nil && forwarded(r.Context()) == nil {
-		list = append(list, g.d.Remote.Models(r.Context(), p)...)
-	}
-	for _, m := range list {
-		if !seen[m.Model] && m.speaks(proto) && modelAllowed(p, m.Model, proto) {
-			seen[m.Model] = true
-			out = append(out, protocol.ModelInfo{ID: m.Model, OwnedBy: "llbox", Created: m.Created})
-		}
-	}
 	w.Header().Set("Content-Type", "application/json")
-	w.Write(protocol.ListModels(proto, out))
+	w.Write(protocol.ListModels(proto, g.visibleModels(r.Context(), p, proto)))
 }
 
 // serveModel handles /v1/… and /anthropic/….
@@ -122,28 +91,69 @@ func (g *Gateway) serveModel(w http.ResponseWriter, r *http.Request, proto strin
 	}
 	ctx := r.Context()
 	httpx.SetOp(r, "gateway."+proto, route.Model)
+	asked := route.Model
+	fwd := forwarded(ctx) != nil
+	dir := g.directory(ctx)
 	// Unknown and forbidden models get the same answer, so keys can't probe
 	// which models exist.
-	mr, ok := g.routes.model(ctx, route.Model)
-	ok = ok && g.selfAllowed(p) // a key limited to other nodes can't use this one
-	if g.d.Remote != nil && forwarded(ctx) == nil && modelAllowed(p, route.Model, proto) {
-		if node := g.d.Remote.PickModel(ctx, p, route.Model, proto, ok && mr.speaks(proto)); node != "" {
-			if wr, ok := g.workerNode(node); ok {
-				g.forwardModelToWorker(w, r, wr, node, proto, route, body, p)
-				return
-			}
-			g.d.Remote.Forward(w, r, node, r.URL.Path, body, p)
+	notFound := func() {
+		protocol.WriteError(w, proto, http.StatusNotFound, "not_found_error",
+			fmt.Sprintf("model %q not found (or this key may not use it)", asked), 0)
+	}
+	// "d:model" asks for computer d; only a known prefix counts, so
+	// "qwen3:8b" stays a plain name. A forwarded request names its model as
+	// the computer it reached knows it.
+	var pin *Target
+	plain := route.Model
+	if !fwd {
+		pin, plain = dir.Parse(route.Model)
+	}
+	forwardBody := body
+	if pin != nil {
+		if p.Grants == nil || !p.Grants.CanChooseComputer() || !g.allowed(p, dir, pin.Computer, plain, proto) {
+			notFound()
+			return
+		}
+		// The engine, and the computer behind it, know the plain name.
+		var rewritten bool
+		if route.Body, rewritten = protocol.SetModel(route.Body, plain); !rewritten {
+			protocol.WriteError(w, proto, http.StatusBadRequest, "invalid_request_error", "could not read the model in the request", 0)
+			return
+		}
+		forwardBody, _ = protocol.SetModel(body, plain)
+		route.Model = plain
+	}
+	mr, ok := g.routes.model(ctx, plain)
+	ok = ok && g.allowed(p, dir, dir.Self, plain, proto)
+	switch {
+	case pin != nil && !pin.Self:
+		// Only that computer, no fallback.
+		if !pin.Online {
+			protocol.WriteError(w, proto, http.StatusServiceUnavailable, "overloaded_error", pin.Name+" is offline", 0)
+			return
+		}
+		if g.d.Remote == nil || !g.d.Remote.HasModel(ctx, pin.ID, plain, proto) {
+			notFound()
+			return
+		}
+		g.forwardModel(w, r, pin.ID, proto, route, forwardBody, p)
+		return
+	case pin != nil:
+		// Served here, whatever the mesh could do.
+	case g.d.Remote != nil && !fwd:
+		allow := func(c Computer) bool { return g.allowed(p, dir, c, plain, proto) }
+		if node := g.d.Remote.PickModel(ctx, plain, proto, ok && mr.speaks(proto), allow); node != "" {
+			g.forwardModel(w, r, node, proto, route, forwardBody, p)
 			return
 		}
 	}
-	if !ok || !modelAllowed(p, route.Model, proto) {
-		protocol.WriteError(w, proto, http.StatusNotFound, "not_found_error",
-			fmt.Sprintf("model %q not found (or this key may not use it)", route.Model), 0)
+	if !ok {
+		notFound()
 		return
 	}
 	if !mr.speaks(proto) {
 		protocol.WriteError(w, proto, http.StatusNotFound, "not_found_error",
-			fmt.Sprintf("model %q doesn't speak the %s protocol; try %s", route.Model, proto, strings.Join(mr.Protocols, " or ")), 0)
+			fmt.Sprintf("model %q doesn't speak the %s protocol; try %s", asked, proto, strings.Join(mr.Protocols, " or ")), 0)
 		return
 	}
 
@@ -214,6 +224,15 @@ func (g *Gateway) serveModel(w http.ResponseWriter, r *http.Request, proto strin
 		ErrorLog: nil,
 	}
 	rp.ServeHTTP(w, r)
+}
+
+// forwardModel sends a model request to another computer.
+func (g *Gateway) forwardModel(w http.ResponseWriter, r *http.Request, node, proto string, route *protocol.Route, body []byte, p *auth.Principal) {
+	if wr, ok := g.workerNode(node); ok {
+		g.forwardModelToWorker(w, r, wr, node, proto, route, body, p)
+		return
+	}
+	g.d.Remote.Forward(w, r, node, r.URL.Path, body, p)
 }
 
 // forwardModelToWorker serves a model request on a worker. The worker has no

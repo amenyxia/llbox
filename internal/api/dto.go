@@ -44,11 +44,13 @@ func toSession(s *auth.Session, currentID string) sessionDTO {
 }
 
 type grantsDTO struct {
-	Models       []string `json:"models"`
-	Protocols    []string `json:"protocols"`
-	Mounts       []string `json:"mounts"`
-	Nodes        []string `json:"nodes"`
-	Capabilities []string `json:"capabilities"`
+	Models    []string `json:"models"`
+	Protocols []string `json:"protocols"`
+	Mounts    []string `json:"mounts"`
+	Nodes     []string `json:"nodes"`
+	// ChooseComputer: may apps ask for a computer ("d:model")? Absent = yes.
+	ChooseComputer *bool    `json:"choose_computer,omitempty"`
+	Capabilities   []string `json:"capabilities"`
 }
 
 func toGrants(g auth.Grants) grantsDTO {
@@ -58,7 +60,7 @@ func toGrants(g auth.Grants) grantsDTO {
 	}
 	return grantsDTO{
 		Models: nonNil(g.Models), Protocols: nonNil(g.Protocols), Mounts: nonNil(g.Mounts),
-		Nodes: nonNil(g.Nodes), Capabilities: caps,
+		Nodes: nonNil(g.Nodes), ChooseComputer: g.ChooseComputer, Capabilities: caps,
 	}
 }
 
@@ -69,7 +71,7 @@ func (g grantsDTO) toAuth() (auth.Grants, error) {
 	}
 	return auth.Grants{
 		Models: g.Models, Protocols: g.Protocols, Mounts: g.Mounts, Nodes: g.Nodes,
-		Capabilities: caps.Slice(),
+		ChooseComputer: g.ChooseComputer, Capabilities: caps.Slice(),
 	}, nil
 }
 

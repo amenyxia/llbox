@@ -81,10 +81,10 @@ func (c *console) do(method, path string, in, out any) error {
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if resp.StatusCode/100 != 2 {
 		var e struct {
-			Error struct{ Message string } `json:"error"`
+			Error struct{ Code, Message string } `json:"error"`
 		}
 		if json.Unmarshal(data, &e) == nil && e.Error.Message != "" {
-			return errors.New(e.Error.Message)
+			return &apiError{Code: e.Error.Code, Message: e.Error.Message}
 		}
 		return fmt.Errorf("unexpected answer from llbox: %s", resp.Status)
 	}
@@ -93,6 +93,11 @@ func (c *console) do(method, path string, in, out any) error {
 	}
 	return nil
 }
+
+// apiError is an error answer from the running llbox.
+type apiError struct{ Code, Message string }
+
+func (e *apiError) Error() string { return e.Message }
 
 func (c *console) dialError(err error) error {
 	sock := node.ControlSocketPath(c.dataDir)
@@ -137,6 +142,9 @@ type statusReport struct {
 	GatewayURL string        `json:"gateway_url"`
 	MeshURL    string        `json:"mesh_url"`
 	Addresses  []string      `json:"mesh_addresses"`
+	Encryption string        `json:"mesh_encryption,omitempty"` // required | optional
+	Prefix     string        `json:"model_prefix,omitempty"`    // this computer's, once linked
+	NodeID     string        `json:"-"`
 	Computers  []linkedPeer  `json:"linked_computers"`
 	Models     []string      `json:"loaded_models"`
 	Tasks      []runningTask `json:"running_tasks"`
@@ -151,6 +159,11 @@ type linkedPeer struct {
 	Online   bool       `json:"online"`
 	LastSeen *time.Time `json:"last_seen,omitempty"`
 	Worker   bool       `json:"worker,omitempty"`
+	Prefix   string     `json:"model_prefix,omitempty"`
+	// Encryption is this computer's setting for the link (auto, always,
+	// off); Encrypted says whether the address in use is reached encrypted.
+	Encryption string `json:"encryption,omitempty"`
+	Encrypted  bool   `json:"encrypted,omitempty"`
 }
 
 type runningTask struct {
@@ -193,18 +206,24 @@ func (c *console) status() (*statusReport, error) {
 		return nil, err
 	}
 	var m struct {
-		URL       string   `json:"url"`
-		Role      string   `json:"role"`
-		Addresses []string `json:"addresses"`
-		Peers     []struct {
-			Role      string   `json:"role"`
-			ID        string   `json:"id"`
-			Name      string   `json:"name"`
-			URL       string   `json:"url"`
-			InUse     string   `json:"in_use"`
-			Pinned    []string `json:"pinned"`
-			RevokedAt *int64   `json:"revoked_at"`
-			LastSeen  *int64   `json:"last_seen"`
+		ID         string   `json:"id"`
+		Prefix     string   `json:"prefix"`
+		URL        string   `json:"url"`
+		Encryption string   `json:"encryption"`
+		Role       string   `json:"role"`
+		Addresses  []string `json:"addresses"`
+		Peers      []struct {
+			Role           string   `json:"role"`
+			Prefix         string   `json:"prefix"`
+			ID             string   `json:"id"`
+			Name           string   `json:"name"`
+			URL            string   `json:"url"`
+			InUse          string   `json:"in_use"`
+			Pinned         []string `json:"pinned"`
+			Encryption     string   `json:"encryption"`
+			InUseEncrypted bool     `json:"in_use_encrypted"`
+			RevokedAt      *int64   `json:"revoked_at"`
+			LastSeen       *int64   `json:"last_seen"`
 		} `json:"peers"`
 		Self struct {
 			Models []struct {
@@ -223,7 +242,7 @@ func (c *console) status() (*statusReport, error) {
 		return nil, err
 	}
 
-	r := &statusReport{Node: info.Node, Version: info.Version, Uptime: info.Uptime, DataDir: c.dataDir, MeshURL: m.URL, Addresses: m.Addresses, Tasks: tasks.Tasks, Role: m.Role}
+	r := &statusReport{Node: info.Node, Version: info.Version, Uptime: info.Uptime, DataDir: c.dataDir, MeshURL: m.URL, Addresses: m.Addresses, Tasks: tasks.Tasks, Role: m.Role, Encryption: m.Encryption, Prefix: m.Prefix, NodeID: m.ID}
 	r.UI.Mode = ui.Mode
 	if ui.Mode != "off" {
 		r.UI.URL = "http://" + info.Listen.Llbox
@@ -236,7 +255,7 @@ func (c *console) status() (*statusReport, error) {
 		if p.RevokedAt != nil {
 			continue
 		}
-		lp := linkedPeer{ID: p.ID, Name: p.Name, URL: p.URL, InUse: p.InUse, Pinned: p.Pinned, Worker: p.Role == "worker"}
+		lp := linkedPeer{ID: p.ID, Name: p.Name, URL: p.URL, InUse: p.InUse, Pinned: p.Pinned, Worker: p.Role == "worker", Prefix: p.Prefix, Encryption: p.Encryption, Encrypted: p.InUseEncrypted}
 		if p.LastSeen != nil {
 			t := time.UnixMilli(*p.LastSeen)
 			lp.LastSeen = &t
@@ -263,6 +282,9 @@ func printStatus(w io.Writer, r *statusReport) {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	row := func(k, v string) { fmt.Fprintf(tw, "%s\t%s\n", k, v) }
 	row("Computer:", r.Node)
+	if r.Prefix != "" {
+		row("Model prefix:", r.Prefix+" (apps ask for "+r.Prefix+":<model> to use this computer)")
+	}
 	row("llbox version:", r.Version)
 	row("Running for:", (time.Duration(r.Uptime) * time.Second).String())
 	row("Data folder:", r.DataDir)
@@ -293,6 +315,11 @@ func printStatus(w io.Writer, r *statusReport) {
 		row("Other computers use:", r.MeshURL)
 	} else {
 		row("Other computers use:", "not set (run `llbox addresses set <address>` to let other computers link to this one)")
+	}
+	if r.Encryption == "optional" {
+		row("From the internet:", "accepts unencrypted connections (change with `llbox link encryption --this-computer required`)")
+	} else if r.Encryption == "required" {
+		row("From the internet:", "only encrypted connections")
 	}
 	tw.Flush()
 
@@ -361,7 +388,7 @@ func ago(t time.Time) string {
 
 func cmdLink(args []string, stdout, stderr io.Writer) int {
 	usage := func() int {
-		fmt.Fprintln(stderr, "usage: llbox link invite [--worker [--name N] [--address A]] | join <code> | list | remove <computer> | pin <computer> <address>... | pin <computer> --clear")
+		fmt.Fprintln(stderr, "usage: llbox link invite [--worker [--name N] [--address A]] | join <code> | list | remove <computer> | pin <computer> <address>... | pin <computer> --clear | prefix <computer> <prefix> | encryption <computer> auto|always|off | encryption --this-computer required|optional")
 		return 2
 	}
 	if len(args) == 0 {
@@ -416,7 +443,7 @@ func cmdLink(args []string, stdout, stderr io.Writer) int {
 					return nil
 				}
 				tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
-				fmt.Fprintln(tw, "NAME\tSTATE\tREACHED AT")
+				fmt.Fprintln(tw, "NAME\tPREFIX\tSTATE\tREACHED AT\tENCRYPTION")
 				for _, p := range r.Computers {
 					state := "offline"
 					if p.Online {
@@ -428,7 +455,17 @@ func cmdLink(args []string, stdout, stderr io.Writer) int {
 					if len(p.Pinned) > 0 {
 						at += " (chosen: " + strings.Join(p.Pinned, ", ") + ")"
 					}
-					fmt.Fprintf(tw, "%s\t%s\t%s\n", p.Name, state, at)
+					enc := "not encrypted"
+					if p.Encrypted {
+						enc = "encrypted"
+					}
+					if p.InUse == "" {
+						enc = "-"
+					}
+					if p.Encryption != "" && p.Encryption != "auto" {
+						enc += " (" + p.Encryption + ")"
+					}
+					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", p.Name, orDefault(p.Prefix, "-"), state, at, enc)
 				}
 				return tw.Flush()
 			}
@@ -437,6 +474,10 @@ func cmdLink(args []string, stdout, stderr io.Writer) int {
 		return linkRemove(rest, stdout, stderr)
 	case "pin":
 		return linkPin(rest, stdout, stderr)
+	case "prefix":
+		return linkPrefix(rest, stdout, stderr)
+	case "encryption":
+		return linkEncryption(rest, stdout, stderr)
 	}
 	return usage()
 }
@@ -472,6 +513,42 @@ func findPeer(r *statusReport, target string) (*linkedPeer, error) {
 	return nil, fmt.Errorf("no linked computer called %q (see `llbox link list`)", target)
 }
 
+// linkPrefix sets the prefix apps put before a model name to use a
+// computer ("d" makes d:qwen3 run on it). A computer's own prefix, and a
+// worker's, are set here; another computer's is set on that computer.
+func linkPrefix(args []string, stdout, stderr io.Writer) int {
+	pos, flags := splitPositional(args, "data-dir")
+	return runConsole("link prefix", flags, stderr, func(fs *flag.FlagSet) func(*console) error {
+		return func(c *console) error {
+			if len(pos) != 2 {
+				return errors.New("usage: llbox link prefix <computer> <prefix>   (use this computer's own name to change its prefix)")
+			}
+			r, err := c.status()
+			if err != nil {
+				return err
+			}
+			id, name := "", pos[0]
+			if strings.EqualFold(name, r.Node) || name == r.NodeID {
+				id, name = r.NodeID, r.Node
+			} else {
+				peer, err := findPeer(r, pos[0])
+				if err != nil {
+					return err
+				}
+				id, name = peer.ID, peer.Name
+			}
+			var out struct {
+				Prefix string `json:"prefix"`
+			}
+			if err := c.do("PUT", "/mesh/peers/"+url.PathEscape(id)+"/prefix", map[string]any{"prefix": pos[1]}, &out); err != nil {
+				return err
+			}
+			fmt.Fprintf(stdout, "Apps can now ask for %s:<model> to run a model on %s.\n", out.Prefix, name)
+			return nil
+		}
+	})
+}
+
 func linkPin(args []string, stdout, stderr io.Writer) int {
 	pos, flags := splitPositional(args, "data-dir")
 	return runConsole("link pin", flags, stderr, func(fs *flag.FlagSet) func(*console) error {
@@ -502,6 +579,90 @@ func linkPin(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stdout, "This computer will reach %s at the addresses %s advertises.\n", peer.Name, peer.Name)
 			} else {
 				fmt.Fprintf(stdout, "This computer will reach %s at: %s\n", peer.Name, strings.Join(out.Addresses, ", "))
+			}
+			return nil
+		}
+	})
+}
+
+// linkEncryption sets how this computer talks to a linked one
+// (auto|always|off), or, with --this-computer, what it asks of connections
+// from the internet (required|optional).
+func linkEncryption(args []string, stdout, stderr io.Writer) int {
+	pos, flags := splitPositional(args, "data-dir")
+	return runConsole("link encryption", flags, stderr, func(fs *flag.FlagSet) func(*console) error {
+		self := fs.Bool("this-computer", false, "set what this computer accepts from the internet (required or optional) instead of how it talks to one linked computer")
+		yes := fs.Bool("yes", false, "don't ask for confirmation")
+		return func(c *console) error {
+			usage := errors.New("usage: llbox link encryption <computer> auto|always|off [--yes]   or   llbox link encryption --this-computer required|optional [--yes]")
+			ask := func(q string) bool { return *yes || confirm(stdout, q) }
+			var confirmed bool
+			if *self {
+				if len(pos) > 1 {
+					return usage
+				}
+				if len(pos) == 0 {
+					var out struct{ Mode string }
+					if err := c.do("GET", "/mesh/encryption", nil, &out); err != nil {
+						return err
+					}
+					if out.Mode == "optional" {
+						fmt.Fprintln(stdout, "This computer accepts unencrypted connections from the internet (optional).")
+					} else {
+						fmt.Fprintln(stdout, "This computer only accepts encrypted connections from the internet (required).")
+					}
+					return nil
+				}
+				mode := pos[0]
+				if mode != "required" && mode != "optional" {
+					return usage
+				}
+				if mode == "optional" {
+					if !ask("Anyone between these computers can read prompts and replies. Accept unencrypted connections from the internet?") {
+						return errors.New("cancelled")
+					}
+					confirmed = true
+				}
+				if err := c.do("PUT", "/mesh/encryption", map[string]any{"mode": mode, "confirm": confirmed}, nil); err != nil {
+					return err
+				}
+				if mode == "required" {
+					fmt.Fprintln(stdout, "This computer now only accepts encrypted connections from the internet.")
+				} else {
+					fmt.Fprintln(stdout, "This computer now also accepts unencrypted connections from the internet.")
+				}
+				return nil
+			}
+			if len(pos) != 2 || (pos[1] != "auto" && pos[1] != "always" && pos[1] != "off") {
+				return usage
+			}
+			r, err := c.status()
+			if err != nil {
+				return err
+			}
+			peer, err := findPeer(r, pos[0])
+			if err != nil {
+				return err
+			}
+			path := "/mesh/peers/" + url.PathEscape(peer.ID) + "/encryption"
+			err = c.do("PUT", path, map[string]any{"mode": pos[1], "confirm": false}, nil)
+			var ae *apiError
+			if errors.As(err, &ae) && ae.Code == "confirm_needed" {
+				if !ask(fmt.Sprintf("%s Turn encryption off for %s?", ae.Message, peer.Name)) {
+					return errors.New("cancelled")
+				}
+				err = c.do("PUT", path, map[string]any{"mode": pos[1], "confirm": true}, nil)
+			}
+			if err != nil {
+				return err
+			}
+			switch pos[1] {
+			case "auto":
+				fmt.Fprintf(stdout, "This computer will encrypt what it sends to %s whenever the path isn't already private (the internet).\n", peer.Name)
+			case "always":
+				fmt.Fprintf(stdout, "This computer will always encrypt what it sends to %s, even on your home network or VPN.\n", peer.Name)
+			default:
+				fmt.Fprintf(stdout, "This computer will not encrypt what it sends to %s. %s only accepts that on a private network unless you also set --this-computer optional there.\n", peer.Name, peer.Name)
 			}
 			return nil
 		}

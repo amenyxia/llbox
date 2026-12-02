@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/amenyxia/llbox/internal/gateway"
 	"github.com/amenyxia/llbox/internal/mesh"
 )
 
@@ -27,6 +28,8 @@ func addFakePeer(t *testing.T, n *Node, role, name string, d Descriptor) string 
 	return id.ID
 }
 
+func anyone(gateway.Computer) bool { return true }
+
 // A worker only gets traffic for what none of your own computers serve.
 func TestWorkersOnlyServeWhatNoMemberDoes(t *testing.T) {
 	a := startMeshNode(t, "alpha", "alice")
@@ -47,33 +50,33 @@ func TestWorkersOnlyServeWhatNoMemberDoes(t *testing.T) {
 
 	// A name a member serves goes to the member, even though the worker
 	// has it loaded and is idle.
-	if got := r.PickModel(ctx, nil, "shared", "openai", false); got != member {
+	if got := r.PickModel(ctx, "shared", "openai", false, anyone); got != member {
 		t.Fatalf("shared model went to %q, want the member %q", got, member)
 	}
 	// A name only a worker has goes to it.
-	if got := r.PickModel(ctx, nil, "only-on-worker", "openai", false); got != worker {
+	if got := r.PickModel(ctx, "only-on-worker", "openai", false, anyone); got != worker {
 		t.Fatalf("worker-only model went to %q, want %q", got, worker)
 	}
 	// ...unless this very computer has it.
-	if got := r.PickModel(ctx, nil, "only-on-worker", "openai", true); got != "" {
+	if got := r.PickModel(ctx, "only-on-worker", "openai", true, anyone); got != "" {
 		t.Fatalf("this computer has the model, but it went to %q", got)
 	}
-	if got := r.PickModel(ctx, nil, "shared", "openai", true); got != member && got != "" {
+	if got := r.PickModel(ctx, "shared", "openai", true, anyone); got != member && got != "" {
 		t.Fatalf("shared model with a local route went to %q", got)
 	}
 	// Mounts are the same.
-	if got := r.PickMount(ctx, nil, "app", false); got != member {
+	if got := r.PickMount(ctx, "app", false, anyone); got != member {
 		t.Fatalf("shared mount went to %q, want the member", got)
 	}
-	if got := r.PickMount(ctx, nil, "worker-app", false); got != worker {
+	if got := r.PickMount(ctx, "worker-app", false, anyone); got != worker {
 		t.Fatalf("worker-only mount went to %q", got)
 	}
-	// The listing names each model once and keeps worker-only ones.
+	// The hosts list has every computer's models; the gateway names each once.
 	seen := map[string]int{}
-	for _, m := range r.Models(ctx, nil) {
-		seen[m.Model]++
+	for _, m := range r.Models(ctx) {
+		seen[m.Route.Model]++
 	}
-	if seen["only-on-worker"] != 1 || seen["shared"] != 1 {
+	if seen["only-on-worker"] != 1 || seen["shared"] != 2 {
 		t.Fatalf("listing: %v", seen)
 	}
 
@@ -82,7 +85,7 @@ func TestWorkersOnlyServeWhatNoMemberDoes(t *testing.T) {
 	r.mu.Lock()
 	r.at = r.at.AddDate(-1, 0, 0)
 	r.mu.Unlock()
-	if got := r.PickModel(ctx, nil, "shared", "openai", false); got != worker {
+	if got := r.PickModel(ctx, "shared", "openai", false, anyone); got != worker {
 		t.Fatalf("with the member offline the model went to %q, want the worker", got)
 	}
 }

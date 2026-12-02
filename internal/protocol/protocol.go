@@ -111,6 +111,21 @@ func Inspect(reqPath string, body []byte) (*Route, error) {
 	return r, nil
 }
 
+// SetModel returns body with its top-level "model" set to model. ok is false
+// when body isn't a JSON object.
+func SetModel(body []byte, model string) (out []byte, ok bool) {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(body, &top) != nil || top == nil {
+		return body, false
+	}
+	top["model"], _ = json.Marshal(model)
+	out, err := json.Marshal(top)
+	if err != nil {
+		return body, false
+	}
+	return out, true
+}
+
 // addIncludeUsage returns the rewritten body, or nil when nothing must change
 // (the client already set include_usage, either value).
 func addIncludeUsage(body, opts []byte) ([]byte, error) {

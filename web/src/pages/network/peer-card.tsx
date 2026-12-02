@@ -13,6 +13,8 @@ import { Skeleton } from "@/components/ui/misc";
 import { Tooltip } from "@/components/ui/tooltip";
 import { AddressesDialog } from "./addresses-dialog";
 import { AddressList } from "./address-list";
+import { EncryptionSetting, EncryptionState } from "./encryption-setting";
+import { PrefixSetting } from "./prefix-setting";
 import { useSystem } from "@/lib/queries";
 import { hostOf, isOnline, type Descriptor, type MeshStatus, type Peer } from "./types";
 
@@ -60,6 +62,7 @@ export function SelfCard({ st, canManage }: { st: MeshStatus; canManage: boolean
             )}
           </dd>
         </div>
+        {st.prefix ? <PrefixSetting id={st.id} name={st.name || "this computer"} prefix={st.prefix} canManage={canManage} /> : null}
         <div className="min-w-0">
           <dt className="text-xs text-muted">Fingerprint</dt>
           <dd className="mt-0.5 font-mono text-[12.5px] break-all">{st.fingerprint}</dd>
@@ -112,9 +115,17 @@ export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: 
                   : "Not reached yet"}
           </p>
           {!removed && peer.in_use ? (
-            <p className="mt-0.5 text-xs text-muted">
-              Reached at <span className="font-mono">{hostOf(peer.in_use)}</span>
+            <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
+              <span>
+                Reached at <span className="font-mono">{hostOf(peer.in_use)}</span>
+              </span>
+              <EncryptionState peer={peer} />
             </p>
+          ) : null}
+          {!removed && peer.prefix ? (
+            <div className="mt-2">
+              <PrefixSetting id={peer.id} name={peer.name} prefix={peer.prefix} canManage={canManage} />
+            </div>
           ) : null}
           {!online && !removed && peer.last_error ? (
             <p className="mt-1 flex items-start gap-1.5 text-xs break-words text-faint">
@@ -240,6 +251,7 @@ function Advanced({ peer, canManage }: { peer: Peer; canManage: boolean }) {
       </button>
       {open ? (
         <div className="space-y-4 pt-2 pb-1 text-[13px]">
+          <EncryptionSetting peer={peer} canManage={canManage} />
           <div className="space-y-1.5">
             <p className="text-xs text-muted">
               {pinned.length ? "Addresses you chose for reaching it (it advertises others, but they're not used)" : "Addresses it gives, tried in this order"}

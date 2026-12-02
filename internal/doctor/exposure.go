@@ -52,6 +52,13 @@ type RequestView struct {
 
 // Exposure evaluates the config and API keys. view may be nil (CLI).
 func Exposure(cfg *config.Config, keys []auth.APIKey, view *RequestView, now time.Time) ExposureReport {
+	return ExposureWith(cfg, keys, view, now, nil)
+}
+
+// ExposureWith is Exposure plus the names of the linked computers this
+// computer talks to without encryption across the internet (a link set to
+// "off" whose address is public), which only the running node knows.
+func ExposureWith(cfg *config.Config, keys []auth.APIKey, view *RequestView, now time.Time, plainLinks []string) ExposureReport {
 	r := ExposureReport{Llbox: bindOf(cfg.Listen.Llbox), Gateway: bindOf(cfg.Listen.Gateway)}
 	add := func(l Level, code, msg string) { r.Findings = append(r.Findings, Finding{l, code, msg}) }
 
@@ -88,19 +95,30 @@ func Exposure(cfg *config.Config, keys []auth.APIKey, view *RequestView, now tim
 		}
 	}
 
+	// Mesh traffic between computers is encrypted by llbox itself whenever
+	// it crosses the internet; what is left to report is what switches that
+	// off.
 	for _, addr := range cfg.MeshAddresses() {
 		u, err := url.Parse(addr)
 		if err != nil || u.Scheme != "http" || u.Host == "" {
 			continue
 		}
 		host := u.Hostname()
+		public := false
 		if ip, err := netip.ParseAddr(host); err == nil {
-			if !isPrivate(ip) {
-				add(Warn, "mesh_plain_public", fmt.Sprintf("Other nodes reach this one over plain HTTP at a public address (%s). Mesh requests are signed, but their contents (accounts, keys, prompts) travel unencrypted: use HTTPS or a VPN.", u.Host))
-			}
-		} else if !privateName(host) {
-			add(Info, "mesh_plain", fmt.Sprintf("Other nodes reach this one over plain HTTP (%s). That's fine on a home network or VPN; across the internet use HTTPS.", u.Host))
+			public = !isPrivate(ip)
+		} else {
+			public = !privateName(host)
 		}
+		if public && cfg.Mesh.Encryption != config.EncryptionOptional {
+			add(OK, "mesh_encrypted", fmt.Sprintf("Other computers reach this one over the internet at %s. llbox encrypts that connection itself (no certificate needed), and refuses unencrypted requests from the internet.", u.Host))
+		}
+	}
+	if cfg.Mesh.Encryption == config.EncryptionOptional {
+		add(Warn, "mesh_encryption_optional", "This computer accepts unencrypted connections from the internet (mesh.encryption: optional). Anyone between your computers can read prompts and replies. Set it back to required with `llbox link encryption --this-computer required`.")
+	}
+	for _, name := range plainLinks {
+		add(Warn, "mesh_link_unencrypted", fmt.Sprintf("The link to %s is set to not be encrypted and crosses the internet: anyone between these computers can read prompts and replies. Turn it back on with `llbox link encryption %s auto`.", name, name))
 	}
 
 	if view != nil && view.Scheme != "https" && view.ClientIP.IsValid() && !isPrivate(view.ClientIP) {

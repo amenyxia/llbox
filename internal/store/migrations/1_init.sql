@@ -272,7 +272,8 @@ CREATE TABLE mesh_peers (
     last_error TEXT NOT NULL DEFAULT '',
     descriptor TEXT NOT NULL DEFAULT '{}',   -- latest advertised descriptor (JSON)
     addresses  TEXT NOT NULL DEFAULT '[]',   -- every address it advertises (JSON list; the first is also url)
-    role       TEXT NOT NULL DEFAULT 'member' -- 'member' | 'worker' (fixed when it was paired; DESIGN 15)
+    role       TEXT NOT NULL DEFAULT 'member', -- 'member' | 'worker' (fixed when it was paired; DESIGN 15)
+    prefix     TEXT NOT NULL DEFAULT ''      -- short model prefix of this computer, a-z0-9 (DESIGN 8); '' until set
 );
 
 -- Mesh-replicated records: one LWW register per (kind, id). hlc is the
@@ -323,5 +324,7 @@ CREATE TABLE mesh_routes (
     pinned     TEXT NOT NULL DEFAULT '[]',   -- addresses chosen for this peer (JSON list; empty = use advertised)
     in_use     TEXT NOT NULL DEFAULT '',     -- the address that last answered with a valid signature
     checked_at INTEGER,                      -- when the preferred addresses were last tried (Unix ms)
-    errors     TEXT NOT NULL DEFAULT '{}'    -- address -> last failure (JSON object)
+    errors     TEXT NOT NULL DEFAULT '{}',   -- address -> last failure (JSON object)
+    encryption TEXT NOT NULL DEFAULT 'auto', -- auto | always | off: this node's choice for talking to this peer
+    in_use_encrypted INTEGER NOT NULL DEFAULT 0 -- whether the address in use is reached encrypted
 );

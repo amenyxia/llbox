@@ -15,12 +15,19 @@ import (
 // Grants restricts what an API key may touch. Empty Models/Mounts/Protocols
 // grant nothing; empty Nodes means every node.
 type Grants struct {
-	Models       []string     `json:"models"` // glob patterns (path.Match syntax)
-	Protocols    []string     `json:"protocols"`
-	Mounts       []string     `json:"mounts"`
-	Nodes        []string     `json:"nodes"`
-	Capabilities []Capability `json:"capabilities"`
+	Models    []string `json:"models"` // globs, or "re:" regular expressions; see modelpattern.go
+	Protocols []string `json:"protocols"`
+	Mounts    []string `json:"mounts"`
+	Nodes     []string `json:"nodes"`
+	// ChooseComputer: may the key ask for a particular computer
+	// ("d:model")? nil (keys from before it existed) means yes.
+	ChooseComputer *bool        `json:"choose_computer,omitempty"`
+	Capabilities   []Capability `json:"capabilities"`
 }
+
+// CanChooseComputer reports whether the key may name a computer in a
+// request.
+func (g Grants) CanChooseComputer() bool { return g.ChooseComputer == nil || *g.ChooseComputer }
 
 func matchAny(patterns []string, v string) bool {
 	for _, p := range patterns {
@@ -31,8 +38,22 @@ func matchAny(patterns []string, v string) bool {
 	return false
 }
 
-// AllowsModel reports whether id matches one of the model patterns.
-func (g Grants) AllowsModel(id string) bool { return matchAny(g.Models, id) }
+// AllowsModel reports whether id matches one of the model patterns, as a
+// plain name (no computer in mind).
+func (g Grants) AllowsModel(id string) bool { return g.AllowsModelOn(nil, "", id) }
+
+// AllowsModelOn reports whether the key may use model on the computer whose
+// prefix is computer ("" = one without a prefix). known says whether a string
+// is the prefix of some computer: it decides whether a pattern such as
+// "d:qwen-*" is tied to a computer or is just a name with a colon in it.
+func (g Grants) AllowsModelOn(known func(string) bool, computer, model string) bool {
+	for _, raw := range g.Models {
+		if cachedPattern(raw).matches(known, computer, model) {
+			return true
+		}
+	}
+	return false
+}
 
 // AllowsMount reports whether name matches one of the mount patterns.
 func (g Grants) AllowsMount(name string) bool { return matchAny(g.Mounts, name) }
@@ -89,6 +110,10 @@ const (
 )
 
 func normGrants(g Grants) Grants {
+	if g.ChooseComputer == nil {
+		t := true
+		g.ChooseComputer = &t
+	}
 	if g.Models == nil {
 		g.Models = []string{}
 	}
@@ -118,7 +143,11 @@ func validateGrants(g Grants, actor *Principal) error {
 			if p == "" || len(p) > maxGrantEntryLen {
 				return &ValidationError{"grants." + field, fmt.Sprintf("entries must be 1..%d characters", maxGrantEntryLen)}
 			}
-			if _, err := path.Match(p, ""); err != nil {
+			if field == "models" {
+				if err := validateModelPattern(p); err != nil {
+					return err
+				}
+			} else if _, err := path.Match(p, ""); err != nil {
 				return &ValidationError{"grants." + field, "invalid pattern " + quote(p)}
 			}
 		}

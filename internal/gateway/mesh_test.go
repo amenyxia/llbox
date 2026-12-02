@@ -25,32 +25,43 @@ type fakeRemote struct {
 	models    map[string]string // model -> node
 	mounts    map[string]string // mount -> node
 	listed    []ModelRoute
+	dir       Directory
 	picks     int
 	forwarded []fwdCall
 }
 
-func (f *fakeRemote) PickModel(_ context.Context, p *auth.Principal, model, _ string, _ bool) string {
+func (f *fakeRemote) Directory(context.Context) Directory { return f.dir }
+func (f *fakeRemote) PickModel(_ context.Context, model, _ string, _ bool, allow func(Computer) bool) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.picks++
-	if n := f.models[model]; n != "" && (p == nil || p.AllowsNode(n)) {
+	if n := f.models[model]; n != "" && allow(Computer{ID: n, Name: n}) {
 		return n
 	}
 	return ""
 }
-func (f *fakeRemote) PickMount(_ context.Context, p *auth.Principal, name string, local bool) string {
+func (f *fakeRemote) HasModel(_ context.Context, node, model, _ string) bool {
+	return f.models[model] == node
+}
+func (f *fakeRemote) PickMount(_ context.Context, name string, local bool, allow func(Computer) bool) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.picks++
 	if local {
 		return ""
 	}
-	if n := f.mounts[name]; n != "" && (p == nil || p.AllowsNode(n)) {
+	if n := f.mounts[name]; n != "" && allow(Computer{ID: n, Name: n}) {
 		return n
 	}
 	return ""
 }
-func (f *fakeRemote) Models(context.Context, *auth.Principal) []ModelRoute { return f.listed }
+func (f *fakeRemote) Models(context.Context) []HostedModel {
+	var out []HostedModel
+	for _, r := range f.listed {
+		out = append(out, HostedModel{Computer: Computer{ID: "nB", Name: "nB"}, Route: r})
+	}
+	return out
+}
 func (f *fakeRemote) Forward(w http.ResponseWriter, r *http.Request, node, path string, body []byte, p *auth.Principal) {
 	f.mu.Lock()
 	f.forwarded = append(f.forwarded, fwdCall{node, path, string(body), p})
@@ -113,10 +124,10 @@ func TestMeshModelRouting(t *testing.T) {
 		{"remote has it loaded", map[string]string{"Qwen-9B": "nB"}, auth.Grants{Models: []string{"*"}}, "/v1/chat/completions", chat, 200, "nB", 1},
 		{"stay local", nil, auth.Grants{Models: []string{"*"}}, "/v1/chat/completions", chat, 200, "", 1},
 		{"anthropic path forwarded as-is", map[string]string{"Qwen-9B": "nB"}, auth.Grants{Models: []string{"*"}}, "/anthropic/v1/messages", `{"model":"Qwen-9B","max_tokens":1,"messages":[]}`, 200, "nB", 1},
-		{"forbidden model is never forwarded", map[string]string{"Gemma": "nB"}, auth.Grants{Models: []string{"Qwen-*"}}, "/v1/chat/completions", `{"model":"Gemma"}`, 404, "", 0},
+		{"forbidden model is never forwarded", map[string]string{"Gemma": "nB"}, auth.Grants{Models: []string{"Qwen-*"}}, "/v1/chat/completions", `{"model":"Gemma"}`, 404, "", 1},
 		{"remote-only model", map[string]string{"Remote-Only": "nC"}, auth.Grants{Models: []string{"*"}}, "/v1/chat/completions", `{"model":"Remote-Only"}`, 200, "nC", 1},
 		{"unknown everywhere", nil, auth.Grants{Models: []string{"*"}}, "/v1/chat/completions", `{"model":"Nope"}`, 404, "", 1},
-		{"protocol not granted is not forwarded", map[string]string{"Qwen-9B": "nB"}, auth.Grants{Models: []string{"*"}, Protocols: []string{"anthropic"}}, "/v1/chat/completions", chat, 404, "", 0},
+		{"protocol not granted is not forwarded", map[string]string{"Qwen-9B": "nB"}, auth.Grants{Models: []string{"*"}, Protocols: []string{"anthropic"}}, "/v1/chat/completions", chat, 404, "", 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

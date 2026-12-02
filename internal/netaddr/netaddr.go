@@ -4,12 +4,15 @@
 package netaddr
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
+	"time"
 )
 
 // DefaultPort is llbox's usual port.
@@ -132,4 +135,57 @@ func Suggestions(port string) []Suggestion {
 func Port(listen string) string {
 	_, p, _ := net.SplitHostPort(listen)
 	return p
+}
+
+var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10") // Tailscale and similar VPNs
+
+// IsPublicIP reports whether ip is reached across the internet: not this
+// computer, not a home or office network (10/8, 172.16/12, 192.168/16, IPv6
+// fc00::/7), not a VPN range (100.64/10) and not link-local.
+func IsPublicIP(ip netip.Addr) bool {
+	ip = ip.Unmap().WithZone("")
+	if !ip.IsValid() {
+		return true // can't tell: treat as exposed
+	}
+	return !(ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() || cgnatPrefix.Contains(ip))
+}
+
+type hostVerdict struct {
+	public  bool
+	expires time.Time
+}
+
+var hostCache sync.Map // host -> hostVerdict
+
+const hostCacheTTL = 30 * time.Second
+
+// IsPublicHost reports whether a host (an IP or a name) is reached across the
+// internet. A name is looked up: it is public when any address it points at is
+// public, or when it can't be looked up (so the answer errs on the side of
+// treating the path as exposed).
+func IsPublicHost(ctx context.Context, host string) bool {
+	host = strings.Trim(host, "[]")
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return IsPublicIP(ip)
+	}
+	if strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") {
+		return false
+	}
+	if v, ok := hostCache.Load(host); ok && time.Now().Before(v.(hostVerdict).expires) {
+		return v.(hostVerdict).public
+	}
+	lctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ips, err := net.DefaultResolver.LookupNetIP(lctx, "ip", host)
+	public := err != nil || len(ips) == 0
+	for _, ip := range ips {
+		if IsPublicIP(ip) {
+			public = true
+		}
+	}
+	if ctx.Err() == nil {
+		hostCache.Store(host, hostVerdict{public, time.Now().Add(hostCacheTTL)})
+	}
+	return public
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -68,6 +69,10 @@ type Deps struct {
 	// respected). Nil = the connection's own address.
 	ClientIP func(r *http.Request) string
 	Client   *http.Client
+	// IsPublic says whether a host (IP or name) is across the internet, which
+	// is what decides whether a link is encrypted (nil = look at the
+	// address; tests replace it because they run on loopback).
+	IsPublic func(ctx context.Context, host string) bool
 	Log      *slog.Logger
 	Now      func() time.Time
 }
@@ -93,12 +98,21 @@ type Mesh struct {
 	syncMu      sync.Map // peer id -> *sync.Mutex
 	recheckBusy sync.Map // peer id -> true while its addresses are being rechecked
 	pushSoon    atomic.Bool
+	prefixMu    sync.Mutex // serializes changes to computer prefixes (prefix.go)
+
+	plain          *http.Client    // requests that aren't encrypted by the mesh
+	plainTransport *http.Transport // its transport (never connects to a public address unless told to)
+	tlsTransports  sync.Map        // peer key -> *http.Transport that pins it
+	tlsOnce        sync.Once
+	tlsCfg         *tls.Config
+	tlsErr         error
 }
 
 // New builds the mesh; call Run to start syncing.
 func New(d Deps) *Mesh {
+	pt := PlainTransport(0)
 	if d.Client == nil {
-		d.Client = &http.Client{Timeout: 30 * time.Second,
+		d.Client = &http.Client{Timeout: 30 * time.Second, Transport: pt,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
 	if d.Log == nil {
@@ -114,7 +128,7 @@ func New(d Deps) *Mesh {
 		d.Identity.Now = d.Now
 	}
 	clock := &Clock{Now: d.Now}
-	m := &Mesh{d: d, db: d.DB, ID: d.Identity, Clock: clock, log: d.Log, poke: make(chan string, 64)}
+	m := &Mesh{d: d, db: d.DB, ID: d.Identity, Clock: clock, log: d.Log, poke: make(chan string, 64), plain: d.Client, plainTransport: pt}
 	m.Records = NewRecords(d.DB, clock, d.Identity.ID)
 	m.Records.Register(peerKind{m})
 	m.Records.OnChange = func(r Record) { m.schedulePush() }
@@ -462,6 +476,7 @@ func (m *Mesh) Run(ctx context.Context) {
 	}
 	t := time.NewTicker(syncInterval)
 	defer t.Stop()
+	m.reconcilePrefixes(ctx) // computers linked before prefixes existed get one
 	m.SyncAll(ctx)
 	for {
 		select {
@@ -566,6 +581,7 @@ func (m *Mesh) syncPeer(ctx context.Context, p *Peer) {
 			m.takeWorkerSelf(ctx, p, own)
 		case m.IsWorker():
 			resp.Records, resp.Counters = onlyPeers(resp.Records), nil
+			m.learnPrefix(ctx, p, resp.Records)
 		}
 		won, err := m.Records.Merge(ctx, resp.Records)
 		if err != nil {
@@ -575,6 +591,12 @@ func (m *Mesh) syncPeer(ctx context.Context, p *Peer) {
 			m.log.Warn("mesh: some records could not be applied", "peer", p.Name, "err", err)
 		}
 		m.notify(won)
+		for _, r := range won {
+			if r.Kind == "peer" {
+				m.reconcilePrefixes(ctx)
+				break
+			}
+		}
 		since = resp.Next
 		m.cursors.Store(p.ID, since)
 		if resp.Counters != nil {
@@ -999,6 +1021,9 @@ func (m *Mesh) serveJoin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "internal", "join failed")
 		return
 	}
+	// Prefixes: this computer gets one when it first links, and so does a
+	// worker.
+	m.reconcilePrefixes(ctx)
 	// Make sure our own entry is current before handing over the set.
 	m.Records.Capture(ctx, "peer", m.ID.ID)
 	recs, _, err := m.Records.Since(ctx, 0, 1<<20)
@@ -1156,19 +1181,21 @@ func (m *Mesh) JoinMesh(ctx context.Context, code string) (*JoinResult, error) {
 	// inviter wins.
 	var jr joinResponse
 	var reached string
+	var reachedSecure bool
 	var lastErr, answered error
 	for _, base := range pc.addrs() {
 		var err error
 		if len(pc.addrs()) > 1 {
 			// Don't hand the secret to an address before it proved to be the
 			// inviter: an old address may belong to someone else by now.
-			_, err = m.joinAt(ctx, base, pc, probe)
+			_, _, err = m.joinAt(ctx, base, pc, probe)
+		}
+		var secure bool
+		if err == nil {
+			jr, secure, err = m.joinAt(ctx, base, pc, body)
 		}
 		if err == nil {
-			jr, err = m.joinAt(ctx, base, pc, body)
-		}
-		if err == nil {
-			reached, lastErr = base, nil
+			reached, reachedSecure, lastErr = base, secure, nil
 			break
 		}
 		lastErr = err
@@ -1216,7 +1243,8 @@ func (m *Mesh) JoinMesh(ctx context.Context, code string) (*JoinResult, error) {
 			return nil, err
 		}
 	}
-	m.noteReached(ctx, pc.Node, pc.Node, reached)
+	m.noteReached(ctx, pc.Node, pc.Node, reached, reachedSecure)
+	m.reconcilePrefixes(ctx)
 	m.Records.Capture(ctx, "peer", m.ID.ID)
 	m.cursors.Store(pc.Node, int64(0))
 	m.log.Info("mesh: joined", "via", pc.Node, "name", jr.Name)
@@ -1277,47 +1305,55 @@ func (m *Mesh) forgetMesh(ctx context.Context) {
 	m.Records.mu.Unlock()
 	m.cursors.Range(func(k, _ any) bool { m.cursors.Delete(k); return true })
 	m.revoked.Store(false)
+	m.db.SetSetting(ctx, prefixSetting, "") // an unlinked computer has no prefix
 	m.peersChanged()
 }
 
 // joinAt sends the join request to one address.
-func (m *Mesh) joinAt(ctx context.Context, base string, pc *pairCode, body []byte) (jr joinResponse, err error) {
+func (m *Mesh) joinAt(ctx context.Context, base string, pc *pairCode, body []byte) (jr joinResponse, secure bool, err error) {
 	cctx, cancel := context.WithTimeout(ctx, attemptTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(cctx, http.MethodPost, base+"/mesh/join", nil)
+	// The code carries the inviter's key, so the link can be encrypted from
+	// the very first request (and only to that key).
+	w, err := m.wireFor(cctx, EncAuto, base, pc.Key)
 	if err != nil {
-		return jr, err
+		return jr, false, fmt.Errorf("can't reach %s: %w", base, err)
+	}
+	secure = w.secure
+	req, err := http.NewRequestWithContext(w.ctx, http.MethodPost, w.base+"/mesh/join", nil)
+	if err != nil {
+		return jr, secure, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(HeaderPublicKey, m.ID.PublicKey())
 	if err := m.ID.Sign(req, pc.Node, "", body); err != nil {
-		return jr, err
+		return jr, secure, err
 	}
-	resp, err := m.d.Client.Do(req)
+	resp, err := w.client.Do(req)
 	if err != nil {
-		return jr, fmt.Errorf("can't reach %s: %w", base, err)
+		return jr, secure, fmt.Errorf("can't reach %s: %w", base, err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxControlBody*4+1))
 	if err != nil {
-		return jr, err
+		return jr, secure, err
 	}
 	if resp.StatusCode/100 != 2 {
-		return jr, remoteError(resp.StatusCode, data)
+		return jr, secure, remoteError(resp.StatusCode, data)
 	}
 	if err := json.Unmarshal(data, &jr); err != nil {
-		return jr, errors.New("the other node sent a malformed answer")
+		return jr, secure, errors.New("the other node sent a malformed answer")
 	}
 	pub, err := ParsePublicKey(jr.PublicKey)
 	// The code pins the inviter's id (a hash of its key): a stand-in can't
 	// answer for it.
 	if err != nil || NodeID(pub) != pc.Node || jr.Node != pc.Node || (pc.Key != "" && jr.PublicKey != pc.Key) {
-		return jr, errors.New("the node that answered is not the one that made the code")
+		return jr, secure, errors.New("the node that answered is not the one that made the code")
 	}
 	if err := VerifyResponse(pub, pc.Node, req.Header.Get(HeaderNonce), resp.StatusCode, data, resp.Header.Get(HeaderResponseSignature)); err != nil {
-		return jr, err
+		return jr, secure, err
 	}
-	return jr, nil
+	return jr, secure, nil
 }
 
 // adopt replaces this node's replicated state with recs.

@@ -108,8 +108,12 @@ type Deps struct {
 	SetMeshAddresses func(ctx context.Context, addrs []string) ([]string, error)
 	// NetPublicURL / SetNetPublicURL are the replicated public address of
 	// the whole group.
-	NetPublicURL    func(ctx context.Context) string
-	SetNetPublicURL func(ctx context.Context, u string) error
+	// MeshEncryption / SetMeshEncryption are what this computer asks of
+	// connections from the internet (config mesh.encryption).
+	MeshEncryption    func() string
+	SetMeshEncryption func(ctx context.Context, mode string) error
+	NetPublicURL      func(ctx context.Context) string
+	SetNetPublicURL   func(ctx context.Context, u string) error
 }
 
 // API is the /api/v2 handler.

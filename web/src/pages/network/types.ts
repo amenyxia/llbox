@@ -26,6 +26,12 @@ export type Peer = {
   checked_at?: number;
   /** What went wrong the last time each address was tried. */
   address_errors?: Record<string, string>;
+  /** How this computer talks to it: automatic, always encrypted, or never. */
+  encryption?: "auto" | "always" | "off";
+  /** Whether the address in use is reached encrypted. */
+  in_use_encrypted?: boolean;
+  /** What apps put before a model name to use this computer ("d" for d:qwen3); empty until it is linked. */
+  prefix?: string;
   /** "worker" for a machine that isn't fully trusted (a rented server); absent or "member" otherwise. */
   role?: string;
   public_key: string;
@@ -41,6 +47,8 @@ export type MeshStatus = {
   url: string;
   addresses: string[] | null;
   fingerprint: string;
+  /** This computer's model prefix; empty until it is linked to another. */
+  prefix?: string;
   revoked?: boolean;
   self: Descriptor;
   peers: Peer[] | null;

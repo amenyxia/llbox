@@ -15,6 +15,7 @@ func (a *API) gatewayRoutes() {
 	if a.d.Gateway != nil {
 		a.handle("GET /api/v2/routes", "routes.list", auth.ModelsRead, a.listRoutes)
 		a.handle("GET /api/v2/metrics", "metrics.get", auth.ModelsRead, a.getMetrics)
+		a.handle("POST /api/v2/keys/preview-models", "keys.preview_models", auth.KeysManage, a.previewKeyModels)
 	}
 	if a.d.Meter != nil {
 		a.handle("GET /api/v2/keys/{id}/limits", "keys.limits_get", auth.KeysManage, a.getKeyLimits)
@@ -31,6 +32,26 @@ func (a *API) gatewayRoutes() {
 
 func (a *API) listRoutes(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
 	httpx.WriteJSON(w, http.StatusOK, a.d.Gateway.Routes(r.Context()))
+}
+
+// previewKeyModels answers "what could a key with these grants use?" with
+// exactly the names the gateway would list for it.
+func (a *API) previewKeyModels(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	var in struct {
+		Grants grantsDTO `json:"grants"`
+	}
+	if httpx.DecodeJSON(w, r, &in, maxBody) != nil {
+		return
+	}
+	g, err := in.Grants.toAuth()
+	if err == nil {
+		err = auth.CheckModelPatterns(g.Models)
+	}
+	if err != nil {
+		a.writeAuthErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"models": a.d.Gateway.PreviewModels(r.Context(), g)})
 }
 
 func (a *API) getMetrics(w http.ResponseWriter, _ *http.Request, _ *auth.Principal) {

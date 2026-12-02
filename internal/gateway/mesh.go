@@ -11,15 +11,24 @@ import (
 // Remote routes gateway requests to other nodes of the mesh (DESIGN §15).
 // The node that receives a request authenticates it and checks grants; the
 // serving node re-checks the identity, enforces limits and records usage.
+//
+// Remote knows the mesh (who is there, what each computer serves and how
+// busy it is); the gateway decides what a caller may use. Every permission
+// question, for routing and for listings alike, goes through (*Gateway).allowed.
 type Remote interface {
-	// PickModel returns the mesh node that should serve model over proto,
-	// or "" for this node. local says whether this node has the route.
-	// Only nodes p may target (key node grants) are considered.
-	PickModel(ctx context.Context, p *auth.Principal, model, proto string, local bool) string
+	// Directory lists this computer and the current peers with their
+	// prefixes (DESIGN §8).
+	Directory(ctx context.Context) Directory
+	// PickModel returns the mesh node that should serve a plain model name
+	// over proto, or "" for this node. local says whether this node can
+	// serve it. Only computers allow accepts are considered.
+	PickModel(ctx context.Context, model, proto string, local bool, allow func(Computer) bool) string
+	// HasModel reports whether node (a live peer) serves model over proto.
+	HasModel(ctx context.Context, node, model, proto string) bool
 	// PickMount is PickModel for mounts.
-	PickMount(ctx context.Context, p *auth.Principal, name string, local bool) string
-	// Models lists model routes the other nodes p may target serve.
-	Models(ctx context.Context, p *auth.Principal) []ModelRoute
+	PickMount(ctx context.Context, name string, local bool, allow func(Computer) bool) string
+	// Models lists the model routes of the live peers.
+	Models(ctx context.Context) []HostedModel
 	// Forward proxies the request to node as p, streaming the answer.
 	// path is the gateway path to request there ("/v1/…" or a mount path
 	// from ForwardMountPath). body, when non-nil, replaces r.Body.
@@ -50,7 +59,7 @@ func (g *Gateway) mountExists(ctx context.Context, name string) bool {
 	if _, ok := g.routes.mount(ctx, name); ok {
 		return true
 	}
-	return g.d.Remote != nil && forwarded(ctx) == nil && g.d.Remote.PickMount(ctx, nil, name, false) != ""
+	return g.d.Remote != nil && forwarded(ctx) == nil && g.d.Remote.PickMount(ctx, name, false, func(Computer) bool { return true }) != ""
 }
 
 // asWorker reports whether this node is a worker serving a request a member
@@ -58,14 +67,6 @@ func (g *Gateway) mountExists(ctx context.Context, name string) bool {
 // and counts the usage.
 func (g *Gateway) asWorker(ctx context.Context) bool {
 	return forwarded(ctx) != nil && g.d.Worker != nil && g.d.Worker()
-}
-
-// selfAllowed reports whether p may use this node (key node grants).
-func (g *Gateway) selfAllowed(p *auth.Principal) bool {
-	if g.d.Self == nil {
-		return p != nil
-	}
-	return p.AllowsNode(g.d.Self()...)
 }
 
 // forwarded returns the principal of a request a peer forwarded to us.

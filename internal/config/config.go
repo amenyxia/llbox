@@ -64,7 +64,21 @@ type Mesh struct {
 	// URL is the older single-address form, used as the only address when
 	// Addresses is empty. New writes use Addresses.
 	URL string `yaml:"url"`
+	// Encryption is what this computer asks of connections from other
+	// computers: "required" (the default) refuses plain, unencrypted mesh
+	// requests that arrive from the internet; "optional" accepts them. It
+	// is only ever changed on this computer, never through the mesh.
+	Encryption string `yaml:"encryption"`
 }
+
+// Mesh encryption modes (mesh.encryption).
+const (
+	EncryptionRequired = "required"
+	EncryptionOptional = "optional"
+)
+
+// ValidMeshEncryption reports whether m is required or optional.
+func ValidMeshEncryption(m string) bool { return m == EncryptionRequired || m == EncryptionOptional }
 
 // MaxMeshAddresses bounds mesh.addresses.
 const MaxMeshAddresses = 8
@@ -170,6 +184,9 @@ func (c *Config) applyDefaults() {
 	if c.UI.Mode == "" {
 		c.UI.Mode = UIOn
 	}
+	if c.Mesh.Encryption == "" {
+		c.Mesh.Encryption = EncryptionRequired
+	}
 	if c.Session.IdleTimeout.Duration == 0 {
 		c.Session.IdleTimeout.Duration = 7 * 24 * time.Hour
 	}
@@ -232,6 +249,9 @@ func (c *Config) Validate() error {
 		} else {
 			c.Mesh.Addresses[i] = v
 		}
+	}
+	if !ValidMeshEncryption(c.Mesh.Encryption) {
+		errs = append(errs, fmt.Errorf("mesh.encryption %q: want required or optional", c.Mesh.Encryption))
 	}
 	if !ValidUIMode(c.UI.Mode) {
 		errs = append(errs, fmt.Errorf("ui.mode %q: want on, local or off", c.UI.Mode))

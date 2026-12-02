@@ -95,6 +95,7 @@ type Node struct {
 
 	uiMode      atomic.Pointer[string]
 	meshAddrs   atomic.Pointer[[]string] // this node's advertised addresses (can change while running)
+	meshEnc     atomic.Pointer[string]   // mesh.encryption (can change while running)
 	controlPath string
 
 	servers    []*http.Server
@@ -138,6 +139,8 @@ func Open(ctx context.Context, dataDir, version string, stderr io.Writer) (*Node
 	}
 	mode := n.Config.UI.Mode
 	n.uiMode.Store(&mode)
+	enc := n.Config.Mesh.Encryption
+	n.meshEnc.Store(&enc)
 	if _, err := os.Stat(l.Config); errors.Is(err, os.ErrNotExist) {
 		// Write the defaults once so users have a file to edit.
 		if err := n.Config.Save(l.Config); err != nil {
@@ -256,6 +259,18 @@ func (n *Node) Start(ctx context.Context) error {
 		}
 	}
 
+	// The llbox port also speaks TLS (made from the node key); the first
+	// byte of a connection tells the two apart.
+	tlsCfg, err := n.mesh.TLSConfig()
+	if err != nil {
+		llboxLn.Close()
+		if gatewayLn != nil {
+			gatewayLn.Close()
+		}
+		return fmt.Errorf("mesh encryption: %w", err)
+	}
+	llboxLn = httpx.NewMuxListener(llboxLn, tlsCfg, 0)
+
 	clientIP := httpx.NewClientIP(cfg.Network.TrustedPrefixes())
 	// Bounded read/write times stop slow-body (slowloris) clients from
 	// holding connections; the event stream clears its own write deadline.
@@ -363,16 +378,18 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 			}
 			return n.db.SetSetting(ctx, sudoApprovalKey(installID), v)
 		},
-		Mesh:             meshAPI{n},
-		Shares:           n.shares,
-		Fetcher:          n.fetcher,
-		Remote:           n.remote,
-		SaveCatalogs:     n.saveCatalogURLs,
-		UIMode:           n.UIMode,
-		SetUIMode:        n.SetUIMode,
-		SetMeshAddresses: n.SetMeshAddresses,
-		NetPublicURL:     n.NetPublicURL,
-		SetNetPublicURL:  n.SetNetPublicURL,
+		Mesh:              meshAPI{n},
+		Shares:            n.shares,
+		Fetcher:           n.fetcher,
+		Remote:            n.remote,
+		SaveCatalogs:      n.saveCatalogURLs,
+		UIMode:            n.UIMode,
+		SetUIMode:         n.SetUIMode,
+		SetMeshAddresses:  n.SetMeshAddresses,
+		MeshEncryption:    n.MeshEncryption,
+		SetMeshEncryption: n.SetMeshEncryption,
+		NetPublicURL:      n.NetPublicURL,
+		SetNetPublicURL:   n.SetNetPublicURL,
 		GetApproval: func(ctx context.Context, installID string) (bool, error) {
 			v, err := n.db.Setting(ctx, sudoApprovalKey(installID))
 			return v == "1", err
@@ -410,6 +427,7 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 	return httpx.Chain(mux,
 		httpx.WithRequestInfo(ip, "llbox"),
 		httpx.WithHistory(noiseFilter{n.history}, skipHistory),
+		n.encryptionGate,
 		uiGate(n.UIMode, n.mesh.IsWorker),
 		unless(isMeshGateway, httpx.SecurityHeaders),
 		httpx.AllowCIDRs(n.Config.Network.AdminAllowPrefixes(), exempt),
@@ -492,7 +510,8 @@ func (n *Node) exposure(r *http.Request) any {
 	cfg := *n.Config // the web access mode can change while running
 	cfg.UI.Mode = n.UIMode()
 	cfg.Mesh.Addresses = n.MeshAddresses()
-	return doctor.Exposure(&cfg, keys, &doctor.RequestView{Scheme: info.Scheme, ClientIP: info.ClientIP}, time.Now())
+	cfg.Mesh.Encryption = n.MeshEncryption()
+	return doctor.ExposureWith(&cfg, keys, &doctor.RequestView{Scheme: info.Scheme, ClientIP: info.ClientIP}, time.Now(), n.mesh.PublicLinks(r.Context()))
 }
 
 // catalogURLs returns the configured remote catalogs (setting

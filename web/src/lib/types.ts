@@ -19,7 +19,15 @@ export type Account = {
   last_login_at?: string;
 };
 
-export type Grants = { models: string[]; protocols: string[]; mounts: string[]; nodes: string[]; capabilities: string[] };
+export type Grants = {
+  models: string[];
+  protocols: string[];
+  mounts: string[];
+  nodes: string[];
+  /** May apps ask for a particular computer ("d:model")? Absent means yes. */
+  choose_computer?: boolean;
+  capabilities: string[];
+};
 
 export type ApiKey = {
   id: string;

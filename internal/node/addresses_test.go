@@ -151,7 +151,11 @@ func TestAddressesAndPublicURLReplicate(t *testing.T) {
 	}
 	// A bad value from another member is ignored.
 	data, _ := json.Marshal("ftp://evil")
-	rec := mesh.Record{Kind: "setting", ID: NetPublicURLKey, HLC: b.n.mesh.Clock.Stamp(), Origin: "zzz", Data: data}
+	// The stand-in's id sorts before every real node id: two records stamped in
+	// the same millisecond (this one and the clearing below, which follows
+	// within a millisecond or two) are decided by origin id, and the bad
+	// value must not win that tie by accident of its name.
+	rec := mesh.Record{Kind: "setting", ID: NetPublicURLKey, HLC: b.n.mesh.Clock.Stamp(), Origin: "0bad-peer", Data: data}
 	b.n.mesh.Records.Merge(context.Background(), []mesh.Record{rec})
 	if got := b.n.NetPublicURL(context.Background()); got != "https://group.example.com" {
 		t.Errorf("public url %q", got)

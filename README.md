@@ -108,6 +108,22 @@ address only your computer can use), choose others for just that computer:
 `llbox link pin workshop 10.8.0.3` (`llbox link pin workshop --clear` goes
 back to the addresses it gives). Nothing else is affected.
 
+**Encryption.** Links across the internet are encrypted for you, with
+nothing to set up: llbox makes its own certificate from the computer's key,
+and the other computer checks it against the key it learned when you linked
+them (no domain names, no certificate files). On your home network or a VPN
+(Tailscale and the like) the link stays plain, because those are already
+private. Each computer's card has **Advanced → Encryption**: *Automatic*
+(the default), *Always encrypted*, or *Never encrypted*; the last asks you to
+confirm when the other computer is on the internet, and
+`llbox link encryption workshop auto|always|off` does the same. By default a
+computer also turns away unencrypted link requests that come from the
+internet (a reverse proxy on the same computer that ends HTTPS counts as
+safe); `llbox link encryption --this-computer optional` lifts that, and can
+only be run on that computer itself, never from another one. Because both
+ends have to agree, turning a link *off* needs both ends to allow it.
+`llbox doctor` lists any link left unencrypted across the internet.
+
 **Public address.** One setting for the whole group (**Network → Public
 address**, replicated to every linked computer) is the internet-facing
 address people outside use for share links. Any linked computer can answer
@@ -118,6 +134,39 @@ request came in on.
 
 Removing a node revokes its key everywhere. API calls can target another
 node with `/api/v2/nodes/<node-id>/…`.
+
+### Choosing a computer: prefixes and key model patterns
+
+Every linked computer has a short **prefix** (`d` for the desktop, `m` for
+the Mac). It starts as the first letter of the computer's name, made unique
+(`d`, then `de`, `des`, …), and you can change it on the computer's card in
+**Network** or with `llbox link prefix desktop d`. A computer can change its
+own and its workers' prefixes; another computer's is changed on that
+computer. A computer that isn't linked has none.
+
+An app asks for `d:qwen3:8b` to use that computer only: there is no
+fallback, and you get "desktop is offline" if it is down. The computer runs
+`qwen3:8b`. Only a known prefix counts, so `qwen3:8b` and other Ollama-style
+`name:tag` names keep working. A plain name (`qwen3:8b`) means any computer
+that has it: one that already has it loaded, then the least busy, and your own
+computers before workers.
+
+What an API key may use is set by its **model patterns**:
+
+| Pattern | Means |
+| --- | --- |
+| `*` | every model |
+| `qwen*` | a glob: every model starting with `qwen` |
+| `re:^qwen3-(8\|14)b$` | a regular expression (anchored; no `re:` means glob) |
+| `d:qwen*` | that pattern, only on the computer whose prefix is `d` |
+| *(none)* | no models |
+
+A key that can't use a computer (its **nodes** setting) never reaches it,
+even as a fallback. Turn off **Let apps pick which computer runs the model**
+(`choose_computer`) and a key can only use plain names, with automatic
+failover. `GET /v1/models` lists exactly what the key can ask for: each
+plain name that some computer it may use has, plus `<prefix>:<model>` for
+each of those computers. The key form shows that list as you type.
 
 ## Sharing and catalogs
 
@@ -149,6 +198,8 @@ llbox worker CODE        set this machine up as a worker and link it (--foregrou
 llbox link join CODE     join the computers behind a code
 llbox link list|remove   see or remove linked computers
 llbox link pin C ADDR... choose the addresses to reach computer C at (--clear to undo)
+llbox link prefix C P    set the model prefix of computer C (this one, or a worker) to P
+llbox link encryption C auto|always|off   how this computer talks to C (--this-computer required|optional: what it accepts from the internet)
 llbox addresses [set A...|clear]  show or set the addresses other computers use for this one
 llbox ui [on|local|off]  show or set who can open the web interface
 llbox setup-code         print a fresh first-run setup code

@@ -59,7 +59,7 @@ func (g *Gateway) serveMountName(w http.ResponseWriter, r *http.Request, name, r
 	httpx.SetOp(r, "gateway.mount", name)
 	m, ok := g.routes.mount(ctx, name)
 	remote := g.d.Remote != nil && forwarded(ctx) == nil
-	if !ok && (!remote || g.d.Remote.PickMount(ctx, nil, name, false) == "") {
+	if !ok && (!remote || g.d.Remote.PickMount(ctx, name, false, func(Computer) bool { return true }) == "") {
 		httpx.SetOp(r, "gateway.no_route", "")
 		httpx.WriteError(w, http.StatusNotFound, "no_route", "no model route or mount matches this request")
 		return
@@ -90,9 +90,11 @@ func (g *Gateway) serveMountName(w http.ResponseWriter, r *http.Request, name, r
 		return
 	}
 	// Pick again now that the caller is known: keys may be limited to nodes.
-	ok = ok && g.selfAllowed(p)
+	dir := g.directory(ctx)
+	ok = ok && g.allowed(p, dir, dir.Self, "", "")
 	if remote {
-		if node := g.d.Remote.PickMount(ctx, p, name, ok); node != "" {
+		allow := func(c Computer) bool { return g.allowed(p, dir, c, "", "") }
+		if node := g.d.Remote.PickMount(ctx, name, ok, allow); node != "" {
 			fwdPath := ForwardMountPath(name, rest, subdomain, r.URL.Path)
 			if wr, isWorker := g.workerNode(node); isWorker {
 				if !subdomain {

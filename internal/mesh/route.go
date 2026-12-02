@@ -35,22 +35,29 @@ const (
 )
 
 type route struct {
-	pinned    []string
-	inUse     string
-	checkedAt int64
-	errs      map[string]string
+	pinned      []string
+	inUse       string
+	inUseSecure bool // the address in use is reached encrypted
+	checkedAt   int64
+	errs        map[string]string
+	mode        string // auto | always | off (encryption, DESIGN §15)
 }
 
 func (m *Mesh) loadRoute(ctx context.Context, id string) route {
-	var pinned, errs string
+	var pinned, errs, mode string
 	var inUse string
+	var secure int
 	var checked sql.NullInt64
-	err := m.db.QueryRowContext(ctx, "SELECT pinned, in_use, checked_at, errors FROM mesh_routes WHERE peer_id = ?", id).
-		Scan(&pinned, &inUse, &checked, &errs)
-	r := route{errs: map[string]string{}}
+	err := m.db.QueryRowContext(ctx, "SELECT pinned, in_use, in_use_encrypted, checked_at, errors, encryption FROM mesh_routes WHERE peer_id = ?", id).
+		Scan(&pinned, &inUse, &secure, &checked, &errs, &mode)
+	r := route{errs: map[string]string{}, mode: EncAuto}
 	if err != nil {
 		return r
 	}
+	if ValidEncryption(mode) {
+		r.mode = mode
+	}
+	r.inUseSecure = secure != 0
 	json.Unmarshal([]byte(pinned), &r.pinned)
 	json.Unmarshal([]byte(errs), &r.errs)
 	if r.errs == nil {
@@ -67,9 +74,18 @@ func (m *Mesh) saveRoute(ctx context.Context, id string, r route) {
 	if r.checkedAt != 0 {
 		checked = r.checkedAt
 	}
-	m.db.ExecContext(ctx, `INSERT INTO mesh_routes (peer_id, pinned, in_use, checked_at, errors) VALUES (?,?,?,?,?)
-		ON CONFLICT(peer_id) DO UPDATE SET pinned=excluded.pinned, in_use=excluded.in_use, checked_at=excluded.checked_at, errors=excluded.errors`,
-		id, string(pinned), r.inUse, checked, string(errs))
+	secure := 0
+	if r.inUseSecure {
+		secure = 1
+	}
+	mode := r.mode
+	if !ValidEncryption(mode) {
+		mode = EncAuto
+	}
+	m.db.ExecContext(ctx, `INSERT INTO mesh_routes (peer_id, pinned, in_use, in_use_encrypted, checked_at, errors, encryption) VALUES (?,?,?,?,?,?,?)
+		ON CONFLICT(peer_id) DO UPDATE SET pinned=excluded.pinned, in_use=excluded.in_use, in_use_encrypted=excluded.in_use_encrypted,
+		checked_at=excluded.checked_at, errors=excluded.errors, encryption=excluded.encryption`,
+		id, string(pinned), r.inUse, secure, checked, string(errs), mode)
 }
 
 // SetPinned chooses the addresses this node uses for peer id instead of the
@@ -86,7 +102,7 @@ func (m *Mesh) SetPinned(ctx context.Context, id string, addrs []string) ([]stri
 	}
 	r := m.loadRoute(ctx, p.ID)
 	r.pinned = clean
-	r.inUse = "" // decided again from the new list
+	r.inUse, r.inUseSecure = "", false // decided again from the new list
 	r.checkedAt = 0
 	r.errs = map[string]string{}
 	m.saveRoute(ctx, p.ID, r)
@@ -151,10 +167,10 @@ func (m *Mesh) noteFailed(ctx context.Context, id, base string, err error) {
 }
 
 // noteReached records that base answered as the peer.
-func (m *Mesh) noteReached(ctx context.Context, name, id, base string) {
+func (m *Mesh) noteReached(ctx context.Context, name, id, base string, secure bool) {
 	r := m.loadRoute(ctx, id)
 	_, hadErr := r.errs[base]
-	if r.inUse == base && !hadErr {
+	if r.inUse == base && !hadErr && r.inUseSecure == secure {
 		return
 	}
 	if r.inUse != base {
@@ -163,7 +179,7 @@ func (m *Mesh) noteReached(ctx context.Context, name, id, base string) {
 		}
 		r.checkedAt = m.now().UnixMilli()
 	}
-	r.inUse = base
+	r.inUse, r.inUseSecure = base, secure
 	delete(r.errs, base)
 	m.saveRoute(ctx, id, r)
 	m.peersChanged()
@@ -172,12 +188,22 @@ func (m *Mesh) noteReached(ctx context.Context, name, id, base string) {
 // callAt makes one signed request to base and verifies the signed answer.
 // retry reports whether another address is worth trying: the address didn't
 // answer, answered like a broken proxy, or answered as someone else.
-func (m *Mesh) callAt(ctx context.Context, base string, p *Peer, method, path, onBehalf string, body []byte) (data []byte, retry bool, err error) {
-	req, err := m.requestAt(ctx, base, p, method, path, onBehalf, body)
+func (m *Mesh) callAt(ctx context.Context, base, mode string, p *Peer, method, path, onBehalf string, body []byte) (data []byte, secure, retry bool, err error) {
+	w, err := m.wireFor(ctx, mode, base, p.PublicKey)
+	if err != nil {
+		return nil, false, true, err
+	}
+	secure = w.secure
+	data, retry, err = m.callWire(w, p, method, path, onBehalf, body)
+	return data, secure, retry, err
+}
+
+func (m *Mesh) callWire(w wire, p *Peer, method, path, onBehalf string, body []byte) (data []byte, retry bool, err error) {
+	req, err := m.requestAt(w.ctx, w.base, p, method, path, onBehalf, body)
 	if err != nil {
 		return nil, true, err
 	}
-	resp, err := m.d.Client.Do(req)
+	resp, err := w.client.Do(req)
 	if err != nil {
 		return nil, true, err
 	}
@@ -218,7 +244,7 @@ func (m *Mesh) callAt(ctx context.Context, base string, p *Peer, method, path, o
 // *RemoteError. This is the one place that picks the address for requests
 // whose body is read whole; streamed traffic uses RoundTripper.
 func (m *Mesh) Call(ctx context.Context, p *Peer, method, path, onBehalf string, body []byte) ([]byte, error) {
-	bases, _ := m.plan(ctx, p)
+	bases, r := m.plan(ctx, p)
 	if len(bases) == 0 {
 		return nil, fmt.Errorf("node %s has no address", p.Name)
 	}
@@ -228,10 +254,10 @@ func (m *Mesh) Call(ctx context.Context, p *Peer, method, path, onBehalf string,
 		if i < len(bases)-1 {
 			cctx, cancel = context.WithTimeout(ctx, attemptTimeout)
 		}
-		data, retry, err := m.callAt(cctx, base, p, method, path, onBehalf, body)
+		data, secure, retry, err := m.callAt(cctx, base, r.mode, p, method, path, onBehalf, body)
 		cancel()
 		if err == nil {
-			m.noteReached(ctx, p.Name, p.ID, base)
+			m.noteReached(ctx, p.Name, p.ID, base, secure)
 			return data, nil
 		}
 		if !retry {
@@ -300,10 +326,10 @@ func (m *Mesh) recheckRoutes(ctx context.Context, p *Peer) {
 	m.saveRoute(ctx, p.ID, r)
 	for _, base := range cands[:i] {
 		pctx, cancel := context.WithTimeout(ctx, probeTimeout)
-		_, retry, err := m.callAt(pctx, base, p, http.MethodPost, "/mesh/poke", "", []byte("{}"))
+		_, secure, retry, err := m.callAt(pctx, base, r.mode, p, http.MethodPost, "/mesh/poke", "", []byte("{}"))
 		cancel()
 		if err == nil {
-			m.noteReached(ctx, p.Name, p.ID, base)
+			m.noteReached(ctx, p.Name, p.ID, base, secure)
 			return
 		}
 		if retry && ctx.Err() == nil {
@@ -350,18 +376,23 @@ type routeTransport struct {
 
 func (t *routeTransport) RoundTrip(in *http.Request) (*http.Response, error) {
 	ctx := in.Context()
-	bases, _ := t.m.plan(ctx, &t.peer)
+	bases, r := t.m.plan(ctx, &t.peer)
 	if len(bases) == 0 {
 		return nil, fmt.Errorf("node %s has no address", t.peer.Name)
 	}
 	var lastErr error
 	for i, base := range bases {
-		u, err := url.Parse(base)
+		w, err := t.m.wireFor(ctx, r.mode, base, t.peer.PublicKey)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		req := in.Clone(ctx)
+		u, err := url.Parse(w.base)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		req := in.Clone(w.ctx)
 		req.URL.Scheme, req.URL.Host = u.Scheme, u.Host
 		req.URL.Path = strings.TrimRight(u.Path, "/") + in.URL.Path
 		req.URL.RawPath = ""
@@ -383,7 +414,11 @@ func (t *routeTransport) RoundTrip(in *http.Request) (*http.Response, error) {
 		} else {
 			req.Body = io.NopCloser(bytes.NewReader(b))
 		}
-		resp, err := t.rt.RoundTrip(req)
+		rt := w.rt
+		if rt == nil {
+			rt = t.rt
+		}
+		resp, err := rt.RoundTrip(req)
 		if err == nil {
 			return resp, nil
 		}

@@ -251,6 +251,7 @@ type meshRemote struct {
 	mu    sync.Mutex
 	at    time.Time
 	peers []remotePeer
+	all   []mesh.Peer // every current (not removed) peer, live or not
 }
 
 type remotePeer struct {
@@ -272,7 +273,11 @@ func (m *meshRemote) live(ctx context.Context) []remotePeer {
 	}
 	cut := time.Now().Add(-30 * time.Second).UnixMilli()
 	var out []remotePeer
+	var all []mesh.Peer
 	for _, p := range peers {
+		if p.RevokedAt == nil {
+			all = append(all, p)
+		}
 		if p.RevokedAt != nil || !p.Reachable() || p.LastSeen == nil || *p.LastSeen < cut || len(p.Descriptor) == 0 {
 			continue
 		}
@@ -282,29 +287,40 @@ func (m *meshRemote) live(ctx context.Context) []remotePeer {
 		}
 		out = append(out, remotePeer{peer: p, desc: d})
 	}
-	m.peers, m.at = out, time.Now()
+	m.peers, m.all, m.at = out, all, time.Now()
 	return out
 }
 
-// reachable is live filtered to the nodes p may target (nil p: all).
-func (m *meshRemote) reachable(ctx context.Context, p *auth.Principal) []remotePeer {
-	all := m.live(ctx)
-	if p == nil || p.Grants == nil || len(p.Grants.Nodes) == 0 {
-		return all
+func computerOf(p mesh.Peer) gateway.Computer {
+	return gateway.Computer{ID: p.ID, Name: p.Name, Prefix: p.Prefix, Worker: p.Role == mesh.RoleWorker}
+}
+
+// Directory lists this computer and the current peers with their prefixes
+// and whether they answer.
+func (m *meshRemote) Directory(ctx context.Context) gateway.Directory {
+	d := gateway.Directory{Self: gateway.Computer{ID: m.n.mesh.ID.ID, Name: m.n.Config.Node.Name, Prefix: m.n.mesh.Prefix(ctx), Self: true}}
+	if m.n.mesh.Revoked() {
+		d.Self.Prefix = ""
+		return d
 	}
-	var out []remotePeer
-	for _, rp := range all {
-		if p.AllowsNode(rp.peer.Name, rp.peer.ID) {
-			out = append(out, rp)
-		}
+	live := map[string]bool{}
+	for _, rp := range m.live(ctx) {
+		live[rp.peer.ID] = true
 	}
-	return out
+	m.mu.Lock()
+	all := m.all
+	m.mu.Unlock()
+	for _, p := range all {
+		d.Peers = append(d.Peers, gateway.DirPeer{Computer: computerOf(p), Online: live[p.ID]})
+	}
+	return d
 }
 
 // PickModel prefers, in order: a node that already has the model loaded
 // (least busy first; this node wins ties), then this node if it has the
 // route, then the least busy node that can load it. Never last-write-wins.
-func (m *meshRemote) PickModel(ctx context.Context, p *auth.Principal, model, proto string, local bool) string {
+// Only computers allow accepts are candidates.
+func (m *meshRemote) PickModel(ctx context.Context, model, proto string, local bool, allow func(gateway.Computer) bool) string {
 	if m.n.mesh.Revoked() || m.n.mesh.IsWorker() { // workers never forward
 		return ""
 	}
@@ -327,7 +343,10 @@ func (m *meshRemote) PickModel(ctx context.Context, p *auth.Principal, model, pr
 		busy   int
 	}
 	var cands, workers []cand
-	for _, rp := range m.reachable(ctx, p) {
+	for _, rp := range m.live(ctx) {
+		if !allow(computerOf(rp.peer)) {
+			continue
+		}
 		for _, dm := range rp.desc.Models {
 			if dm.Model != model || !speaks(dm.Protocols, proto) {
 				continue
@@ -364,6 +383,24 @@ func (m *meshRemote) PickModel(ctx context.Context, p *auth.Principal, model, pr
 	return ""
 }
 
+// HasModel reports whether the live peer node serves model over proto.
+func (m *meshRemote) HasModel(ctx context.Context, node, model, proto string) bool {
+	if m.n.mesh.Revoked() || m.n.mesh.IsWorker() {
+		return false
+	}
+	for _, rp := range m.live(ctx) {
+		if rp.peer.ID != node {
+			continue
+		}
+		for _, dm := range rp.desc.Models {
+			if dm.Model == model && speaks(dm.Protocols, proto) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func speaks(protos []string, p string) bool {
 	if len(protos) == 0 {
 		return true
@@ -378,15 +415,15 @@ func speaks(protos []string, p string) bool {
 
 // PickMount serves locally when the install is here; otherwise a node
 // where it runs, else any node that has it.
-func (m *meshRemote) PickMount(ctx context.Context, p *auth.Principal, name string, local bool) string {
+func (m *meshRemote) PickMount(ctx context.Context, name string, local bool, allow func(gateway.Computer) bool) string {
 	if local || m.n.mesh.Revoked() || m.n.mesh.IsWorker() {
 		return ""
 	}
 	// Workers only when no member has the mount (same rule as models).
 	for _, workers := range []bool{false, true} {
 		best, bestRunning := "", false
-		for _, rp := range m.reachable(ctx, p) {
-			if (rp.peer.Role == mesh.RoleWorker) != workers {
+		for _, rp := range m.live(ctx) {
+			if (rp.peer.Role == mesh.RoleWorker) != workers || !allow(computerOf(rp.peer)) {
 				continue
 			}
 			for _, dm := range rp.desc.Mounts {
@@ -402,32 +439,16 @@ func (m *meshRemote) PickMount(ctx context.Context, p *auth.Principal, name stri
 	return ""
 }
 
-// Models lists other nodes' model routes.
-func (m *meshRemote) Models(ctx context.Context, p *auth.Principal) []gateway.ModelRoute {
-	var out []gateway.ModelRoute
+// Models lists the live peers' model routes.
+func (m *meshRemote) Models(ctx context.Context) []gateway.HostedModel {
+	var out []gateway.HostedModel
 	if m.n.mesh.IsWorker() {
 		return nil
 	}
-	// Names a member serves (here or elsewhere) are never listed from a
-	// worker: that is where the requests for them go.
-	member := map[string]bool{}
-	for _, mr := range m.n.gw.Routes(ctx).Models {
-		member[mr.Model] = true
-	}
-	reach := m.reachable(ctx, p)
-	for _, rp := range reach {
-		if rp.peer.Role != mesh.RoleWorker {
-			for _, dm := range rp.desc.Models {
-				member[dm.Model] = true
-			}
-		}
-	}
-	for _, rp := range reach {
+	for _, rp := range m.live(ctx) {
+		c := computerOf(rp.peer)
 		for _, dm := range rp.desc.Models {
-			if rp.peer.Role == mesh.RoleWorker && member[dm.Model] {
-				continue
-			}
-			out = append(out, gateway.ModelRoute{Model: dm.Model, Name: dm.Model, Install: dm.Install, Protocols: dm.Protocols})
+			out = append(out, gateway.HostedModel{Computer: c, Route: gateway.ModelRoute{Model: dm.Model, Name: dm.Model, Install: dm.Install, Protocols: dm.Protocols}})
 		}
 	}
 	return out
@@ -560,9 +581,9 @@ func dropLlboxCookies(h http.Header) {
 // meshTransport is the HTTP transport for forwarded traffic.
 func (n *Node) meshTransport() http.RoundTripper {
 	n.meshOnce.Do(func() {
-		t := http.DefaultTransport.(*http.Transport).Clone()
-		t.ResponseHeaderTimeout = 10 * time.Minute // cold model loads
-		n.meshRT = t
+		// Never connects to a public address in plain text unless the link
+		// was set to "off" (or the address is https://).
+		n.meshRT = mesh.PlainTransport(10 * time.Minute) // cold model loads
 	})
 	return n.meshRT
 }
@@ -628,7 +649,9 @@ type MeshStatus struct {
 	Addresses   []string    `json:"addresses"`
 	Fingerprint string      `json:"fingerprint"`
 	Revoked     bool        `json:"revoked,omitempty"`
-	Role        string      `json:"role"` // this computer's role: member, or worker
+	Role        string      `json:"role"`       // this computer's role: member, or worker
+	Encryption  string      `json:"encryption"` // required or optional: what it asks of connections from the internet (mesh.encryption)
+	Prefix      string      `json:"prefix"`     // this computer's model prefix ("" until it is linked)
 	Self        Descriptor  `json:"self"`
 	Peers       []mesh.Peer `json:"peers"`
 }
@@ -649,7 +672,7 @@ func (m meshAPI) Status(ctx context.Context) (any, error) {
 	}
 	return MeshStatus{
 		ID: m.n.mesh.ID.ID, Name: m.n.Config.Node.Name, URL: cands0(addrs), Addresses: addrs,
-		Fingerprint: m.n.mesh.ID.Fingerprint(), Revoked: m.n.mesh.Revoked(), Role: m.n.mesh.Role(), Self: self, Peers: peers,
+		Fingerprint: m.n.mesh.ID.Fingerprint(), Revoked: m.n.mesh.Revoked(), Role: m.n.mesh.Role(), Prefix: m.n.mesh.Prefix(ctx), Encryption: m.n.MeshEncryption(), Self: self, Peers: peers,
 	}, nil
 }
 
@@ -665,6 +688,14 @@ func (m meshAPI) Addresses() []string { return m.n.MeshAddresses() }
 
 func (m meshAPI) SetPinned(ctx context.Context, id string, addrs []string) ([]string, error) {
 	return m.n.mesh.SetPinned(ctx, id, addrs)
+}
+
+func (m meshAPI) SetEncryption(ctx context.Context, id, mode string, confirm bool) error {
+	return m.n.mesh.SetEncryption(ctx, id, mode, confirm)
+}
+
+func (m meshAPI) SetPrefix(ctx context.Context, id, prefix string) (string, error) {
+	return m.n.mesh.SetPrefix(ctx, id, prefix)
 }
 
 func (m meshAPI) Remove(ctx context.Context, id string) error { return m.n.mesh.Remove(ctx, id) }

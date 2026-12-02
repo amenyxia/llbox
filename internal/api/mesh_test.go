@@ -30,6 +30,22 @@ type fakeMesh struct {
 	target      *API
 	pinned      map[string][]string
 	pinErr      error
+	encErr      error
+	encSet      map[string]string // peer id -> mode
+	prefixes    []string          // id=prefix
+}
+
+func (f *fakeMesh) SetEncryption(_ context.Context, id, mode string, confirm bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.encErr != nil && !confirm && mode == "off" {
+		return f.encErr
+	}
+	if f.encSet == nil {
+		f.encSet = map[string]string{}
+	}
+	f.encSet[id] = mode
+	return nil
 }
 
 func (f *fakeMesh) Addresses() []string { return []string{"http://10.0.0.5:8470"} }
