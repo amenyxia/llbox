@@ -892,6 +892,16 @@ Two kinds of node, chosen when the pairing code is made:
   is in the signed `Llbox-To`), relays only add a hop header; max 3 hops,
   visited list against loops. Replicated records already spread along any
   path, since every node re-serves the records it holds.
+- **Reverse links:** when A reaches B but B can't reach A (A is behind a
+  home router, B is a server), A keeps one connection open to B, and B sends
+  its requests to A back through it. The requests are still signed end to
+  end and encrypted as usual. Sync becomes two-way on whichever link exists.
+  A node with no direct or reverse link is reached by relaying. A worker may
+  open a reverse link to members, so a worker behind a router needs no open
+  port. Its members still call it only with signed member requests, and the
+  worker still can't call them.
+- Relays are members, so they see what they pass on. That's the same trust
+  as any member. Encryption is per hop.
 - **Public address:** one net-wide setting (Settings → Network, replicated),
   used for share links and the addresses shown to people; any member can
   serve any share link, so it's usually the one internet-facing node.
@@ -968,7 +978,7 @@ Generic importers only:
     14c. ✅ **Worker setup & mesh encryption:** `llbox worker <code>` set up by
     the member, workers own their name/addresses, rejoin after removal,
     built-in TLS with pinned keys (auto/always/off, required on public paths unless a node opts out), computer prefixes for model names.
-15. **Indirect links:** reachability in descriptors, relaying over members.
+15. **Indirect links:** reachability in descriptors, reverse links, relaying over members.
 16. **Shared state:** mesh-wide usage from replicated counters (per
     computer, "as of"), transitive counter gossip, replicated hourly request
     rollups, last-known descriptors for offline computers, pricing as a
