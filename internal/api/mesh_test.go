@@ -43,7 +43,7 @@ func (f *fakeMesh) SetPinned(_ context.Context, id string, a []string) ([]string
 }
 
 func (f *fakeMesh) Status(context.Context) (any, error) { return map[string]string{"id": "nself"}, nil }
-func (f *fakeMesh) Invite(_ context.Context, acct string) (string, time.Time, error) {
+func (f *fakeMesh) Invite(_ context.Context, acct string, _ bool) (string, time.Time, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.invitedBy = acct

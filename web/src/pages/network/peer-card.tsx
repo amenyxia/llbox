@@ -95,6 +95,7 @@ export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: 
             {removed ? null : <StatusDot tone={online ? "ok" : "neutral"} pulse={online && (d?.in_flight ?? 0) > 0} />}
             <h3 className="truncate text-[15px] font-semibold">{peer.name}</h3>
             {removed ? <Badge>Removed</Badge> : <Badge tone={online ? "ok" : "neutral"}>{online ? "Online" : "Offline"}</Badge>}
+            {peer.role === "worker" ? <Badge tone="accent">Worker</Badge> : null}
             {d?.version ? <Badge>version {d.version}</Badge> : null}
           </div>
           <p className="mt-1 text-[13px] text-muted">

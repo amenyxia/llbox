@@ -97,9 +97,11 @@ type Node struct {
 	meshAddrs   atomic.Pointer[[]string] // this node's advertised addresses (can change while running)
 	controlPath string
 
-	servers []*http.Server
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
+	servers    []*http.Server
+	gwMu       sync.Mutex
+	gatewaySrv *http.Server // nil on a worker: it serves only the mesh port
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
 }
 
 // Open prepares a node in dataDir: creates the directory, takes the
@@ -204,7 +206,8 @@ func Open(ctx context.Context, dataDir, version string, stderr io.Writer) (*Node
 		Auth: n.auth, Models: n.models, Installer: n.installer,
 		Runtime: gateway.LoaderRuntime(n.loader), Meter: n.meter, Pricing: n.pricing, Catalog: n.catalog,
 		Remote: n.meshRemote, Config: n.Config, Log: n.Log,
-		Self: func() []string { return []string{n.mesh.Name(), n.mesh.ID.ID} },
+		Self:   func() []string { return []string{n.mesh.Name(), n.mesh.ID.ID} },
+		Worker: n.mesh.IsWorker,
 	})
 
 	n.shares = share.NewStore(n.db, n.mesh.ID.ID, n.mesh.Clock.Stamp)
@@ -217,7 +220,9 @@ func Open(ctx context.Context, dataDir, version string, stderr io.Writer) (*Node
 
 	if needed, err := n.auth.SetupNeeded(ctx); err != nil {
 		return nil, err
-	} else if needed {
+	} else if needed && n.UIMode() != config.UIOff {
+		// (With the web interface off there is nothing to enter a setup code
+		// into: a worker, or a computer set up for console-only use.)
 		code, err := n.auth.IssueSetupCode(ctx)
 		if err != nil {
 			return nil, err
@@ -242,10 +247,13 @@ func (n *Node) Start(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("llbox port %s: %w", cfg.Listen.Llbox, err)
 	}
-	gatewayLn, err := net.Listen("tcp", cfg.Listen.Gateway)
-	if err != nil {
-		llboxLn.Close()
-		return fmt.Errorf("gateway port %s: %w", cfg.Listen.Gateway, err)
+	// A worker runs only the mesh port: it doesn't bind the gateway at all.
+	var gatewayLn net.Listener
+	if !n.mesh.IsWorker() {
+		if gatewayLn, err = net.Listen("tcp", cfg.Listen.Gateway); err != nil {
+			llboxLn.Close()
+			return fmt.Errorf("gateway port %s: %w", cfg.Listen.Gateway, err)
+		}
 	}
 
 	clientIP := httpx.NewClientIP(cfg.Network.TrustedPrefixes())
@@ -261,16 +269,25 @@ func (n *Node) Start(ctx context.Context) error {
 	llboxSrv.RegisterOnShutdown(cancelStreams)
 	// Gateway timeouts stay open-ended for now: inference streams can run
 	// for many minutes. Phase 5 sets per-route limits.
-	gatewaySrv := httpx.NewServer(cfg.Listen.Gateway, n.gatewayHandler(clientIP), httpx.ServerOptions{
-		ReadTimeout: 60 * time.Second,
-	})
-	n.servers = []*http.Server{llboxSrv, gatewaySrv}
+	n.servers = []*http.Server{llboxSrv}
+	var gatewaySrv *http.Server
+	if gatewayLn != nil {
+		gatewaySrv = httpx.NewServer(cfg.Listen.Gateway, n.gatewayHandler(clientIP), httpx.ServerOptions{
+			ReadTimeout: 60 * time.Second,
+		})
+		n.gwMu.Lock()
+		n.gatewaySrv = gatewaySrv
+		n.gwMu.Unlock()
+		n.servers = append(n.servers, gatewaySrv)
+	}
 
 	// llboxHandler (above) built n.api, which the control socket serves.
 	ctlSrv, ctlLn, err := n.startControl()
 	if err != nil {
 		llboxLn.Close()
-		gatewayLn.Close()
+		if gatewayLn != nil {
+			gatewayLn.Close()
+		}
 		return fmt.Errorf("control socket: %w", err)
 	}
 	if ctlSrv != nil {
@@ -283,16 +300,21 @@ func (n *Node) Start(ctx context.Context) error {
 	n.wg.Add(2)
 	go func() { defer n.wg.Done(); n.remote.Run(ctx) }()
 	go func() { defer n.wg.Done(); n.mesh.Run(ctx) }()
-	n.wg.Add(6)
+	n.wg.Add(5)
 	go func() { defer n.wg.Done(); n.meter.Run(ctx) }()
 	go func() { defer n.wg.Done(); n.history.Run(ctx) }()
 	go func() { defer n.wg.Done(); n.sched.Run(ctx, 30*time.Second) }()
 	go func() { defer n.wg.Done(); n.housekeeping(ctx) }()
 	go func() { defer n.wg.Done(); n.serve(llboxSrv, llboxLn, "llbox") }()
-	go func() { defer n.wg.Done(); n.serve(gatewaySrv, gatewayLn, "gateway") }()
+	gw := "(none: this is a worker)"
+	if gatewayLn != nil {
+		n.wg.Add(1)
+		go func() { defer n.wg.Done(); n.serve(gatewaySrv, gatewayLn, "gateway") }()
+		gw = "http://" + gatewayLn.Addr().String()
+	}
 
 	n.Log.Info("llbox started", "version", n.Version, "node", cfg.Node.Name,
-		"llbox", "http://"+llboxLn.Addr().String(), "gateway", "http://"+gatewayLn.Addr().String(),
+		"llbox", "http://"+llboxLn.Addr().String(), "gateway", gw, "role", n.mesh.Role(),
 		"data", n.Layout.Dir)
 	return nil
 }
@@ -388,7 +410,7 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 	return httpx.Chain(mux,
 		httpx.WithRequestInfo(ip, "llbox"),
 		httpx.WithHistory(noiseFilter{n.history}, skipHistory),
-		uiGate(n.UIMode),
+		uiGate(n.UIMode, n.mesh.IsWorker),
 		unless(isMeshGateway, httpx.SecurityHeaders),
 		httpx.AllowCIDRs(n.Config.Network.AdminAllowPrefixes(), exempt),
 		// Generous per-IP ceiling for everything on this port; login/setup

@@ -21,6 +21,7 @@ import (
 // initOptions are the answers to `llbox init`, from flags or prompts.
 type initOptions struct {
 	Name     string
+	Worker   bool   // a worker for the user's own computers (e.g. a rented server): no web interface, no accounts
 	Address  string // what other computers use: IP, host or URL, comma-separated, preferred first
 	Listen   string // listen.llbox
 	UI       string
@@ -41,6 +42,7 @@ func cmdInit(args []string, stdout, stderr io.Writer) int {
 	dataDir := dataDirFlag(fs)
 	var o initOptions
 	fs.StringVar(&o.Name, "name", "", "this computer's name")
+	fs.BoolVar(&o.Worker, "worker", false, "set this machine up as a worker for your own computers (no web interface); you link it with `llbox link join`")
 	fs.StringVar(&o.Address, "address", "", "the address other computers use to reach this one (IP, host name or URL); several, preferred first, separated by commas")
 	fs.StringVar(&o.Listen, "listen", "", "address:port the web interface listens on (default 127.0.0.1:8470, or the --address IP)")
 	fs.StringVar(&o.UI, "ui", "", "web interface: on, local (this computer only) or off")
@@ -99,6 +101,22 @@ func runInit(in io.Reader, out io.Writer, interactive bool, dataDir string, o in
 		return p.Ask(question, def)
 	}
 
+	// Own computer or worker. A worker never gets a web interface, accounts
+	// or a setup code: it is managed from the computers that link it.
+	if !o.Worker && interactive && o.UI == "" && o.Address == "" {
+		i, err := p.Choose("Is this one of your own computers, or a worker for them (e.g. a rented server)?", []string{
+			"One of my own computers",
+			"A worker: a machine I don't fully trust, managed from my own computers",
+		}, 0)
+		if err != nil {
+			return err
+		}
+		o.Worker = i == 1
+	}
+	if o.Worker && o.UI != "" && o.UI != config.UIOff {
+		return errors.New("a worker has no web interface; leave out --ui")
+	}
+
 	// Name.
 	name := o.Name
 	if name == "" {
@@ -120,9 +138,12 @@ func runInit(in io.Reader, out io.Writer, interactive bool, dataDir string, o in
 	address, listen := o.Address, o.Listen
 	var extra []string
 	if address == "" && interactive {
-		link, err := p.Confirm("Will other computers link to this one?", cur.MeshURL() != "")
-		if err != nil {
-			return err
+		link := o.Worker // a worker is always reached by the computers that link it
+		var err error
+		if !link {
+			if link, err = p.Confirm("Will other computers link to this one?", cur.MeshURL() != ""); err != nil {
+				return err
+			}
 		}
 		if link {
 			if address, listen, extra, err = chooseAddress(p, port, listen); err != nil {
@@ -153,7 +174,9 @@ func runInit(in io.Reader, out io.Writer, interactive bool, dataDir string, o in
 
 	// Web interface.
 	mode := o.UI
-	if mode == "" {
+	if o.Worker {
+		mode = config.UIOff
+	} else if mode == "" {
 		mode = cur.UI.Mode
 		if interactive {
 			if mode, err = chooseUI(p, cur.UI.Mode, meshURL != "" || cur.MeshURL() != ""); err != nil {
@@ -231,6 +254,9 @@ func runInit(in io.Reader, out io.Writer, interactive bool, dataDir string, o in
 
 	if len(changes) == 0 {
 		fmt.Fprintln(out, "Nothing to change.")
+		if o.Worker {
+			workerNextSteps(out)
+		}
 		return nil
 	}
 	fmt.Fprintf(out, "\nThis will change %s:\n", l.Config)
@@ -265,6 +291,9 @@ func runInit(in io.Reader, out io.Writer, interactive bool, dataDir string, o in
 		return err
 	}
 	fmt.Fprintln(out, "Saved.")
+	if o.Worker {
+		workerNextSteps(out)
+	}
 
 	// A running node: the web access mode applies at once; the rest needs a restart.
 	c := newConsole(dataDir)
@@ -295,6 +324,16 @@ func runInit(in io.Reader, out io.Writer, interactive bool, dataDir string, o in
 		fmt.Fprintln(out, "llbox is running: restart it for the other changes to take effect.")
 	}
 	return nil
+}
+
+func workerNextSteps(out io.Writer) {
+	fmt.Fprint(out, `
+This computer is set up as a worker. Next:
+  1. On one of your own computers, run:   llbox link invite --worker
+  2. Here, run the command it prints:      llbox link join <code>
+
+A worker gets the list of your computers and nothing else: no accounts, no keys, no web interface.
+`)
 }
 
 func orDefault(s, d string) string {

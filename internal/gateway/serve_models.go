@@ -128,6 +128,10 @@ func (g *Gateway) serveModel(w http.ResponseWriter, r *http.Request, proto strin
 	ok = ok && g.selfAllowed(p) // a key limited to other nodes can't use this one
 	if g.d.Remote != nil && forwarded(ctx) == nil && modelAllowed(p, route.Model, proto) {
 		if node := g.d.Remote.PickModel(ctx, p, route.Model, proto, ok && mr.speaks(proto)); node != "" {
+			if wr, ok := g.workerNode(node); ok {
+				g.forwardModelToWorker(w, r, wr, node, proto, route, body, p)
+				return
+			}
 			g.d.Remote.Forward(w, r, node, r.URL.Path, body, p)
 			return
 		}
@@ -212,8 +216,37 @@ func (g *Gateway) serveModel(w http.ResponseWriter, r *http.Request, proto strin
 	rp.ServeHTTP(w, r)
 }
 
+// forwardModelToWorker serves a model request on a worker. The worker has no
+// keys, so this node applies the key's limits, forwards, and records the usage
+// from the worker's answer the same way it does for a model served here.
+func (g *Gateway) forwardModelToWorker(w http.ResponseWriter, r *http.Request, wr WorkerRemote, node, proto string, route *protocol.Route, body []byte, p *auth.Principal) {
+	adm, ok := g.admit(w, r, proto, p.KeyID, route.Model)
+	if !ok {
+		return
+	}
+	finishOnce := sync.Once{}
+	finish := func(status int, st protocol.Stats) {
+		finishOnce.Do(func() {
+			units := usage.Units{usage.UnitTokensIn: float64(st.TokensIn), usage.UnitTokensOut: float64(st.TokensOut)}
+			adm.Done(units, g.cost(route.Model, units))
+			g.metrics.Record(route.Model, status, st)
+		})
+	}
+	start := time.Now()
+	wr.ForwardWith(w, r, node, r.URL.Path, body, p, func(res *http.Response) error {
+		status := res.StatusCode
+		res.Body = protocol.Tap(proto, route.Stream, status, res.Body, start, func(st protocol.Stats) { finish(status, st) })
+		return nil
+	})
+	// No answer (the worker was unreachable): release the admission anyway.
+	finish(http.StatusBadGateway, protocol.Stats{Error: "worker unreachable", Duration: time.Since(start)})
+}
+
 // admit applies the key's limits; on refusal it writes a protocol-shaped 429.
 func (g *Gateway) admit(w http.ResponseWriter, r *http.Request, proto, keyID, target string) (*usage.Admission, bool) {
+	if g.asWorker(r.Context()) {
+		return nil, true // the member counted and limited this request; (*Admission).Done on nil is a no-op
+	}
 	if g.d.Meter == nil {
 		return &usage.Admission{}, true
 	}

@@ -81,6 +81,7 @@ type Deps struct {
 	Pricing   func() usage.Pricing // nil = free
 	Remote    Remote               // other mesh nodes; nil = this node only
 	Self      func() []string      // this node's name and id, for key node grants; nil = no names
+	Worker    func() bool          // this node is a worker: forwarded requests skip key limits and usage (the member does them)
 	Config    *config.Config
 	Log       *slog.Logger
 }

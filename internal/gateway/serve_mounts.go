@@ -93,7 +93,20 @@ func (g *Gateway) serveMountName(w http.ResponseWriter, r *http.Request, name, r
 	ok = ok && g.selfAllowed(p)
 	if remote {
 		if node := g.d.Remote.PickMount(ctx, p, name, ok); node != "" {
-			g.d.Remote.Forward(w, r, node, ForwardMountPath(name, rest, subdomain, r.URL.Path), nil, p)
+			fwdPath := ForwardMountPath(name, rest, subdomain, r.URL.Path)
+			if wr, isWorker := g.workerNode(node); isWorker {
+				// The worker can't count: limits and usage are this node's.
+				adm, ok := g.admit(w, r, "", p.KeyID, "mount:"+name)
+				if !ok {
+					return
+				}
+				start, status := time.Now(), 0
+				wr.ForwardWith(w, r, node, fwdPath, nil, p, func(res *http.Response) error { status = res.StatusCode; return nil })
+				adm.Done(usage.Units{}, g.cost("mount:"+name, usage.Units{usage.UnitRequests: 1}))
+				g.metrics.Record("mount:"+name, status, protocol.Stats{Duration: time.Since(start)})
+				return
+			}
+			g.d.Remote.Forward(w, r, node, fwdPath, nil, p)
 			return
 		}
 	}

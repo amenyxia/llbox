@@ -59,7 +59,7 @@ func TestInitInteractive(t *testing.T) {
 	// avoided by using a scripted "type" path: pick the final option via a big
 	// number would re-ask, so find it from the detected list size.
 	n := len(netaddr.PrivateAddrs())
-	script := "box2\ny\n" + strconv.Itoa(n+1) + "\nnas.lan\n\n" + "3\ny\n"
+	script := "1\nbox2\ny\n" + strconv.Itoa(n+1) + "\nnas.lan\n\n" + "3\ny\n"
 	var out bytes.Buffer
 	if err := runInit(strings.NewReader(script), &out, true, dir, initOptions{}); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
@@ -79,7 +79,7 @@ func TestInitInteractive(t *testing.T) {
 func TestInitCancelled(t *testing.T) {
 	dir := t.TempDir()
 	var out bytes.Buffer
-	err := runInit(strings.NewReader("box\nn\n1\nn\n"), &out, true, dir, initOptions{})
+	err := runInit(strings.NewReader("1\nbox\nn\n1\nn\n"), &out, true, dir, initOptions{})
 	if err == nil || !strings.Contains(err.Error(), "cancelled") {
 		t.Fatalf("err = %v", err)
 	}
@@ -113,5 +113,34 @@ func TestInitSeveralAddresses(t *testing.T) {
 	}
 	if err := runInit(strings.NewReader(""), &out, false, dir, initOptions{Address: "ftp://x"}); err == nil {
 		t.Error("bad address accepted")
+	}
+}
+
+func TestInitWorker(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "d")
+	// Worker, name, address typed (last option), no more addresses, listen
+	// on that address only, write.
+	n := len(netaddr.PrivateAddrs())
+	script := "2\nvps\n" + strconv.Itoa(n+1) + "\nvps.example.com\n\n" + "y\n"
+	var out bytes.Buffer
+	if err := runInit(strings.NewReader(script), &out, true, dir, initOptions{}); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	c, err := config.Load(filepath.Join(dir, "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Node.Name != "vps" || c.UI.Mode != "off" || c.MeshURL() != "http://vps.example.com:8470" {
+		t.Errorf("config = %+v", c)
+	}
+	if strings.Contains(out.String(), "Who can open the web interface") || strings.Contains(out.String(), "setup code") {
+		t.Errorf("a worker was asked about the web interface:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "llbox link invite --worker") || !strings.Contains(out.String(), "llbox link join <code>") {
+		t.Errorf("no next steps:\n%s", out.String())
+	}
+	// Flags: --worker with a web interface is a contradiction.
+	if err := runInit(strings.NewReader(""), &out, false, dir, initOptions{Worker: true, UI: "on"}); err == nil {
+		t.Error("worker with the web interface on accepted")
 	}
 }

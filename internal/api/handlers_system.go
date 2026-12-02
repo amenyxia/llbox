@@ -209,6 +209,9 @@ func (a *API) getUI(w http.ResponseWriter, _ *http.Request, _ *auth.Principal) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]string{"mode": mode})
 }
 
+// ErrWorkerUI is the answer to turning the web interface on for a worker.
+var ErrWorkerUI = errors.New("workers have no web interface; manage it from one of your computers")
+
 func (a *API) putUI(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
 	if a.d.SetUIMode == nil {
 		httpx.WriteError(w, http.StatusNotImplemented, "unsupported", "this node can't change its web access mode")
@@ -225,6 +228,10 @@ func (a *API) putUI(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
 		return
 	}
 	if err := a.d.SetUIMode(r.Context(), in.Mode); err != nil {
+		if errors.Is(err, ErrWorkerUI) {
+			httpx.WriteError(w, http.StatusConflict, "worker", err.Error())
+			return
+		}
 		a.internal(w, err)
 		return
 	}

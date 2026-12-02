@@ -124,7 +124,7 @@ func TestPeerRecordCarriesAddresses(t *testing.T) {
 	pk := peerKind{n.m}
 
 	// A record with a list: the first address is also kept in url.
-	rec, _ := json.Marshal(recordFor("o", []string{"http://10.0.0.5:8470", "https://o.example.com"}, "", other.PublicKey(), false))
+	rec, _ := json.Marshal(recordFor("o", []string{"http://10.0.0.5:8470", "https://o.example.com"}, "", other.PublicKey(), false, ""))
 	if !strings.Contains(string(rec), `"url":"http://10.0.0.5:8470"`) {
 		t.Fatalf("url is not the first address: %s", rec)
 	}
@@ -360,7 +360,7 @@ func TestAddressAnsweringAsAnotherNodeIsRejected(t *testing.T) {
 	// Beta's advertised first address now leads to gamma (a different node
 	// with a key of its own), which answers nicely and signs its answers.
 	pk := peerKind{a.m}
-	rec, _ := json.Marshal(recordFor("beta", []string{c.doors[0].URL(), b.doors[0].URL()}, "", b.m.ID.PublicKey(), false))
+	rec, _ := json.Marshal(recordFor("beta", []string{c.doors[0].URL(), b.doors[0].URL()}, "", b.m.ID.PublicKey(), false, ""))
 	if err := pk.Apply(ctx, b.m.ID.ID, rec, false); err != nil {
 		t.Fatal(err)
 	}

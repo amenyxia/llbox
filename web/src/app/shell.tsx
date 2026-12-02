@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Link, Outlet, useRouterState } from "@tanstack/react-router";
+import { Link, Outlet, useNavigate, useRouterState, useSearch } from "@tanstack/react-router";
 import * as Popover from "@radix-ui/react-popover";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -7,10 +7,11 @@ import {
   Settings, Square, Store, Sun, X, Zap, ListChecks,
 } from "lucide-react";
 import { toast } from "sonner";
-import { api, errorMessage, seg } from "@/lib/api";
+import { api, errorMessage, seg, setTarget } from "@/lib/api";
 import { useMe } from "@/lib/auth";
 import { useEventStream } from "@/lib/events";
 import { isLive, useInstances, useSystem, useTasks } from "@/lib/queries";
+import { useComputers } from "@/lib/managed";
 import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -18,6 +19,8 @@ import { StatusDot } from "@/components/ui/badge";
 import { Kbd, Progress } from "@/components/ui/misc";
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { Tooltip } from "@/components/ui/tooltip";
+import { ComputerSwitcher } from "@/components/computer-switcher";
+import { ManagingBanner, SharedNote } from "@/components/remote";
 import { CommandPalette, useCommandPalette } from "./palette";
 
 type NavItem = { to: string; label: string; icon: ReactNode; cap?: string; exact?: boolean };
@@ -245,8 +248,26 @@ function AccountMenu() {
   );
 }
 
+/** Pages that always show this computer's shared data, whichever one is selected. */
+const SHARED_PAGES = ["/network", "/access"];
+
+/** Picks the computer being managed (`?on=`) and rebuilds the screen when it changes. */
 export function Shell() {
-  useEventStream();
+  const on = useSearch({ strict: false }).on ?? "";
+  // Before any child renders, so its first request already goes to the right computer.
+  setTarget(on);
+  const { linked, loaded } = useComputers();
+  const navigate = useNavigate();
+  const unknown = !!on && loaded && !linked.some((c) => c.id === on);
+  useEffect(() => {
+    // A stale or mistyped address: fall back to this computer.
+    if (unknown) navigate({ to: ".", search: (p: { on?: string }) => ({ ...p, on: undefined }), replace: true });
+  }, [unknown, navigate]);
+  return <ShellFrame key={on} node={on} />;
+}
+
+function ShellFrame({ node }: { node: string }) {
+  useEventStream(node);
   const palette = useCommandPalette();
   const [drawer, setDrawer] = useState(false);
   const path = useRouterState({ select: (s) => s.location.pathname });
@@ -297,22 +318,26 @@ export function Shell() {
           </Button>
           <button
             onClick={() => palette.setOpen(true)}
-            className="flex h-8 w-full max-w-80 items-center gap-2 rounded-lg border border-line bg-surface px-2.5 text-[13px] text-faint hover:border-line-strong"
+            aria-label="Search or jump to"
+            className="flex h-8 max-sm:shrink-0 items-center gap-2 rounded-lg border border-line bg-surface px-2.5 text-[13px] text-faint hover:border-line-strong max-sm:w-8 max-sm:justify-center max-sm:px-0 sm:w-full sm:max-w-80"
           >
             <Search className="size-4" />
-            <span className="flex-1 text-left">Search or jump to…</span>
+            <span className="flex-1 text-left max-sm:hidden">Search or jump to…</span>
             <span className="hidden gap-0.5 sm:flex">
               <Kbd>⌘</Kbd>
               <Kbd>K</Kbd>
             </span>
           </button>
           <div className="ml-auto flex items-center gap-1.5">
+            <ComputerSwitcher />
             <LoadedPill />
             <TaskIndicator />
             <AccountMenu />
           </div>
         </header>
         <main id="main" tabIndex={-1} className="mx-auto outline-none  w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 lg:py-8">
+          <ManagingBanner />
+          {SHARED_PAGES.includes(path) ? <SharedNote /> : null}
           <Outlet />
         </main>
       </div>

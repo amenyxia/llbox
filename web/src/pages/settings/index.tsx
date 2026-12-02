@@ -1,5 +1,6 @@
 import { CalendarClock, Coins, Palette, Server, Store } from "lucide-react";
 import { useCan } from "@/lib/auth";
+import { SharedNote } from "@/components/remote";
 import { PageHeader } from "@/components/ui/misc";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AppearancePanel } from "./appearance";
@@ -51,6 +52,7 @@ export function SettingsPage() {
         ) : null}
         {installs ? (
           <TabsContent value="catalogs" className="pt-4">
+            <SharedNote />
             <CatalogsPanel />
           </TabsContent>
         ) : null}

@@ -1,4 +1,4 @@
-import { createRootRoute, createRoute, createRouter, Link } from "@tanstack/react-router";
+import { createRootRoute, createRoute, createRouter, Link, retainSearchParams } from "@tanstack/react-router";
 import { Empty } from "@/components/ui/misc";
 import { Compass } from "lucide-react";
 import { Shell } from "./shell";
@@ -14,8 +14,12 @@ import { NetworkPage } from "@/pages/network";
 import { AccessPage } from "@/pages/access";
 import { SettingsPage } from "@/pages/settings";
 
+// `?on=<computer id>` says which linked computer is being managed (see
+// lib/managed.ts); it's kept on every link so reloads and shared URLs keep it.
 const root = createRootRoute({
   component: Shell,
+  validateSearch: (s: Record<string, unknown>): { on?: string } => ({ on: typeof s.on === "string" && s.on ? s.on : undefined }),
+  search: { middlewares: [retainSearchParams(["on"])] },
   notFoundComponent: () => (
     <Empty icon={<Compass />} title="Page not found" action={<Link to="/" className="text-accent hover:underline">Go home</Link>}>
       That address doesn't match anything in llbox.

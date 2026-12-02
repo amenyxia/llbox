@@ -111,6 +111,10 @@ type Verifier struct {
 type Caller struct {
 	Node     string
 	OnBehalf string
+	// Role and Revoked are what this node knows about the caller; they are
+	// filled in after the signature checks out (see Mesh.signedWith).
+	Role    string
+	Revoked bool
 }
 
 // ErrUnsigned means the request carries no mesh signature at all.

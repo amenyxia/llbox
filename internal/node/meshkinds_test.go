@@ -354,7 +354,7 @@ func TestForwardStripsCredentialsAndSigns(t *testing.T) {
 			r.Header.Set("Llbox-To", "nspoof")
 			r.Header.Set("X-Forwarded-For", "6.6.6.6")
 			w := httptest.NewRecorder()
-			n.forward(w, r, peer.ID, "/mesh/api/v2/models", nil, p, tc.keepCookies)
+			n.forward(w, r, peer.ID, "/mesh/api/v2/models", nil, p, tc.keepCookies, nil)
 			if w.Code != 200 || w.Body.String() != "hi" {
 				t.Fatalf("status %d %q", w.Code, w.Body.String())
 			}
@@ -418,7 +418,7 @@ func TestForwardRefusals(t *testing.T) {
 	do := func(node string, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", "http://local/x", strings.NewReader(body))
 		w := httptest.NewRecorder()
-		n.forward(w, r, node, "/mesh/api/v2/x", nil, p, false)
+		n.forward(w, r, node, "/mesh/api/v2/x", nil, p, false, nil)
 		return w
 	}
 	for _, tc := range []struct{ name, node string }{{"unknown", "nnope"}, {"revoked", revoked.ID}, {"no address", nourl.ID}} {

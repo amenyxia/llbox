@@ -18,6 +18,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/amenyxia/llbox/internal/mesh"
 	"github.com/amenyxia/llbox/internal/node"
 )
 
@@ -132,6 +133,7 @@ type statusReport struct {
 		Mode string `json:"mode"`
 		URL  string `json:"url"`
 	} `json:"web_ui"`
+	Role       string        `json:"role"` // "member" or "worker"
 	GatewayURL string        `json:"gateway_url"`
 	MeshURL    string        `json:"mesh_url"`
 	Addresses  []string      `json:"mesh_addresses"`
@@ -148,6 +150,7 @@ type linkedPeer struct {
 	Pinned   []string   `json:"pinned,omitempty"`
 	Online   bool       `json:"online"`
 	LastSeen *time.Time `json:"last_seen,omitempty"`
+	Worker   bool       `json:"worker,omitempty"`
 }
 
 type runningTask struct {
@@ -191,8 +194,10 @@ func (c *console) status() (*statusReport, error) {
 	}
 	var m struct {
 		URL       string   `json:"url"`
+		Role      string   `json:"role"`
 		Addresses []string `json:"addresses"`
 		Peers     []struct {
+			Role      string   `json:"role"`
 			ID        string   `json:"id"`
 			Name      string   `json:"name"`
 			URL       string   `json:"url"`
@@ -218,18 +223,20 @@ func (c *console) status() (*statusReport, error) {
 		return nil, err
 	}
 
-	r := &statusReport{Node: info.Node, Version: info.Version, Uptime: info.Uptime, DataDir: c.dataDir, MeshURL: m.URL, Addresses: m.Addresses, Tasks: tasks.Tasks}
+	r := &statusReport{Node: info.Node, Version: info.Version, Uptime: info.Uptime, DataDir: c.dataDir, MeshURL: m.URL, Addresses: m.Addresses, Tasks: tasks.Tasks, Role: m.Role}
 	r.UI.Mode = ui.Mode
 	if ui.Mode != "off" {
 		r.UI.URL = "http://" + info.Listen.Llbox
 	}
-	r.GatewayURL = "http://" + info.Listen.Gateway
+	if m.Role != "worker" {
+		r.GatewayURL = "http://" + info.Listen.Gateway
+	}
 	now := time.Now()
 	for _, p := range m.Peers {
 		if p.RevokedAt != nil {
 			continue
 		}
-		lp := linkedPeer{ID: p.ID, Name: p.Name, URL: p.URL, InUse: p.InUse, Pinned: p.Pinned}
+		lp := linkedPeer{ID: p.ID, Name: p.Name, URL: p.URL, InUse: p.InUse, Pinned: p.Pinned, Worker: p.Role == "worker"}
 		if p.LastSeen != nil {
 			t := time.UnixMilli(*p.LastSeen)
 			lp.LastSeen = &t
@@ -263,8 +270,19 @@ func printStatus(w io.Writer, r *statusReport) {
 	if r.UI.URL != "" {
 		web += " at " + r.UI.URL
 	}
-	row("Web interface:", web)
-	row("Model address:", r.GatewayURL+" (apps connect here with an API key)")
+	if r.Role == "worker" {
+		var members []string
+		for _, p := range r.Computers {
+			if !p.Worker {
+				members = append(members, p.Name)
+			}
+		}
+		row("Role:", "worker for "+strings.Join(members, ", ")+" (it serves only the link port: no web interface, no model address)")
+		row("Web interface:", "none; manage this worker from one of your computers, or from this console")
+	} else {
+		row("Web interface:", web)
+		row("Model address:", r.GatewayURL+" (apps connect here with an API key)")
+	}
 	if len(r.Addresses) > 0 {
 		row("Other computers use:", strings.Join(r.Addresses, ", "))
 	} else if r.MeshURL != "" {
@@ -287,9 +305,16 @@ func printStatus(w io.Writer, r *statusReport) {
 		case p.LastSeen != nil:
 			state = "offline, last seen " + ago(*p.LastSeen)
 		}
-		fmt.Fprintf(tw, "  %s\t%s\n", p.Name, state)
+		name := p.Name
+		if p.Worker {
+			name += " (worker)"
+		}
+		fmt.Fprintf(tw, "  %s\t%s\n", name, state)
 	}
 	tw.Flush()
+	if r.UI.Mode == "off" && r.Role != "worker" && len(r.Computers) == 0 {
+		fmt.Fprintln(w, "\nThe web interface is off. Turn it on with `llbox ui on` (or `llbox ui local` for this computer only).")
+	}
 
 	fmt.Fprintln(w, "\nLoaded models:")
 	if len(r.Models) == 0 {
@@ -332,7 +357,7 @@ func ago(t time.Time) string {
 
 func cmdLink(args []string, stdout, stderr io.Writer) int {
 	usage := func() int {
-		fmt.Fprintln(stderr, "usage: llbox link invite | join <code> | list | remove <computer> | pin <computer> <address>... | pin <computer> --clear")
+		fmt.Fprintln(stderr, "usage: llbox link invite [--worker] | join <code> | list | remove <computer> | pin <computer> <address>... | pin <computer> --clear")
 		return 2
 	}
 	if len(args) == 0 {
@@ -342,16 +367,22 @@ func cmdLink(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "invite":
 		return runConsole("link invite", rest, stderr, func(fs *flag.FlagSet) func(*console) error {
+			worker := fs.Bool("worker", false, "add a worker (a machine you don't fully trust, like a rented server) instead of one of your own computers")
 			return func(c *console) error {
 				var out struct {
 					Code    string    `json:"code"`
 					Expires time.Time `json:"expires_at"`
 				}
-				if err := c.do("POST", "/mesh/invite", nil, &out); err != nil {
+				if err := c.do("POST", "/mesh/invite", map[string]bool{"worker": *worker}, &out); err != nil {
 					return err
 				}
-				fmt.Fprintf(stdout, "One-time code (valid until %s):\n\n    %s\n\nOn the other computer, run:\n\n    llbox link join %s\n",
-					out.Expires.Local().Format("15:04"), out.Code, out.Code)
+				what := "the other computer"
+				if *worker {
+					what = "the worker"
+					fmt.Fprintln(stdout, "A worker gets the list of your computers and nothing else: no accounts, keys, settings or data. It can't call your computers, and it has no web interface or gateway.")
+				}
+				fmt.Fprintf(stdout, "One-time code (valid until %s):\n\n    %s\n\nOn %s, run:\n\n    llbox link join %s\n",
+					out.Expires.Local().Format("15:04"), out.Code, what, out.Code)
 				return nil
 			}
 		})
@@ -527,12 +558,21 @@ func linkJoin(args []string, stdout, stderr io.Writer) int {
 			if code == "" || fs.NArg() > 1 {
 				return errors.New("usage: llbox link join <code> [--yes]")
 			}
-			fmt.Fprintln(stdout, "This computer will use the accounts, keys and settings of the computers you join. Its own accounts are replaced.\nYou'll sign in again with an account from the other computer.")
+			worker := mesh.CodeIsWorker(code)
+			if worker {
+				fmt.Fprintln(stdout, "This computer will join as a worker: it learns which computers are in the mesh and nothing more (no accounts, keys or settings), and keeps its own data.\nIt will have no web interface and no model address; you manage it from your own computers. Run `llbox status` to see it.")
+			} else {
+				fmt.Fprintln(stdout, "This computer will use the accounts, keys and settings of the computers you join. Its own accounts are replaced.\nYou'll sign in again with an account from the other computer.")
+			}
 			if !*yes && !confirm(stdout, "Join now?") {
 				return errors.New("cancelled")
 			}
 			if err := c.do("POST", "/mesh/join", map[string]string{"code": strings.TrimSpace(code)}, nil); err != nil {
 				return err
+			}
+			if worker {
+				fmt.Fprintln(stdout, "Joined as a worker. Manage it from one of your own computers (Network in the web interface), or run `llbox status` here.")
+				return nil
 			}
 			fmt.Fprintln(stdout, "Joined. Open the web interface and sign in with an account from the other computer.")
 			return nil

@@ -16,7 +16,8 @@ import (
 // Mesh is the mesh as the management API sees it.
 type Mesh interface {
 	Status(ctx context.Context) (any, error)
-	Invite(ctx context.Context, accountID string) (code string, expires time.Time, err error)
+	// Invite makes a pairing code for a member (worker false) or a worker.
+	Invite(ctx context.Context, accountID string, worker bool) (code string, expires time.Time, err error)
 	Join(ctx context.Context, code string) (any, error)
 	Remove(ctx context.Context, id string) error
 	// Addresses are the addresses other computers use for this one.
@@ -62,13 +63,23 @@ func (a *API) meshStatus(w http.ResponseWriter, r *http.Request, _ *auth.Princip
 }
 
 func (a *API) meshInvite(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
-	code, exp, err := a.d.Mesh.Invite(r.Context(), p.AccountID)
+	var in struct {
+		Worker bool `json:"worker"`
+	}
+	if r.ContentLength != 0 && httpx.DecodeJSON(w, r, &in, 4<<10) != nil {
+		return
+	}
+	code, exp, err := a.d.Mesh.Invite(r.Context(), p.AccountID, in.Worker)
 	if err != nil {
 		httpx.WriteError(w, http.StatusConflict, "not_ready", err.Error())
 		return
 	}
-	httpx.SetSummary(r, "created a pairing code")
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"code": code, "expires_at": exp})
+	if in.Worker {
+		httpx.SetSummary(r, "created a pairing code for a worker")
+	} else {
+		httpx.SetSummary(r, "created a pairing code")
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"code": code, "expires_at": exp, "worker": in.Worker})
 }
 
 func (a *API) meshJoin(w http.ResponseWriter, r *http.Request, p *auth.Principal) {

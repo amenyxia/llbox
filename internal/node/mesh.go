@@ -41,6 +41,7 @@ func (n *Node) openMesh() error {
 		LocalCounters: n.localCounters,
 		Forward:       n.serveMeshForward,
 		Changed:       n.meshChanged,
+		RoleChanged:   n.roleChanged,
 	})
 	for _, k := range n.meshKinds() {
 		n.mesh.Records.Register(k)
@@ -203,7 +204,22 @@ func (n *Node) remoteUsage(ctx context.Context, keyID string, today int) (day, m
 // serveMeshForward serves /mesh/api/… and /mesh/gateway/… requests a peer
 // signed on behalf of one of the mesh's accounts or keys.
 func (n *Node) serveMeshForward(w http.ResponseWriter, r *http.Request, c *mesh.Caller) {
-	p, err := n.auth.PrincipalFor(r.Context(), c.OnBehalf)
+	var p *auth.Principal
+	var err error
+	if n.mesh.IsWorker() {
+		// A worker has no accounts: the member that forwarded the request
+		// says who the caller is and what they may do, and the worker trusts
+		// the member (never the other way round).
+		var via string
+		if peer, perr := n.mesh.Peer(r.Context(), c.Node); perr == nil && peer.Role == mesh.RoleMember {
+			via = peer.Name
+			p, err = auth.PrincipalFromClaim(c.OnBehalf, via)
+		} else {
+			err = auth.ErrInvalidCredentials
+		}
+	} else {
+		p, err = n.auth.PrincipalFor(r.Context(), c.OnBehalf)
+	}
 	if err != nil {
 		httpx.WriteError(w, http.StatusUnauthorized, "unauthenticated", "the forwarded identity is unknown, disabled or revoked on this node")
 		return
@@ -288,7 +304,7 @@ func (m *meshRemote) reachable(ctx context.Context, p *auth.Principal) []remoteP
 // (least busy first; this node wins ties), then this node if it has the
 // route, then the least busy node that can load it. Never last-write-wins.
 func (m *meshRemote) PickModel(ctx context.Context, p *auth.Principal, model, proto string, local bool) string {
-	if m.n.mesh.Revoked() {
+	if m.n.mesh.Revoked() || m.n.mesh.IsWorker() { // workers never forward
 		return ""
 	}
 	localLoaded := false
@@ -352,7 +368,7 @@ func speaks(protos []string, p string) bool {
 // PickMount serves locally when the install is here; otherwise a node
 // where it runs, else any node that has it.
 func (m *meshRemote) PickMount(ctx context.Context, p *auth.Principal, name string, local bool) string {
-	if local || m.n.mesh.Revoked() {
+	if local || m.n.mesh.Revoked() || m.n.mesh.IsWorker() {
 		return ""
 	}
 	best, bestRunning := "", false
@@ -369,6 +385,9 @@ func (m *meshRemote) PickMount(ctx context.Context, p *auth.Principal, name stri
 // Models lists other nodes' model routes.
 func (m *meshRemote) Models(ctx context.Context, p *auth.Principal) []gateway.ModelRoute {
 	var out []gateway.ModelRoute
+	if m.n.mesh.IsWorker() {
+		return nil
+	}
 	for _, rp := range m.reachable(ctx, p) {
 		for _, dm := range rp.desc.Models {
 			out = append(out, gateway.ModelRoute{Model: dm.Model, Name: dm.Model, Install: dm.Install, Protocols: dm.Protocols})
@@ -379,7 +398,18 @@ func (m *meshRemote) Models(ctx context.Context, p *auth.Principal) []gateway.Mo
 
 // Forward proxies a gateway request to a peer.
 func (m *meshRemote) Forward(w http.ResponseWriter, r *http.Request, node, path string, body []byte, p *auth.Principal) {
-	m.n.forward(w, r, node, "/mesh/gateway"+path, body, p, true)
+	m.n.forward(w, r, node, "/mesh/gateway"+path, body, p, true, nil)
+}
+
+// Worker reports whether node is a worker of this mesh.
+func (m *meshRemote) Worker(node string) bool {
+	peer, err := m.n.mesh.Peer(context.Background(), node)
+	return err == nil && peer.Role == mesh.RoleWorker
+}
+
+// ForwardWith is Forward with a hook on the answer.
+func (m *meshRemote) ForwardWith(w http.ResponseWriter, r *http.Request, node, path string, body []byte, p *auth.Principal, modify func(*http.Response) error) {
+	m.n.forward(w, r, node, "/mesh/gateway"+path, body, p, true, modify)
 }
 
 // maxForwardBody matches the receiving side's limit.
@@ -389,7 +419,11 @@ const maxForwardBody = 64 << 20
 // behalf of p, streaming the response (including WebSocket upgrades).
 // Mount responses keep their cookies; API responses never set cookies on
 // this origin.
-func (n *Node) forward(w http.ResponseWriter, r *http.Request, node, path string, body []byte, p *auth.Principal, keepCookies bool) {
+func (n *Node) forward(w http.ResponseWriter, r *http.Request, node, path string, body []byte, p *auth.Principal, keepCookies bool, modify func(*http.Response) error) {
+	if n.mesh.IsWorker() {
+		httpx.WriteError(w, http.StatusForbidden, "forbidden", "a worker doesn't forward requests")
+		return
+	}
 	peer, err := n.mesh.Peer(r.Context(), node)
 	if err != nil || peer.RevokedAt != nil || !peer.Reachable() {
 		httpx.WriteError(w, http.StatusBadGateway, "node_unavailable", "that node isn't reachable")
@@ -405,6 +439,13 @@ func (n *Node) forward(w http.ResponseWriter, r *http.Request, node, path string
 			httpx.WriteError(w, http.StatusRequestEntityTooLarge, "too_large", "request body too large to forward")
 			return
 		}
+	}
+	onBehalf := p.OnBehalf()
+	if peer.Role == mesh.RoleWorker {
+		// The worker has no accounts to look the caller up in: say who they
+		// are and what they may do. The worker trusts this because it is signed
+		// by a member.
+		onBehalf = p.Claim()
 	}
 	// The mesh picks the address (and falls back to the peer's other ones);
 	// the proxy only needs a placeholder origin and the path below /mesh/.
@@ -434,16 +475,21 @@ func (n *Node) forward(w http.ResponseWriter, r *http.Request, node, path string
 			}
 			pr.SetXForwarded()
 		},
-		Transport:     n.mesh.RoundTripper(peer, p.OnBehalf(), body, n.meshTransport()),
+		Transport:     n.mesh.RoundTripper(peer, onBehalf, body, n.meshTransport()),
 		FlushInterval: -1,
 		ModifyResponse: func(res *http.Response) error {
 			if !keepCookies {
 				res.Header.Del("Set-Cookie")
+			} else if peer.Role == mesh.RoleWorker {
+				dropLlboxCookies(res.Header) // a worker can't touch this node's gateway sessions
 			}
 			for k := range res.Header {
 				if strings.HasPrefix(k, "Llbox-") {
 					res.Header.Del(k)
 				}
+			}
+			if modify != nil {
+				return modify(res)
 			}
 			return nil
 		},
@@ -457,6 +503,21 @@ func (n *Node) forward(w http.ResponseWriter, r *http.Request, node, path string
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	rp.ServeHTTP(w, r)
+}
+
+// dropLlboxCookies removes Set-Cookie headers for llbox's own cookies
+// (llbox_ prefix), keeping the mounted app's.
+func dropLlboxCookies(h http.Header) {
+	cs := h.Values("Set-Cookie")
+	if len(cs) == 0 {
+		return
+	}
+	h.Del("Set-Cookie")
+	for _, c := range cs {
+		if name, _, _ := strings.Cut(strings.TrimSpace(c), "="); !strings.HasPrefix(strings.ToLower(name), "llbox_") {
+			h.Add("Set-Cookie", c)
+		}
+	}
 }
 
 // meshTransport is the HTTP transport for forwarded traffic.
@@ -476,7 +537,7 @@ func (n *Node) forwardAPI(w http.ResponseWriter, r *http.Request, node, rest str
 		n.api.ServeAs(w, r, p)
 		return
 	}
-	n.forward(w, r, node, "/mesh/api/v2/"+rest, nil, p, false)
+	n.forward(w, r, node, "/mesh/api/v2/"+rest, nil, p, false, nil)
 }
 
 // registerSharedKinds adds the record kinds whose stores are built after
@@ -530,6 +591,7 @@ type MeshStatus struct {
 	Addresses   []string    `json:"addresses"`
 	Fingerprint string      `json:"fingerprint"`
 	Revoked     bool        `json:"revoked,omitempty"`
+	Role        string      `json:"role"` // this computer's role: member, or worker
 	Self        Descriptor  `json:"self"`
 	Peers       []mesh.Peer `json:"peers"`
 }
@@ -550,12 +612,12 @@ func (m meshAPI) Status(ctx context.Context) (any, error) {
 	}
 	return MeshStatus{
 		ID: m.n.mesh.ID.ID, Name: m.n.Config.Node.Name, URL: cands0(addrs), Addresses: addrs,
-		Fingerprint: m.n.mesh.ID.Fingerprint(), Revoked: m.n.mesh.Revoked(), Self: self, Peers: peers,
+		Fingerprint: m.n.mesh.ID.Fingerprint(), Revoked: m.n.mesh.Revoked(), Role: m.n.mesh.Role(), Self: self, Peers: peers,
 	}, nil
 }
 
-func (m meshAPI) Invite(ctx context.Context, accountID string) (string, time.Time, error) {
-	return m.n.mesh.Invite(ctx, accountID)
+func (m meshAPI) Invite(ctx context.Context, accountID string, worker bool) (string, time.Time, error) {
+	return m.n.mesh.InviteAs(ctx, accountID, worker)
 }
 
 func (m meshAPI) Join(ctx context.Context, code string) (any, error) { return m.n.mesh.Join(ctx, code) }

@@ -252,7 +252,7 @@ func TestUIModeAtRuntime(t *testing.T) {
 
 func TestUIGateTable(t *testing.T) {
 	mode := ""
-	h := uiGate(func() string { return mode })(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
+	h := uiGate(func() string { return mode }, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
 	type tc struct {
 		mode, path, remote string
 		hdr                map[string]string

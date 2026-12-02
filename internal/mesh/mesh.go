@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -58,9 +59,12 @@ type Deps struct {
 	Forward func(w http.ResponseWriter, r *http.Request, caller *Caller)
 	// Changed is called after replicated records of a kind changed by merge.
 	Changed func(kind string)
-	Client  *http.Client
-	Log     *slog.Logger
-	Now     func() time.Time
+	// RoleChanged is called when this node's own role changes: it joined a
+	// mesh as a worker, or (RoleMember) it left one.
+	RoleChanged func(role string)
+	Client      *http.Client
+	Log         *slog.Logger
+	Now         func() time.Time
 }
 
 // Mesh is this node's view of its mesh.
@@ -76,6 +80,8 @@ type Mesh struct {
 	poke        chan string // peer id to sync now ("" = all)
 	cursors     sync.Map    // peer id -> int64 seq cursor
 	revoked     atomic.Bool // this node was removed from the mesh
+	role        atomic.Pointer[string]
+	verifyAny   *Verifier // like verify, but also knows removed nodes (see serveSync)
 	peerGen     atomic.Int64
 	syncMu      sync.Map // peer id -> *sync.Mutex
 	recheckBusy sync.Map // peer id -> true while its addresses are being rechecked
@@ -106,7 +112,44 @@ func New(d Deps) *Mesh {
 	m.Records.Register(peerKind{m})
 	m.Records.OnChange = func(r Record) { m.schedulePush() }
 	m.verify = &Verifier{Self: d.Identity.ID, Lookup: m.lookupKey, Now: d.Now}
+	m.verifyAny = &Verifier{Self: d.Identity.ID, Lookup: m.lookupKeyAny, Now: d.Now}
+	role := RoleMember
+	if v, _ := d.DB.Setting(context.Background(), roleSetting); v == RoleWorker {
+		role = RoleWorker
+	}
+	m.role.Store(&role)
 	return m
+}
+
+// roleSetting is the node-local setting that remembers this node is a
+// worker. It is never replicated: the member side decides who is a worker.
+const roleSetting = "mesh.role"
+
+// Role is this node's own role: RoleMember (the default, also for a node in
+// no mesh) or RoleWorker.
+func (m *Mesh) Role() string { return *m.role.Load() }
+
+// IsWorker reports whether this node is a worker of someone else's mesh.
+func (m *Mesh) IsWorker() bool { return m.Role() == RoleWorker }
+
+func (m *Mesh) setRole(ctx context.Context, role string) error {
+	v := ""
+	if role == RoleWorker {
+		v = RoleWorker
+	} else {
+		role = RoleMember
+	}
+	if err := m.db.SetSetting(ctx, roleSetting, v); err != nil {
+		return err
+	}
+	if m.Role() == role {
+		return nil
+	}
+	m.role.Store(&role)
+	if m.d.RoleChanged != nil {
+		m.d.RoleChanged(role)
+	}
+	return nil
 }
 
 // Name is this node's display name.
@@ -146,6 +189,13 @@ func (m *Mesh) AddressesChanged(ctx context.Context) error {
 func (m *Mesh) Revoked() bool { return m.revoked.Load() }
 
 func (m *Mesh) markSelfRevoked() {
+	if m.IsWorker() {
+		// A worker that was removed forgets the member list and goes back to
+		// being an unlinked node. This runs inside a merge, which holds the
+		// record lock.
+		go m.unlinkWorker()
+		return
+	}
 	if !m.revoked.Swap(true) {
 		m.log.Warn("this node was removed from its mesh; it no longer syncs")
 	}
@@ -170,9 +220,9 @@ func (m *Mesh) schedulePush() {
 func (m *Mesh) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /mesh/join", m.serveJoin)
-	mux.HandleFunc("GET /mesh/sync", m.signed(maxControlBody, m.serveSync))
-	mux.HandleFunc("POST /mesh/poke", m.signed(maxControlBody, m.servePoke))
-	fwd := m.signed(maxForwardBody, func(w http.ResponseWriter, r *http.Request, c *Caller) {
+	mux.HandleFunc("GET /mesh/sync", m.signedWith(m.verifyAny, true, true, maxControlBody, m.serveSync))
+	mux.HandleFunc("POST /mesh/poke", m.signedWith(m.verify, false, true, maxControlBody, m.servePoke))
+	fwd := m.signedWith(m.verify, false, false, maxForwardBody, func(w http.ResponseWriter, r *http.Request, c *Caller) {
 		if m.d.Forward == nil {
 			writeErr(w, http.StatusNotFound, "not_found", "forwarding is not available on this node")
 			return
@@ -195,20 +245,42 @@ func CallerFrom(ctx context.Context) *Caller {
 	return c
 }
 
-// signed verifies the request signature before calling h.
-func (m *Mesh) signed(maxBody int64, h func(http.ResponseWriter, *http.Request, *Caller)) http.HandlerFunc {
+// signedWith verifies the request signature and who the caller is before
+// calling h. This is the one place that decides what a caller may do:
+//
+//   - a worker (a machine that is not fully trusted) may only do what
+//     workerOK routes allow: show it is alive (sync, poke). Nothing it sends is
+//     ever taken as data, and it can't call this node's API or gateway;
+//   - a removed node is refused everywhere, except that allowRevoked routes
+//     tell it (signed) that it was removed.
+func (m *Mesh) signedWith(v *Verifier, allowRevoked, workerOK bool, maxBody int64, h func(http.ResponseWriter, *http.Request, *Caller)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if m.Revoked() {
 			writeErr(w, http.StatusForbidden, "revoked", "this node was removed from the mesh")
 			return
 		}
-		c, _, err := m.verify.Verify(r, maxBody)
+		c, _, err := v.Verify(r, maxBody)
 		if err != nil {
 			m.log.Warn("mesh request rejected", "from", r.Header.Get(HeaderFrom), "path", r.URL.Path, "err", err)
 			writeErr(w, http.StatusUnauthorized, "bad_signature", err.Error())
 			return
 		}
-		if m.d.Now == nil {
+		peer, err := m.Peer(r.Context(), c.Node)
+		if err != nil {
+			writeErr(w, http.StatusUnauthorized, "bad_signature", err.Error())
+			return
+		}
+		c.Role, c.Revoked = peer.Role, peer.RevokedAt != nil
+		if c.Revoked && !allowRevoked {
+			writeErr(w, http.StatusUnauthorized, "bad_signature", ErrUnknownPeer.Error())
+			return
+		}
+		if c.Role == RoleWorker && !workerOK {
+			m.log.Warn("mesh: refused a worker's request", "from", peer.Name, "path", r.URL.Path)
+			writeErr(w, http.StatusForbidden, "worker_refused", "workers can't do that")
+			return
+		}
+		if m.d.Now == nil && !c.Revoked {
 			m.db.ExecContext(r.Context(), "UPDATE mesh_peers SET last_seen = ? WHERE id = ?", store.Now(), c.Node)
 		}
 		r = r.WithContext(context.WithValue(r.Context(), callerKey{}, c))
@@ -249,24 +321,55 @@ type syncResponse struct {
 func (m *Mesh) serveSync(w http.ResponseWriter, r *http.Request, c *Caller) {
 	ctx := r.Context()
 	since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
-	recs, next, err := m.Records.Since(ctx, since, syncBatch)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "internal", "sync failed")
+	resp := syncResponse{Node: m.ID.ID, Records: []Record{}, Next: since}
+	switch {
+	case c.Revoked:
+		// The caller was removed from the mesh. Tell it so, and nothing
+		// else: just its own (revoked) membership record.
+		if rec, err := m.Records.get(ctx, "peer", c.Node); err == nil && rec != nil {
+			resp.Records = append(resp.Records, *rec)
+		}
+		m.writeSigned(w, r, http.StatusOK, resp)
 		return
-	}
-	resp := syncResponse{Node: m.ID.ID, Records: recs, Next: next, More: len(recs) == syncBatch}
-	if resp.Records == nil {
-		resp.Records = []Record{}
+	case m.IsWorker():
+		// A worker holds nothing to replicate: only the member list, which
+		// the members already have.
+	default:
+		recs, next, err := m.Records.Since(ctx, since, syncBatch)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "internal", "sync failed")
+			return
+		}
+		resp.Next, resp.More = next, len(recs) == syncBatch
+		if c.Role == RoleWorker {
+			// A worker learns who the members are and nothing more: no
+			// accounts, keys, limits, shares, settings.
+			recs = onlyPeers(recs)
+		}
+		if recs != nil {
+			resp.Records = recs
+		}
 	}
 	if r.URL.Query().Get("full") == "1" || !resp.More {
 		if m.d.Describe != nil {
 			resp.Descriptor = m.d.Describe(ctx)
 		}
-		if m.d.LocalCounters != nil {
+		if m.d.LocalCounters != nil && c.Role != RoleWorker && !m.IsWorker() {
 			resp.Counters, _ = m.d.LocalCounters(ctx, monthStart(m.now()))
 		}
 	}
 	m.writeSigned(w, r, http.StatusOK, resp)
+}
+
+// onlyPeers keeps the membership records.
+func onlyPeers(recs []Record) []Record {
+	var out []Record
+	for _, r := range recs {
+		if r.Kind == "peer" {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 func (m *Mesh) servePoke(w http.ResponseWriter, r *http.Request, c *Caller) {
@@ -336,7 +439,7 @@ func (m *Mesh) Run(ctx context.Context) {
 				m.pokePeers(ctx)
 				continue
 			}
-			if p, err := m.Peer(ctx, id); err == nil && p.RevokedAt == nil {
+			if p, err := m.Peer(ctx, id); err == nil && m.shouldSync(p) {
 				m.syncPeer(ctx, p)
 			}
 		}
@@ -355,7 +458,7 @@ func (m *Mesh) SyncAll(ctx context.Context) {
 	var wg sync.WaitGroup
 	for i := range peers {
 		p := &peers[i]
-		if p.RevokedAt != nil || !p.Reachable() {
+		if !m.shouldSync(p) {
 			continue
 		}
 		m.startRecheck(ctx, p)
@@ -372,7 +475,7 @@ func (m *Mesh) pokePeers(ctx context.Context) {
 	}
 	for i := range peers {
 		p := &peers[i]
-		if p.RevokedAt != nil || !p.Reachable() {
+		if !m.shouldSync(p) {
 			continue
 		}
 		go func() {
@@ -383,11 +486,23 @@ func (m *Mesh) pokePeers(ctx context.Context) {
 	}
 }
 
+// shouldSync reports whether this node exchanges changes with p. A worker
+// only follows members: it takes nothing from another worker.
+func (m *Mesh) shouldSync(p *Peer) bool {
+	if p.RevokedAt != nil || !p.Reachable() {
+		return false
+	}
+	return !(m.IsWorker() && p.Role == RoleWorker)
+}
+
 // syncPeer pulls all pending changes from one peer.
 func (m *Mesh) syncPeer(ctx context.Context, p *Peer) {
 	mu, _ := m.syncMu.LoadOrStore(p.ID, &sync.Mutex{})
 	mu.(*sync.Mutex).Lock()
 	defer mu.(*sync.Mutex).Unlock()
+	if _, err := m.Peer(ctx, p.ID); err != nil {
+		return // forgotten while this sync waited (a worker that was removed)
+	}
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cur, _ := m.cursors.Load(p.ID)
@@ -404,6 +519,14 @@ func (m *Mesh) syncPeer(ctx context.Context, p *Peer) {
 		if err := json.Unmarshal(data, &resp); err != nil {
 			m.setPeerStatus(ctx, p.ID, nil, "bad sync response")
 			return
+		}
+		switch {
+		case p.Role == RoleWorker:
+			// Members never take data from a worker, only the news that it
+			// is alive (its descriptor).
+			resp.Records, resp.Counters, resp.More = nil, nil, false
+		case m.IsWorker():
+			resp.Records, resp.Counters = onlyPeers(resp.Records), nil
 		}
 		won, err := m.Records.Merge(ctx, resp.Records)
 		if err != nil {
@@ -489,6 +612,13 @@ type pairCode struct {
 	Addresses []string `json:"a,omitempty"` // every address of the inviter, preferred first
 	Node      string   `json:"n"`
 	Secret    string   `json:"s"`
+	Worker    bool     `json:"w,omitempty"` // the code adds a worker, not a member
+}
+
+// CodeIsWorker reports whether a pairing code adds a worker.
+func CodeIsWorker(code string) bool {
+	pc, err := parsePairCode(code)
+	return err == nil && pc.Worker
 }
 
 // addrs are the inviter's addresses, preferred first.
@@ -502,6 +632,16 @@ func (pc *pairCode) addrs() []string {
 // Invite creates a one-time pairing code (valid 15 minutes) another node
 // enters to join this mesh.
 func (m *Mesh) Invite(ctx context.Context, accountID string) (code string, expires time.Time, err error) {
+	return m.InviteAs(ctx, accountID, false)
+}
+
+// InviteAs is Invite for a member (worker false) or a worker (true). The role
+// is fixed here: the code carries it, and this node records it when the
+// code is used.
+func (m *Mesh) InviteAs(ctx context.Context, accountID string, worker bool) (code string, expires time.Time, err error) {
+	if m.IsWorker() {
+		return "", time.Time{}, errors.New("a worker can't add computers to the mesh; make the code on one of your own computers")
+	}
 	addrs := m.SelfAddresses()
 	if len(addrs) == 0 {
 		return "", time.Time{}, errors.New("set this computer's address first (`llbox addresses set <address>`, or Network in the web interface), so the new computer can reach it")
@@ -514,11 +654,15 @@ func (m *Mesh) Invite(ctx context.Context, accountID string) (code string, expir
 	now := m.now()
 	expires = now.Add(pairingTTL)
 	m.db.ExecContext(ctx, "DELETE FROM mesh_pairing WHERE expires_at < ?", now.UnixMilli())
-	if _, err := m.db.ExecContext(ctx, "INSERT INTO mesh_pairing (secret_hash, created_by, created_at, expires_at) VALUES (?,?,?,?)",
-		hashSecret(s), accountID, now.UnixMilli(), expires.UnixMilli()); err != nil {
+	w := 0
+	if worker {
+		w = 1
+	}
+	if _, err := m.db.ExecContext(ctx, "INSERT INTO mesh_pairing (secret_hash, created_by, created_at, expires_at, worker) VALUES (?,?,?,?,?)",
+		hashSecret(s), accountID, now.UnixMilli(), expires.UnixMilli(), w); err != nil {
 		return "", time.Time{}, err
 	}
-	b, _ := json.Marshal(pairCode{URL: addrs[0], Addresses: addrs, Node: m.ID.ID, Secret: s})
+	b, _ := json.Marshal(pairCode{URL: addrs[0], Addresses: addrs, Node: m.ID.ID, Secret: s, Worker: worker})
 	return pairPrefix + base64.RawURLEncoding.EncodeToString(b), expires, nil
 }
 
@@ -570,7 +714,10 @@ type joinResponse struct {
 	URL       string   `json:"url"`
 	Addresses []string `json:"addresses,omitempty"`
 	PublicKey string   `json:"public_key"`
-	Records   []Record `json:"records"`
+	// Role is the role the inviter gave the joiner ("worker", or empty for a
+	// member); the inviter decides, not the joiner.
+	Role    string   `json:"role,omitempty"`
+	Records []Record `json:"records"`
 }
 
 // HeaderPublicKey carries the joining node's key on /mesh/join.
@@ -581,6 +728,10 @@ const HeaderPublicKey = "Llbox-Public-Key"
 func (m *Mesh) serveJoin(w http.ResponseWriter, r *http.Request) {
 	if m.Revoked() {
 		writeErr(w, http.StatusForbidden, "revoked", "this node was removed from the mesh")
+		return
+	}
+	if m.IsWorker() {
+		writeErr(w, http.StatusForbidden, "worker_refused", "a worker can't add computers to the mesh")
 		return
 	}
 	pub, err := ParsePublicKey(r.Header.Get(HeaderPublicKey))
@@ -623,8 +774,26 @@ func (m *Mesh) serveJoin(w http.ResponseWriter, r *http.Request) {
 	if p, err := m.Peer(ctx, c.Node); err == nil && p.RevokedAt != nil {
 		writeErr(w, http.StatusForbidden, "revoked", "this node was removed from the mesh before; it can't rejoin with the same key")
 		return
+	} else if err == nil && p.Role == RoleWorker {
+		// A worker's role is fixed: it can't join again, as anything.
+		writeErr(w, http.StatusForbidden, "worker_refused", "this worker is already in the mesh; remove it first")
+		return
 	}
-	// Consume the secret atomically: exactly one join per code.
+	// The code decides the role. Consume the secret atomically: exactly one
+	// join per code.
+	var worker int
+	err = m.db.QueryRowContext(ctx, "SELECT worker FROM mesh_pairing WHERE secret_hash = ? AND expires_at >= ?", hashSecret(in.Secret), m.now().UnixMilli()).Scan(&worker)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeErr(w, http.StatusForbidden, "bad_code", "the pairing code is wrong, used or expired; make a new one")
+		return
+	} else if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", "join failed")
+		return
+	}
+	role := RoleMember
+	if worker != 0 {
+		role = RoleWorker
+	}
 	res, err := m.db.ExecContext(ctx, "DELETE FROM mesh_pairing WHERE secret_hash = ? AND expires_at >= ?", hashSecret(in.Secret), m.now().UnixMilli())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", "join failed")
@@ -635,7 +804,7 @@ func (m *Mesh) serveJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := sanitizeName(in.Name, c.Node)
-	if err := m.addPeer(ctx, c.Node, name, addrs, in.PublicKey); err != nil {
+	if err := m.addPeer(ctx, c.Node, name, addrs, in.PublicKey, role); err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", "join failed")
 		return
 	}
@@ -646,10 +815,14 @@ func (m *Mesh) serveJoin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "internal", "join failed")
 		return
 	}
-	m.log.Info("mesh: node joined", "node", c.Node, "name", name)
-	m.writeSigned(w, r, http.StatusOK, joinResponse{
-		Node: m.ID.ID, Name: m.Name(), URL: m.SelfURL(), Addresses: m.SelfAddresses(), PublicKey: m.ID.PublicKey(), Records: recs,
-	})
+	resp := joinResponse{Node: m.ID.ID, Name: m.Name(), URL: m.SelfURL(), Addresses: m.SelfAddresses(), PublicKey: m.ID.PublicKey()}
+	if role == RoleWorker {
+		// A worker gets the member list and nothing else.
+		resp.Role, recs = RoleWorker, onlyPeers(recs)
+	}
+	resp.Records = recs
+	m.log.Info("mesh: node joined", "node", c.Node, "name", name, "role", role)
+	m.writeSigned(w, r, http.StatusOK, resp)
 }
 
 func sanitizeName(s, fallback string) string {
@@ -728,13 +901,25 @@ func (m *Mesh) Join(ctx context.Context, code string) (*Peer, error) {
 		}
 		return nil, lastErr
 	}
-	if err := m.adopt(ctx, jr.Records); err != nil {
+	if (jr.Role == RoleWorker) != pc.Worker {
+		return nil, errors.New("the other computer didn't give this one the role the code was made for; make a new code")
+	}
+	if jr.Role == RoleWorker {
+		// A worker keeps its own data and takes only the member list.
+		if _, err := m.Records.Merge(ctx, onlyPeers(jr.Records)); err != nil {
+			return nil, fmt.Errorf("joined, but copying the member list failed: %w", err)
+		}
+		m.notify([]Record{{Kind: "peer"}})
+	} else if err := m.adopt(ctx, jr.Records); err != nil {
 		return nil, fmt.Errorf("joined, but copying the mesh's data failed: %w", err)
+	}
+	if err := m.setRole(ctx, jr.Role); err != nil {
+		return nil, err
 	}
 	// The inviter's own peer record is in the set; make sure it's pinned
 	// with the URL we reached it on if it advertised none.
 	if p, err := m.Peer(ctx, pc.Node); err != nil || !p.Reachable() {
-		if err := m.addPeer(ctx, pc.Node, sanitizeName(jr.Name, pc.Node), pc.addrs(), jr.PublicKey); err != nil {
+		if err := m.addPeer(ctx, pc.Node, sanitizeName(jr.Name, pc.Node), pc.addrs(), jr.PublicKey, RoleMember); err != nil {
 			return nil, err
 		}
 	}
@@ -747,6 +932,49 @@ func (m *Mesh) Join(ctx context.Context, code string) (*Peer, error) {
 	default:
 	}
 	return m.Peer(ctx, pc.Node)
+}
+
+// unlinkWorker is what a worker does when it finds it was removed: it drops
+// the member list and the ways it had of reaching them, and is an unlinked
+// node again. Its own data (installs, models, files) stays.
+func (m *Mesh) unlinkWorker() {
+	ctx := context.Background()
+	// Let syncs that are already running (with other members, who tell it the
+	// same news) finish first: one that merged the "removed" record after the
+	// cleanup would leave this node marked as removed for good.
+	var held []*sync.Mutex
+	m.syncMu.Range(func(_, v any) bool {
+		mu := v.(*sync.Mutex)
+		mu.Lock()
+		held = append(held, mu)
+		return true
+	})
+	defer func() {
+		for _, mu := range held {
+			mu.Unlock()
+		}
+	}()
+	m.Records.mu.Lock()
+	for _, q := range []string{
+		"DELETE FROM mesh_routes",
+		"DELETE FROM mesh_peers",
+		"DELETE FROM mesh_records WHERE kind = 'peer'",
+		"DELETE FROM mesh_counters",
+		"DELETE FROM mesh_pairing",
+	} {
+		if _, err := m.db.ExecContext(ctx, q); err != nil {
+			m.log.Warn("mesh: leaving the mesh", "err", err)
+		}
+	}
+	m.Records.mu.Unlock()
+	m.cursors.Range(func(k, _ any) bool { m.cursors.Delete(k); return true })
+	m.revoked.Store(false)
+	m.peersChanged()
+	if err := m.setRole(ctx, RoleMember); err != nil {
+		m.log.Warn("mesh: leaving the mesh", "err", err)
+	}
+	m.log.Warn("this worker was removed from its mesh; it is an unlinked computer again")
+	m.notify([]Record{{Kind: "peer"}})
 }
 
 // joinAt sends the join request to one address.

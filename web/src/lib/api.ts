@@ -30,6 +30,33 @@ function withQuery(path: string, q?: Query) {
   return s ? `${path}${path.includes("?") ? "&" : "?"}${s}` : path;
 }
 
+// --- Managing another computer -------------------------------------------
+// The computer being managed ("" = this one) comes from the ?on= address
+// parameter. Calls for that computer's own things (engines, models, files,
+// tasks, ...) are sent through /nodes/{id}/..., which the server forwards.
+let target = "";
+export const getTarget = () => target;
+export const setTarget = (id: string) => {
+  target = id;
+};
+
+/**
+ * Paths that always run on THIS computer, whichever one is being managed:
+ * sign-in, accounts/roles/keys/limits/usage/shares and catalogs (shared by
+ * all computers), the mesh itself, and routing. Everything else is
+ * node-local and follows the switcher.
+ */
+const LOCAL_ONLY = [
+  "/auth", "/setup", "/nodes", "/mesh", "/network", "/accounts", "/roles", "/keys", "/limits", "/usage",
+  "/shares", "/catalogs", "/capabilities", "/gateway", "/routes",
+];
+const isLocalOnly = (path: string) => LOCAL_ONLY.some((p) => path === p || path.startsWith(p + "/") || path.startsWith(p + "?"));
+
+/** The full URL for an API path, aimed at the computer being managed. */
+export function apiUrl(path: string, node = target): string {
+  return `/api/v2${node && !isLocalOnly(path) ? `/nodes/${encodeURIComponent(node)}` : ""}${path}`;
+}
+
 let onUnauthorized: (() => void) | null = null;
 /** Called when any request comes back 401 (session ended). */
 export function setUnauthorizedHandler(fn: () => void) {
@@ -44,7 +71,7 @@ export async function request<T = unknown>(
   const headers: Record<string, string> = { Accept: "application/json" };
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
   if (method !== "GET" && method !== "HEAD" && csrf) headers["X-CSRF-Token"] = csrf;
-  const res = await fetch(withQuery(`/api/v2${path}`, opts.query), {
+  const res = await fetch(withQuery(apiUrl(path), opts.query), {
     method,
     headers,
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,

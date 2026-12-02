@@ -15,10 +15,13 @@ import (
 
 // Peer is another node of this mesh.
 type Peer struct {
-	ID         string          `json:"id"`
-	Name       string          `json:"name"`
-	URL        string          `json:"url"` // the first advertised address
-	PublicKey  string          `json:"public_key"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	URL       string `json:"url"` // the first advertised address
+	PublicKey string `json:"public_key"`
+	// Role is "member" (one of the owner's computers) or "worker" (a machine
+	// that is not fully trusted, DESIGN §15). Fixed when it was paired.
+	Role       string          `json:"role"`
 	AddedAt    int64           `json:"added_at"`
 	RevokedAt  *int64          `json:"revoked_at,omitempty"`
 	LastSeen   *int64          `json:"last_seen,omitempty"`
@@ -116,15 +119,25 @@ type peerRecord struct {
 	Addresses []string `json:"addresses,omitempty"`
 	PublicKey string   `json:"public_key"`
 	Revoked   bool     `json:"revoked,omitempty"`
+	Role      string   `json:"role,omitempty"` // "worker"; absent = member
 }
 
 // recordFor is the replicated form of a peer entry.
-func recordFor(name string, addrs []string, url, pub string, revoked bool) peerRecord {
+func recordFor(name string, addrs []string, url, pub string, revoked bool, role string) peerRecord {
 	if len(addrs) > 0 {
 		url = addrs[0]
 	}
-	return peerRecord{Name: name, URL: url, Addresses: addrs, PublicKey: pub, Revoked: revoked}
+	if role == RoleMember {
+		role = ""
+	}
+	return peerRecord{Name: name, URL: url, Addresses: addrs, PublicKey: pub, Revoked: revoked, Role: role}
 }
+
+// Node roles.
+const (
+	RoleMember = "member"
+	RoleWorker = "worker"
+)
 
 // addresses of a received record; records from older nodes carry only url.
 func (pr peerRecord) addresses() []string {
@@ -160,7 +173,7 @@ func (k peerKind) List(ctx context.Context) (map[string]json.RawMessage, error) 
 		return nil, err
 	}
 	for _, p := range peers {
-		b, _ := json.Marshal(recordFor(p.Name, p.Addresses, p.URL, p.PublicKey, p.RevokedAt != nil))
+		b, _ := json.Marshal(recordFor(p.Name, p.Addresses, p.URL, p.PublicKey, p.RevokedAt != nil, p.Role))
 		out[p.ID] = b
 	}
 	self, _, _ := k.Snapshot(ctx, k.m.ID.ID)
@@ -170,7 +183,7 @@ func (k peerKind) List(ctx context.Context) (map[string]json.RawMessage, error) 
 
 func (k peerKind) Snapshot(ctx context.Context, id string) (json.RawMessage, bool, error) {
 	if id == k.m.ID.ID {
-		b, _ := json.Marshal(recordFor(k.m.Name(), k.m.SelfAddresses(), "", k.m.ID.PublicKey(), false))
+		b, _ := json.Marshal(recordFor(k.m.Name(), k.m.SelfAddresses(), "", k.m.ID.PublicKey(), false, k.m.Role()))
 		return b, true, nil
 	}
 	p, err := k.m.Peer(ctx, id)
@@ -181,7 +194,7 @@ func (k peerKind) Snapshot(ctx context.Context, id string) (json.RawMessage, boo
 	if err != nil {
 		return nil, false, err
 	}
-	b, _ := json.Marshal(recordFor(p.Name, p.Addresses, p.URL, p.PublicKey, p.RevokedAt != nil))
+	b, _ := json.Marshal(recordFor(p.Name, p.Addresses, p.URL, p.PublicKey, p.RevokedAt != nil, p.Role))
 	return b, true, nil
 }
 
@@ -214,14 +227,18 @@ func (k peerKind) Apply(ctx context.Context, id string, data json.RawMessage, de
 		u = addrs[0]
 	}
 	addrJSON, _ := json.Marshal(addrs)
+	role := RoleMember
+	if pr.Role == RoleWorker {
+		role = RoleWorker
+	}
 	var revoked any
 	if pr.Revoked {
 		revoked = store.Now()
 	}
-	_, err = k.m.db.ExecContext(ctx, `INSERT INTO mesh_peers (id, name, url, addresses, public_key, added_at, revoked_at) VALUES (?,?,?,?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET name=excluded.name, url=excluded.url, addresses=excluded.addresses, public_key=excluded.public_key,
+	_, err = k.m.db.ExecContext(ctx, `INSERT INTO mesh_peers (id, name, url, addresses, public_key, added_at, revoked_at, role) VALUES (?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET name=excluded.name, url=excluded.url, addresses=excluded.addresses, public_key=excluded.public_key, role=excluded.role,
 		revoked_at=CASE WHEN excluded.revoked_at IS NULL THEN NULL ELSE COALESCE(mesh_peers.revoked_at, excluded.revoked_at) END`,
-		id, pr.Name, u, string(addrJSON), pr.PublicKey, store.Now(), revoked)
+		id, pr.Name, u, string(addrJSON), pr.PublicKey, store.Now(), revoked, role)
 	if err == nil {
 		k.m.peersChanged()
 	}
@@ -256,7 +273,7 @@ func (m *Mesh) Peer(ctx context.Context, id string) (*Peer, error) {
 	return p, err
 }
 
-const peerSelect = `SELECT p.id, p.name, p.url, p.addresses, p.public_key, p.added_at, p.revoked_at, p.last_seen, p.last_error, p.descriptor,
+const peerSelect = `SELECT p.id, p.name, p.url, p.addresses, p.public_key, p.role, p.added_at, p.revoked_at, p.last_seen, p.last_error, p.descriptor,
 	COALESCE(r.pinned, '[]'), COALESCE(r.in_use, ''), r.checked_at, COALESCE(r.errors, '{}')
 	FROM mesh_peers p LEFT JOIN mesh_routes r ON r.peer_id = p.id`
 
@@ -267,7 +284,7 @@ func scanPeer(s scanner) (*Peer, error) {
 	var revoked, seen sql.NullInt64
 	var desc, addrs, pinned, errs string
 	var checked sql.NullInt64
-	if err := s.Scan(&p.ID, &p.Name, &p.URL, &addrs, &p.PublicKey, &p.AddedAt, &revoked, &seen, &p.LastError, &desc,
+	if err := s.Scan(&p.ID, &p.Name, &p.URL, &addrs, &p.PublicKey, &p.Role, &p.AddedAt, &revoked, &seen, &p.LastError, &desc,
 		&pinned, &p.InUse, &checked, &errs); err != nil {
 		return nil, err
 	}
@@ -313,9 +330,19 @@ func (m *Mesh) lookupKey(id string) (ed25519.PublicKey, error) {
 	return ParsePublicKey(p.PublicKey)
 }
 
-// addPeer pins a new member locally and replicates the membership.
-func (m *Mesh) addPeer(ctx context.Context, id, name string, addrs []string, pubKey string) error {
-	data, _ := json.Marshal(recordFor(name, addrs, "", pubKey, false))
+// lookupKeyAny is lookupKey that also knows removed nodes, so a removed node
+// can be told it was removed.
+func (m *Mesh) lookupKeyAny(id string) (ed25519.PublicKey, error) {
+	p, err := m.Peer(context.Background(), id)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePublicKey(p.PublicKey)
+}
+
+// addPeer pins a new member (or worker) locally and replicates the membership.
+func (m *Mesh) addPeer(ctx context.Context, id, name string, addrs []string, pubKey, role string) error {
+	data, _ := json.Marshal(recordFor(name, addrs, "", pubKey, false, role))
 	if err := (peerKind{m}).Apply(ctx, id, data, false); err != nil {
 		return err
 	}

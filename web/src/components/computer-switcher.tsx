@@ -1,0 +1,57 @@
+import { Check, ChevronDown, Laptop } from "lucide-react";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
+import { useComputers, useManaged } from "@/lib/managed";
+import { Badge } from "@/components/ui/badge";
+import { Menu, MenuContent, MenuItem, MenuLabel, MenuTrigger } from "@/components/ui/menu";
+import { cn } from "@/lib/utils";
+
+/** Top-bar "Viewing: <computer>" picker. Hidden until a computer is linked. */
+export function ComputerSwitcher() {
+  const { self, linked } = useComputers();
+  const m = useManaged();
+  const navigate = useNavigate();
+  const path = useRouterState({ select: (s) => s.location.pathname });
+  if (!self || linked.length === 0) return null;
+
+  const choose = (id: string) => {
+    // A detail page (/models/x) belongs to one computer; go to its list instead.
+    const section = "/" + path.split("/")[1];
+    const to = path.split("/").length > 2 ? section : ".";
+    navigate({ to, search: (p: { on?: string }) => ({ ...p, on: id || undefined }) });
+  };
+  const current = m.remote ? (m.computer?.name ?? "…") : self.name;
+  return (
+    <Menu>
+      <MenuTrigger asChild>
+        <button
+          aria-label={`Viewing ${current}. Switch computer`}
+          className={cn(
+            "flex h-8 min-w-0 items-center gap-1.5 rounded-lg border px-2.5 text-[13px] font-medium hover:bg-raised",
+            m.remote ? "border-accent/40 bg-accent-soft text-accent" : "border-line bg-surface",
+          )}
+        >
+          <Laptop className="size-4 shrink-0" />
+          <span className="hidden text-muted sm:inline">Viewing:</span>
+          <span className="max-w-24 truncate sm:max-w-40">{current}</span>
+          <ChevronDown className="size-3.5 shrink-0 text-muted" />
+        </button>
+      </MenuTrigger>
+      <MenuContent align="start" className="min-w-56">
+        <MenuLabel>Manage computer</MenuLabel>
+        <MenuItem onSelect={() => choose("")}>
+          <span className="flex-1 truncate">{self.name}</span>
+          <Badge>this computer</Badge>
+          {!m.remote ? <Check className="text-accent" /> : null}
+        </MenuItem>
+        {linked.map((c) => (
+          <MenuItem key={c.id} disabled={!c.online} onSelect={() => choose(c.id)}>
+            <span className="flex-1 truncate">{c.name}</span>
+            {c.role === "worker" ? <Badge>worker</Badge> : null}
+            {!c.online ? <span className="text-xs text-muted">offline</span> : null}
+            {m.id === c.id ? <Check className="text-accent" /> : null}
+          </MenuItem>
+        ))}
+      </MenuContent>
+    </Menu>
+  );
+}

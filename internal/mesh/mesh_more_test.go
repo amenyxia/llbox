@@ -400,12 +400,29 @@ func TestRemoveErrors(t *testing.T) {
 	if err := a.m.Remove(ctx, b.m.ID.ID); err != nil { // idempotent
 		t.Fatalf("second remove: %v", err)
 	}
-	// Removed peer's signed requests are refused with 401.
+	// A removed peer's requests are refused with 401, except that sync tells
+	// it (signed) that it was removed: its own revoked record, nothing else.
 	pa, _ := b.m.Peer(ctx, a.m.ID.ID)
-	_, err := b.m.Call(ctx, pa, "GET", "/mesh/sync?since=0", "", nil)
+	_, err := b.m.Call(ctx, pa, "POST", "/mesh/poke", "", []byte("{}"))
 	var re *RemoteError
 	if !errors.As(err, &re) || re.Status != http.StatusUnauthorized {
+		t.Fatalf("removed peer poke: %v", err)
+	}
+	data, err := b.m.Call(ctx, pa, "GET", "/mesh/sync?since=0", "", nil)
+	if err != nil {
 		t.Fatalf("removed peer sync: %v", err)
+	}
+	var resp syncResponse
+	json.Unmarshal(data, &resp)
+	if len(resp.Records) != 1 || resp.Records[0].Kind != "peer" || resp.Records[0].ID != b.m.ID.ID || len(resp.Descriptor) != 0 {
+		t.Fatalf("removed peer sync answered %+v", resp)
+	}
+	if !b.m.Revoked() {
+		// b merges nothing here (Call doesn't); a real sync does.
+		b.m.syncPeer(ctx, pa)
+		if !b.m.Revoked() {
+			t.Fatal("removed peer didn't learn it was removed")
+		}
 	}
 }
 

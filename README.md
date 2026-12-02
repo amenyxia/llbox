@@ -60,6 +60,34 @@ other computer's own signature is used, so a wrong computer at an old
 address is ignored. Reaching is one way: A reaching B says nothing about B
 reaching A.
 
+### Workers
+
+A **worker** is a machine you don't fully trust, such as a rented VPS or GPU
+box. It runs recipes and models for you without ever getting access to your
+things in return. Make its code with `llbox link invite --worker` (or
+**Network → Link a computer → A worker**) and enter it on the worker with
+`llbox link join <code>`. On a fresh machine `llbox init` asks first whether
+it is one of your computers or a worker, and never prints a setup code for a
+worker.
+
+- A worker learns only the list of your computers (names, keys, addresses).
+  No accounts, keys, limits, shares or settings are copied to it, and its own
+  files and installs are not touched.
+- It runs only the link port: no web interface, no management API, no MCP, no
+  model gateway. `llbox ui on` is refused on it. Its local console still
+  works, and `llbox status` shows it is a worker and for whom.
+- Your computers ignore everything a worker sends except that it is alive, and
+  refuse its API and gateway calls. Workers never forward to anyone.
+- You manage it from any of your computers (Network, or
+  `/api/v2/nodes/<worker>/...`) with your own capabilities; its history shows
+  `<computer>/<user>`. Clients use its models through your computers, which
+  check the key, enforce its limits and count the usage.
+- Removing a worker (`llbox link remove`) revokes it; it notices, forgets the
+  member list and is an ordinary unlinked computer again (web interface still
+  off; `llbox ui on` turns it back on). Its installs and models stay. A
+  removed machine can't rejoin with the same identity; delete its `node.key`
+  to start over.
+
 If a computer's own addresses don't work from where you are (say, a VPN
 address only your computer can use), choose others for just that computer:
 **Network → the computer's card → Advanced → Reach it at…**, or
@@ -102,7 +130,7 @@ llbox doctor [--fix]     check data dir, config, ports, database, service, expos
 llbox init               first-time setup: name, address other computers use, web access
                          (asks questions on a terminal; flags for scripts)
 llbox status [--json]    this node, linked computers, loaded models, running tasks
-llbox link invite        make a one-time code for another computer
+llbox link invite        make a one-time code for another computer (--worker: for a worker)
 llbox link join CODE     join the computers behind a code
 llbox link list|remove   see or remove linked computers
 llbox link pin C ADDR... choose the addresses to reach computer C at (--clear to undo)

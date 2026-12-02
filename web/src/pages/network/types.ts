@@ -26,6 +26,8 @@ export type Peer = {
   checked_at?: number;
   /** What went wrong the last time each address was tried. */
   address_errors?: Record<string, string>;
+  /** "worker" for a machine that isn't fully trusted (a rented server); absent or "member" otherwise. */
+  role?: string;
   public_key: string;
   added_at: number;
   revoked_at?: number;

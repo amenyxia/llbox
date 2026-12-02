@@ -1,9 +1,9 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, hashKey } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import { Toaster } from "sonner";
-import { ApiError } from "@/lib/api";
+import { ApiError, getTarget } from "@/lib/api";
 import { AuthProvider, useAuth } from "@/lib/auth";
 import { initTheme } from "@/lib/theme";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -17,6 +17,10 @@ initTheme();
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
+      // Data from different computers never mixes: every query is cached per
+      // computer being managed. Only sign-in state and the list of computers
+      // are the same whichever one is selected.
+      queryKeyHashFn: (key) => (key[0] === "auth" || key[0] === "mesh" ? hashKey(key) : hashKey([getTarget(), ...key])),
       staleTime: 10_000,
       refetchOnWindowFocus: true,
       // Don't retry what won't change (permissions, missing things).

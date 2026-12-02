@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Boxes, Download, FileDown, FileUp, FolderOpen, Plus, Search, Share2 } from "lucide-react";
+import { apiUrl } from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { useInstalls, useInstances, useModels } from "@/lib/queries";
 import type { Model } from "@/lib/types";
@@ -119,7 +120,7 @@ export function ModelsPage() {
                   {runners.length ? <MenuSeparator /> : null}
                   {runners.length ? <MenuLabel>Export models.ini</MenuLabel> : null}
                   {runners.map((r) => (
-                    <MenuItem key={r.id} icon={<Download />} onSelect={() => window.open(`/api/v2/installs/${encodeURIComponent(r.id)}/models.ini`, "_self")}>
+                    <MenuItem key={r.id} icon={<Download />} onSelect={() => window.open(apiUrl(`/installs/${encodeURIComponent(r.id)}/models.ini`), "_self")}>
                       {r.name}
                     </MenuItem>
                   ))}
@@ -128,7 +129,7 @@ export function ModelsPage() {
                     <MenuItem
                       key={r.id + "-abs"}
                       icon={<Download />}
-                      onSelect={() => window.open(`/api/v2/installs/${encodeURIComponent(r.id)}/models.ini?absolute=1`, "_self")}
+                      onSelect={() => window.open(apiUrl(`/installs/${encodeURIComponent(r.id)}/models.ini?absolute=1`), "_self")}
                     >
                       {r.name}
                     </MenuItem>

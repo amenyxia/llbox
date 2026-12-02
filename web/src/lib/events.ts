@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { apiUrl } from "./api";
 
 // Live updates: one EventSource for the whole app. Each event type
 // invalidates the queries that show it, so screens refresh themselves.
@@ -29,7 +30,8 @@ function refresh(qc: QueryClient, type: string) {
 }
 
 /** Mount once inside the signed-in app. */
-export function useEventStream() {
+/** `node` is the computer being managed ("" = this one); each has its own stream. */
+export function useEventStream(node: string) {
   const qc = useQueryClient();
   useEffect(() => {
     let es: EventSource | null = null;
@@ -40,7 +42,7 @@ export function useEventStream() {
     let flush: ReturnType<typeof setTimeout> | undefined;
 
     const connect = () => {
-      es = new EventSource("/api/v2/stream", { withCredentials: true });
+      es = new EventSource(apiUrl("/stream", node), { withCredentials: true });
       es.onopen = () => (retry = 1000);
       const handle = (ev: MessageEvent) => {
         let data: unknown = undefined;
@@ -81,5 +83,5 @@ export function useEventStream() {
       clearTimeout(timer);
       clearTimeout(flush);
     };
-  }, [qc]);
+  }, [qc, node]);
 }

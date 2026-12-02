@@ -271,7 +271,8 @@ CREATE TABLE mesh_peers (
     last_seen  INTEGER,
     last_error TEXT NOT NULL DEFAULT '',
     descriptor TEXT NOT NULL DEFAULT '{}',   -- latest advertised descriptor (JSON)
-    addresses  TEXT NOT NULL DEFAULT '[]'    -- every address it advertises (JSON list; the first is also url)
+    addresses  TEXT NOT NULL DEFAULT '[]',   -- every address it advertises (JSON list; the first is also url)
+    role       TEXT NOT NULL DEFAULT 'member' -- 'member' | 'worker' (fixed when it was paired; DESIGN 15)
 );
 
 -- Mesh-replicated records: one LWW register per (kind, id). hlc is the
@@ -308,7 +309,8 @@ CREATE TABLE mesh_pairing (
     secret_hash TEXT PRIMARY KEY,
     created_by  TEXT NOT NULL,
     created_at  INTEGER NOT NULL,
-    expires_at  INTEGER NOT NULL
+    expires_at  INTEGER NOT NULL,
+    worker      INTEGER NOT NULL DEFAULT 0   -- 1: the code adds a worker, not a member
 );
 
 -- How this node reaches each peer. Node-local: never replicated (links are

@@ -8,13 +8,18 @@ import (
 	"path"
 	"strings"
 
+	"github.com/amenyxia/llbox/internal/api"
 	"github.com/amenyxia/llbox/internal/config"
 	"github.com/amenyxia/llbox/internal/httpx"
+	"github.com/amenyxia/llbox/internal/mesh"
 )
 
 // UIMode is the current web access mode (on, local, off). It can change
 // while the node runs (PUT /api/v2/system/ui, `llbox ui`).
 func (n *Node) UIMode() string {
+	if n.mesh != nil && n.mesh.IsWorker() {
+		return config.UIOff // a worker has no web interface
+	}
 	if m := n.uiMode.Load(); m != nil {
 		return *m
 	}
@@ -24,6 +29,9 @@ func (n *Node) UIMode() string {
 // SetUIMode writes ui.mode to config.yaml (comments kept) and applies it
 // to the very next request.
 func (n *Node) SetUIMode(_ context.Context, mode string) error {
+	if n.mesh != nil && n.mesh.IsWorker() {
+		return api.ErrWorkerUI
+	}
 	if !config.ValidUIMode(mode) {
 		return config.Set(n.Layout.Config, []string{"ui", "mode"}, mode) // reports the validation error
 	}
@@ -35,16 +43,48 @@ func (n *Node) SetUIMode(_ context.Context, mode string) error {
 	return nil
 }
 
+// roleChanged reacts to this node becoming a worker (or leaving a mesh).
+// A worker runs only the mesh port: its web interface is off for good and
+// the gateway listener is closed.
+func (n *Node) roleChanged(role string) {
+	if role != mesh.RoleWorker {
+		return
+	}
+	if err := config.Set(n.Layout.Config, []string{"ui", "mode"}, config.UIOff); err != nil {
+		n.Log.Warn("worker: couldn't save the web interface setting", "err", err)
+	}
+	off := config.UIOff
+	n.uiMode.Store(&off)
+	n.gwMu.Lock()
+	srv := n.gatewaySrv
+	n.gatewaySrv = nil
+	n.gwMu.Unlock()
+	if srv != nil {
+		srv.Close() // a worker has no gateway
+	}
+	n.Log.Info("this computer is now a worker: no web interface, no gateway; it serves only the mesh port")
+}
+
 // UIRefusal is what a refused request is told.
 const UIRefusal = "This computer's web interface is turned off. Manage it from another linked computer, or run `llbox ui on` on this machine."
 
 // uiGate enforces the web access mode on the llbox TCP port. /mesh/
 // (linking, and how members manage this node), /health and /s/ share links
 // are served in every mode.
-func uiGate(mode func() string) func(http.Handler) http.Handler {
+func uiGate(mode func() string, worker func() bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			m := mode()
+			if worker != nil && worker() {
+				// A worker serves the mesh port and /health, nothing else (no
+				// share links, no web interface, no management API, no MCP).
+				if meshOrHealth(r) {
+					next.ServeHTTP(w, r)
+					return
+				}
+				refuseWith(w, r, WorkerRefusal)
+				return
+			}
 			if m == config.UIOn || uiAlways(r) || (m == config.UILocal && isLocalRequest(r)) {
 				next.ServeHTTP(w, r)
 				return
@@ -52,6 +92,12 @@ func uiGate(mode func() string) func(http.Handler) http.Handler {
 			refuseUI(w, r)
 		})
 	}
+}
+
+func meshOrHealth(r *http.Request) bool {
+	p := path.Clean("/" + r.URL.Path)
+	plain := !strings.Contains(r.URL.RawPath, "%")
+	return p == "/health" || strings.HasPrefix(p, "/mesh/") && plain
 }
 
 // uiAlways matches the paths served whatever the mode. It uses the cleaned
@@ -79,14 +125,19 @@ func isLocalRequest(r *http.Request) bool {
 	return err == nil && ip.Unmap().IsLoopback()
 }
 
-func refuseUI(w http.ResponseWriter, r *http.Request) {
+// WorkerRefusal is what a request to a worker's non-mesh paths is told.
+const WorkerRefusal = "This computer is a worker: it has no web interface. Manage it from one of your own computers."
+
+func refuseUI(w http.ResponseWriter, r *http.Request) { refuseWith(w, r, UIRefusal) }
+
+func refuseWith(w http.ResponseWriter, r *http.Request, msg string) {
 	p := r.URL.Path
 	if strings.HasPrefix(p, "/api/") {
-		httpx.WriteError(w, http.StatusForbidden, "ui_off", UIRefusal)
+		httpx.WriteError(w, http.StatusForbidden, "ui_off", msg)
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusForbidden)
-	_, _ = w.Write([]byte(UIRefusal + "\n"))
+	_, _ = w.Write([]byte(msg + "\n"))
 }

@@ -51,21 +51,45 @@ function useCountdown(expires: string | undefined) {
 }
 
 function Invite() {
-  const make = useMutation({ mutationFn: () => api.post<{ code: string; expires_at: string }>("/mesh/invite") });
+  const [worker, setWorker] = useState(false);
+  const make = useMutation({ mutationFn: () => api.post<{ code: string; expires_at: string }>("/mesh/invite", { worker }) });
   const left = useCountdown(make.data?.expires_at);
   const expired = !!make.data && left === 0;
   return (
     <div className="space-y-4">
+      <fieldset className="space-y-2">
+        <legend className="sr-only">What kind of computer</legend>
+        {[
+          { value: false, title: "One of my computers", body: "It shares your accounts, keys and settings." },
+          {
+            value: true,
+            title: "A worker (a machine I don't fully trust, like a rented server)",
+            body: "It can run models and recipes for you, but gets no accounts, keys or settings, can't reach your other computers, and has no web interface; you manage it from here.",
+          },
+        ].map((o) => (
+          <label key={String(o.value)} className="flex cursor-pointer items-start gap-2 rounded-xl border border-line p-3 text-[13px]">
+            <input type="radio" name="link-kind" className="mt-1" checked={worker === o.value} onChange={() => { setWorker(o.value); make.reset(); }} />
+            <span>
+              <span className="block font-medium">{o.title}</span>
+              <span className="block text-muted">{o.body}</span>
+            </span>
+          </label>
+        ))}
+      </fieldset>
       <ol className="space-y-1.5 text-[13px] text-muted">
         <li>1. Create a code here.</li>
-        <li>2. On the other computer, open llbox → Network → Link a computer → Join, and paste the code.</li>
+        <li>
+          {worker
+            ? "2. On the worker, run llbox link join with the code in its console (a worker has no web interface)."
+            : "2. On the other computer, open llbox → Network → Link a computer → Join, and paste the code."}
+        </li>
       </ol>
       {make.isError ? <p className="rounded-lg bg-warn-soft px-3 py-2 text-[13px] break-words text-warn">{errorMessage(make.error)}</p> : null}
       {make.data && !expired ? (
         <div className="space-y-2">
           <CopyBox value={make.data.code} label="Pairing code" />
           <p className="text-xs text-muted tabular">
-            Works once, for {Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")} more. Only share it with a computer you own.
+            Works once, for {Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")} more. Only share it with {worker ? "the machine you are adding" : "a computer you own"}.
           </p>
         </div>
       ) : null}
@@ -93,6 +117,7 @@ function Join({ onDone }: { onDone: () => void }) {
   return (
     <div className="space-y-4">
       <p className="text-[13px] text-muted">On the other computer, create a code under Link a computer → Add another computer, then paste it here.</p>
+      <p className="text-[13px] text-muted">A worker (a rented server, say) has no web interface: it joins from its console with <code>llbox link join</code>.</p>
       <Field label="Code" htmlFor="join-code">
         <Textarea id="join-code" rows={3} value={code} spellCheck={false} autoComplete="off" className="font-mono text-[12.5px] break-all" onChange={(e) => setCode(e.target.value)} placeholder="Paste the code…" />
       </Field>

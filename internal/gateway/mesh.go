@@ -26,6 +26,23 @@ type Remote interface {
 	Forward(w http.ResponseWriter, r *http.Request, node, path string, body []byte, p *auth.Principal)
 }
 
+// WorkerRemote is what a Remote offers when some of the nodes it forwards
+// to are workers. A worker has no keys, limits or usage counters, so the
+// node the client entered at (a member) enforces the key's limits and
+// records the usage itself, from the response it forwards.
+type WorkerRemote interface {
+	// Worker reports whether node is a worker.
+	Worker(node string) bool
+	// ForwardWith is Remote.Forward with a hook on the answer (before it is
+	// sent on), so usage can be read from it.
+	ForwardWith(w http.ResponseWriter, r *http.Request, node, path string, body []byte, p *auth.Principal, modify func(*http.Response) error)
+}
+
+func (g *Gateway) workerNode(node string) (WorkerRemote, bool) {
+	wr, ok := g.d.Remote.(WorkerRemote)
+	return wr, ok && wr.Worker(node)
+}
+
 type forwardedKey struct{}
 
 // mountExists reports whether a mount is served here or by another node.
@@ -34,6 +51,13 @@ func (g *Gateway) mountExists(ctx context.Context, name string) bool {
 		return true
 	}
 	return g.d.Remote != nil && forwarded(ctx) == nil && g.d.Remote.PickMount(ctx, nil, name, false) != ""
+}
+
+// asWorker reports whether this node is a worker serving a request a member
+// forwarded: the member already authenticated the key, enforced its limits
+// and counts the usage.
+func (g *Gateway) asWorker(ctx context.Context) bool {
+	return forwarded(ctx) != nil && g.d.Worker != nil && g.d.Worker()
 }
 
 // selfAllowed reports whether p may use this node (key node grants).
