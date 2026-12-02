@@ -1,0 +1,214 @@
+import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Download, FileUp, Pencil, Share2, Trash2 } from "lucide-react";
+import { toast } from "sonner";
+import { api, apiUrl, errorMessage, seg } from "@/lib/api";
+import { useCan } from "@/lib/auth";
+import { timeAgo } from "@/lib/utils";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { CodeEditor } from "@/components/code-editor";
+import { Confirm, Dialog, DialogContent } from "@/components/ui/dialog";
+import { Field, Input } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/misc";
+import { Tooltip } from "@/components/ui/tooltip";
+
+/** A models.ini kept in the shared library. */
+export type LibraryIni = { name: string; text?: string; models: string[]; warnings?: string[]; updated_by: string; updated_at: number };
+
+const NAME = /^[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,79}$/;
+export const nameOk = (s: string) => NAME.test(s) && s === s.trim();
+
+export function useLibraryIni() {
+  return useQuery({
+    queryKey: ["library", "ini"],
+    queryFn: async () => (await api.get<{ files: LibraryIni[] }>("/library/ini")).files,
+    staleTime: 30_000,
+    retry: false,
+  });
+}
+
+function when(ms: number) {
+  return timeAgo(new Date(ms).toISOString());
+}
+
+/** The files of the shared library, with what to do with each. Hidden while there are none. */
+export function LibraryCard({ onImport }: { onImport: (f: { name: string; text: string }) => void }) {
+  const q = useLibraryIni();
+  const canEdit = useCan("models.edit");
+  const qc = useQueryClient();
+  const [open, setOpen] = useState<string | null>(null);
+  const del = useMutation({
+    mutationFn: (name: string) => api.del(`/library/ini/${seg(name)}`),
+    onSuccess: () => {
+      toast.success("Removed from the shared library");
+      void qc.invalidateQueries({ queryKey: ["library"] });
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const pick = useMutation({
+    mutationFn: (name: string) => api.get<LibraryIni>(`/library/ini/${seg(name)}`),
+    onSuccess: (f) => onImport({ name: f.name, text: f.text ?? "" }),
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+
+  if (q.isPending) return <Skeleton className="mt-6 h-24" />;
+  if (q.isError || !q.data?.length) return null;
+  return (
+    <section aria-labelledby="shared-ini" className="mt-8 space-y-3">
+      <div>
+        <h2 id="shared-ini" className="text-[15px] font-semibold">Shared model files</h2>
+        <p className="text-[13px] text-muted">
+          .ini files kept for all your computers. Import one here to add its models to this computer; change it once and it changes everywhere.
+        </p>
+      </div>
+      <Card className="overflow-hidden">
+        {q.data.map((f) => (
+          <div key={f.name} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line px-4 py-3 first:border-t-0">
+            <div className="min-w-0 flex-1 basis-56">
+              <p className="truncate font-medium">{f.name}</p>
+              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted">
+                <span>
+                  {f.models.length} model{f.models.length === 1 ? "" : "s"}
+                  {f.models.length ? `: ${f.models.slice(0, 3).join(", ")}${f.models.length > 3 ? ` and ${f.models.length - 3} more` : ""}` : ""}
+                </span>
+                <span>· {f.updated_by ? `saved by ${f.updated_by}, ` : ""}{when(f.updated_at)}</span>
+                {f.warnings?.length ? (
+                  <Tooltip content={f.warnings.join("\n")}><Badge tone="warn">{f.warnings.length} warning{f.warnings.length === 1 ? "" : "s"}</Badge></Tooltip>
+                ) : null}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              {canEdit ? (
+                <Button size="sm" variant="outline" loading={pick.isPending && pick.variables === f.name} onClick={() => pick.mutate(f.name)}>
+                  <FileUp /> Import on this computer
+                </Button>
+              ) : null}
+              <Button size="icon-sm" variant="ghost" aria-label={`${canEdit ? "Edit" : "View"} ${f.name}`} onClick={() => setOpen(f.name)}>
+                <Pencil />
+              </Button>
+              <a
+                href={apiUrl(`/library/ini/${seg(f.name)}?download=1`)}
+                aria-label={`Download ${f.name}`}
+                className="inline-flex size-8 items-center justify-center rounded-lg text-muted transition-colors hover:bg-raised hover:text-fg [&_svg]:size-4"
+              >
+                <Download />
+              </a>
+              {canEdit ? (
+                <Confirm
+                  trigger={<Button size="icon-sm" variant="ghost" aria-label={`Remove ${f.name} from the shared library`}><Trash2 /></Button>}
+                  danger
+                  title={`Remove ${f.name}?`}
+                  description="It's removed from the shared library on all your computers. Models already imported from it stay."
+                  confirmLabel="Remove"
+                  onConfirm={() => del.mutateAsync(f.name).catch(() => undefined)}
+                />
+              ) : null}
+            </div>
+          </div>
+        ))}
+      </Card>
+      <Dialog open={!!open} onOpenChange={(o) => !o && setOpen(null)}>{open ? <EditDialog name={open} onClose={() => setOpen(null)} /> : null}</Dialog>
+    </section>
+  );
+}
+
+function EditDialog({ name, onClose }: { name: string; onClose: () => void }) {
+  const canEdit = useCan("models.edit");
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["library", "ini", name], queryFn: () => api.get<LibraryIni>(`/library/ini/${seg(name)}`), staleTime: 0 });
+  const [text, setText] = useState("");
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (q.data && !ready) {
+      setText(q.data.text ?? "");
+      setReady(true);
+    }
+  }, [q.data, ready]);
+  const save = useMutation({
+    mutationFn: () => api.put(`/library/ini/${seg(name)}`, { text }),
+    onSuccess: () => {
+      toast.success("Saved", { description: "It's now changed on all your computers." });
+      void qc.invalidateQueries({ queryKey: ["library"] });
+      onClose();
+    },
+  });
+  return (
+    <DialogContent
+      wide
+      title={name}
+      description={canEdit ? "Saved for all your computers. Models already imported from it don't change until you import it again." : "Kept for all your computers."}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>{canEdit ? "Cancel" : "Close"}</Button>
+          {canEdit ? (
+            <Button variant="primary" loading={save.isPending} disabled={!ready || text === (q.data?.text ?? "")} onClick={() => save.mutate()}>
+              Save
+            </Button>
+          ) : null}
+        </>
+      }
+    >
+      <div className="space-y-3">
+        {q.isError ? (
+          <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] text-bad">{errorMessage(q.error)}</p>
+        ) : !ready ? (
+          <Skeleton className="h-60" />
+        ) : (
+          <CodeEditor language="text" value={text} onChange={setText} readOnly={!canEdit} minHeight={260} />
+        )}
+        {save.isError ? <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(save.error)}</p> : null}
+      </div>
+    </DialogContent>
+  );
+}
+
+/** Save this computer's models for one engine into the shared library (as a portable models.ini). */
+export function SaveExportDialog({ install, open, onOpenChange }: { install: { id: string; name: string } | null; open: boolean; onOpenChange: (o: boolean) => void }) {
+  return <Dialog open={open} onOpenChange={onOpenChange}>{open && install ? <SaveBody install={install} onClose={() => onOpenChange(false)} /> : null}</Dialog>;
+}
+
+function SaveBody({ install, onClose }: { install: { id: string; name: string }; onClose: () => void }) {
+  const qc = useQueryClient();
+  const library = useLibraryIni();
+  const [name, setName] = useState(`${install.name} models`.replace(/[^A-Za-z0-9 ._()+-]/g, "").slice(0, 80).trim() || "models");
+  const taken = (library.data ?? []).some((f) => f.name === name);
+  const save = useMutation({
+    mutationFn: async () => {
+      const text = await api.text(`/installs/${seg(install.id)}/models.ini`);
+      return api.put(`/library/ini/${seg(name)}`, { text });
+    },
+    onSuccess: () => {
+      toast.success("Saved to the shared library", { description: "Your other computers can import it from the Models page." });
+      void qc.invalidateQueries({ queryKey: ["library"] });
+      onClose();
+    },
+  });
+  return (
+    <DialogContent
+      title="Save to the shared library"
+      description={`This computer's models for ${install.name} (their settings, with file paths that work on any computer). The model files themselves aren't included.`}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button variant="primary" loading={save.isPending} disabled={!nameOk(name)} onClick={() => save.mutate()}>
+            <Share2 /> Save
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <Field
+          label="Name in the library"
+          htmlFor="save-ini-name"
+          error={nameOk(name) ? undefined : "Use letters, digits, spaces and . _ - ( ) +"}
+          help={taken ? "There's already a file with this name. Saving replaces it." : undefined}
+        >
+          <Input id="save-ini-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} autoComplete="off" />
+        </Field>
+        {save.isError ? <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(save.error)}</p> : null}
+      </div>
+    </DialogContent>
+  );
+}

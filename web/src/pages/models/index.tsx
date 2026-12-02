@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { Boxes, Download, FileDown, FileUp, FolderOpen, Plus, Search, Share2 } from "lucide-react";
+import { Boxes, Download, FileDown, FileUp, FolderOpen, Plus, Search, Share2, Upload } from "lucide-react";
 import { apiUrl } from "@/lib/api";
 import { usePref } from "@/lib/prefs";
 import { useCan } from "@/lib/auth";
@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import { AddModelDialog } from "./add-dialog";
 import { LoadButton, StateBadge, runOf } from "./common";
 import { ImportDialog } from "./import-dialog";
+import { LibraryCard, SaveExportDialog } from "./library";
 import { ImportFlow } from "../shared/import-flow";
 
 type Group = "family" | "install" | "none";
@@ -82,6 +83,8 @@ export function ModelsPage() {
   const group: Group = saved === "install" || saved === "none" ? saved : "family";
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [fromLibrary, setFromLibrary] = useState<{ name: string; text: string } | null>(null);
+  const [saving, setSaving] = useState<{ id: string; name: string } | null>(null);
   const [importingShared, setImportingShared] = useState(false);
 
   const runners = (installs.data ?? []).filter((i) => i.kind === "runner");
@@ -113,7 +116,7 @@ export function ModelsPage() {
                   </Button>
                 </MenuTrigger>
                 <MenuContent>
-                  <MenuItem icon={<FileUp />} onSelect={() => setImporting(true)}>
+                  <MenuItem icon={<FileUp />} onSelect={() => { setFromLibrary(null); setImporting(true); }}>
                     Import models.ini…
                   </MenuItem>
                   <MenuItem icon={<Share2 />} onSelect={() => setImportingShared(true)}>
@@ -123,6 +126,12 @@ export function ModelsPage() {
                   {runners.length ? <MenuLabel>Export models.ini</MenuLabel> : null}
                   {runners.map((r) => (
                     <MenuItem key={r.id} icon={<Download />} onSelect={() => window.open(apiUrl(`/installs/${encodeURIComponent(r.id)}/models.ini`), "_self")}>
+                      {r.name}
+                    </MenuItem>
+                  ))}
+                  {runners.length ? <MenuLabel>Save to the shared library</MenuLabel> : null}
+                  {runners.map((r) => (
+                    <MenuItem key={r.id + "-lib"} icon={<Upload />} onSelect={() => setSaving({ id: r.id, name: r.name })}>
                       {r.name}
                     </MenuItem>
                   ))}
@@ -212,8 +221,10 @@ export function ModelsPage() {
           )}
         </>
       )}
+      <LibraryCard onImport={(f) => { setFromLibrary(f); setImporting(true); }} />
       <AddModelDialog open={adding} onOpenChange={setAdding} />
-      <ImportDialog open={importing} onOpenChange={setImporting} />
+      <ImportDialog open={importing} onOpenChange={(o) => { setImporting(o); if (!o) setFromLibrary(null); }} initial={fromLibrary} />
+      <SaveExportDialog install={saving} open={!!saving} onOpenChange={(o) => !o && setSaving(null)} />
       <ImportFlow open={importingShared} onOpenChange={setImportingShared} />
     </div>
   );

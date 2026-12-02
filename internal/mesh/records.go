@@ -223,27 +223,42 @@ func (s *Records) Merge(ctx context.Context, recs []Record) ([]Record, error) {
 // Since lists records changed locally after sequence number since, in
 // change order, at most limit; next is the cursor for the following call.
 func (s *Records) Since(ctx context.Context, since int64, limit int) (out []Record, next int64, err error) {
+	out, next, _, err = s.SinceBytes(ctx, since, limit, 0)
+	return out, next, err
+}
+
+// SinceBytes is Since with a size budget: it stops before the records'
+// data would pass maxBytes (0 = no limit), but always returns at least one.
+// more says the budget, not the end of the changes, stopped it.
+func (s *Records) SinceBytes(ctx context.Context, since int64, limit, maxBytes int) (out []Record, next int64, more bool, err error) {
 	rows, err := s.db.QueryContext(ctx,
 		"SELECT kind, id, hlc, origin, deleted, data, seq FROM mesh_records WHERE seq > ? ORDER BY seq LIMIT ?", since, limit)
 	if err != nil {
-		return nil, since, err
+		return nil, since, false, err
 	}
 	defer rows.Close()
 	next = since
+	size := 0
 	for rows.Next() {
 		var r Record
 		var del int
 		var data string
-		if err := rows.Scan(&r.Kind, &r.ID, &r.HLC, &r.Origin, &del, &data, &next); err != nil {
-			return nil, since, err
+		var seq int64
+		if err := rows.Scan(&r.Kind, &r.ID, &r.HLC, &r.Origin, &del, &data, &seq); err != nil {
+			return nil, since, false, err
 		}
+		if maxBytes > 0 && len(out) > 0 && size+len(data) > maxBytes {
+			return out, next, true, nil
+		}
+		next = seq
+		size += len(data)
 		r.Deleted = del != 0
 		if data != "" {
 			r.Data = json.RawMessage(data)
 		}
 		out = append(out, r)
 	}
-	return out, next, rows.Err()
+	return out, next, false, rows.Err()
 }
 
 func jsonEqual(a, b json.RawMessage) bool {

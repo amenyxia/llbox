@@ -31,6 +31,7 @@ const (
 	maxControlBody = 4 << 20  // sync/join JSON
 	maxForwardBody = 64 << 20 // forwarded API/gateway requests
 	syncBatch      = 500
+	syncBytes      = 1 << 20 // data in one sync response, give or take one record
 	syncInterval   = 5 * time.Second
 	pairingTTL     = 15 * time.Minute
 )
@@ -408,12 +409,14 @@ func (m *Mesh) serveSync(w http.ResponseWriter, r *http.Request, c *Caller) {
 			resp.Records = ownPeerRecord(recs, m.ID.ID)
 		}
 	default:
-		recs, next, err := m.Records.Since(ctx, since, syncBatch)
+		// A batch stays within what a peer reads in one go (the shared
+		// library can hold large recipes).
+		recs, next, big, err := m.Records.SinceBytes(ctx, since, syncBatch, syncBytes)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "internal", "sync failed")
 			return
 		}
-		resp.Next, resp.More = next, len(recs) == syncBatch
+		resp.Next, resp.More = next, big || len(recs) == syncBatch
 		if c.Role == RoleWorker {
 			// A worker learns who the members are and nothing more: no
 			// accounts, keys, limits, shares, settings, usage.

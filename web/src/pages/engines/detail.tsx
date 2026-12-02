@@ -45,7 +45,7 @@ export function EngineDetailPage({ id }: { id: string }) {
     onError: (e) => toast.error(errorMessage(e)),
   });
   const update = useMutation({
-    mutationFn: () => api.post(`/installs/${seg(id)}/update`),
+    mutationFn: (toLibrary: boolean) => api.post(`/installs/${seg(id)}/update`, toLibrary ? { to_library: true } : undefined),
     onSuccess: () => {
       toast.success("Updating. This can take a few minutes.");
       void qc.invalidateQueries({ queryKey: ["install", id] });
@@ -90,7 +90,7 @@ export function EngineDetailPage({ id }: { id: string }) {
             <h1 className="text-xl font-semibold tracking-tight">{i.name}</h1>
             <InstallStatus status={i.status} />
             <Badge>{i.kind === "service" ? "Service" : "Runner"}</Badge>
-            {i.update_available ? <Badge tone="accent">Update available{i.latest_version ? ` (v${i.latest_version})` : ""}</Badge> : null}
+            {i.update_available ? <Badge tone="accent">{i.update_from === "library" ? "Your recipe was edited" : "Update available"}{i.latest_version ? ` (v${i.latest_version})` : ""}</Badge> : null}
           </div>
           <p className="mt-1 text-[13px] text-muted">
             {i.recipe_id} · version {i.recipe_version} · installed {timeAgo(i.created_at)}
@@ -114,13 +114,17 @@ export function EngineDetailPage({ id }: { id: string }) {
               <Confirm
                 trigger={
                   <Button variant="outline" disabled={busy || live.length > 0} loading={update.isPending}>
-                    <RefreshCw /> Update
+                    <RefreshCw /> {i.update_from === "library" ? "Update to the edited recipe" : "Update"}
                   </Button>
                 }
-                title={`Update ${i.name}?`}
-                description="llbox fetches the newest version and rebuilds it if needed. It can take several minutes. Models and settings are kept."
+                title={i.update_from === "library" ? `Update ${i.name} to your edited recipe?` : `Update ${i.name}?`}
+                description={
+                  i.update_from === "library"
+                    ? `This engine was installed from one of your shared recipes, and that recipe has been edited since (version ${i.recipe_version} to ${i.latest_version ?? "newer"}). llbox switches this engine to the edited recipe and rebuilds it. It can take several minutes. Models and settings are kept.`
+                    : "llbox fetches the newest version and rebuilds it if needed. It can take several minutes. Models and settings are kept."
+                }
                 confirmLabel="Update"
-                onConfirm={() => update.mutateAsync().catch(() => undefined)}
+                onConfirm={() => update.mutateAsync(i.update_from === "library").catch(() => undefined)}
               />
               <Confirm
                 trigger={

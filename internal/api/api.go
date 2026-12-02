@@ -29,6 +29,7 @@ import (
 	"github.com/amenyxia/llbox/internal/history"
 	"github.com/amenyxia/llbox/internal/httpx"
 	"github.com/amenyxia/llbox/internal/installer"
+	"github.com/amenyxia/llbox/internal/library"
 	"github.com/amenyxia/llbox/internal/loader"
 	"github.com/amenyxia/llbox/internal/models"
 	"github.com/amenyxia/llbox/internal/panel"
@@ -117,6 +118,11 @@ type Deps struct {
 	Fetcher      catalog.Fetcher // safe fetcher for URL imports and catalog URL validation
 	Remote       *catalog.Remote
 	SaveCatalogs func(ctx context.Context, urls []string) error
+
+	// Phase 19: the shared library (recipe book and .ini files). Optional;
+	// LibraryOn says whether this computer has one (a worker doesn't).
+	Library   *library.Store
+	LibraryOn func() bool
 
 	// Phase 12: web access mode (config ui.mode). Optional.
 	UIMode    func() string
@@ -466,6 +472,7 @@ func (a *API) routes() {
 	a.actionRoutes()
 	a.meshRoutes()
 	a.shareRoutes()
+	a.libraryRoutes()
 
 	a.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusNotFound, "not_found", "no such endpoint")

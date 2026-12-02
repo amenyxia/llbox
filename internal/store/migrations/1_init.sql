@@ -294,6 +294,24 @@ CREATE TABLE mesh_records (
 );
 CREATE INDEX mesh_records_seq ON mesh_records(seq);
 
+-- The shared library (DESIGN §15): recipe files and .ini files every member
+-- holds a copy of. Each row replicates as a mesh_record ("library_recipe",
+-- "library_ini"); deleting one leaves a tombstone there, not here.
+CREATE TABLE library_recipes (
+    id         TEXT PRIMARY KEY,                -- the recipe's own id
+    yaml       TEXT NOT NULL,
+    source     TEXT NOT NULL,                   -- written | file | url
+    origin     TEXT NOT NULL DEFAULT '',        -- the address it was imported from
+    updated_by TEXT NOT NULL DEFAULT '',        -- the person who last saved it
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE library_ini (
+    name       TEXT PRIMARY KEY,
+    text       TEXT NOT NULL,
+    updated_by TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL
+);
+
 -- Usage counters of every node (G-counter shards): each node only ever
 -- increases its own; merging takes the max. This node mirrors its own rows
 -- here too, so it can hand them on, and re-serves the rows it holds for every

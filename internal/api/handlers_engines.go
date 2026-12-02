@@ -86,6 +86,14 @@ func (a *API) listRecipes(w http.ResponseWriter, r *http.Request, _ *auth.Princi
 	if a.d.Remote != nil {
 		list = append(list, a.d.Remote.Entries(r.Context())...)
 	}
+	if a.libraryOn() {
+		if book, err := a.d.Library.Recipes(r.Context()); err == nil {
+			for _, b := range book {
+				list = append(list, catalog.Entry{ID: b.ID, Name: b.Name, Version: b.Version, Kind: b.Kind,
+					Description: b.Description, Homepage: b.Homepage, Source: "library"})
+			}
+		}
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"recipes": list})
 }
 
@@ -119,6 +127,7 @@ type recipeRefInput struct {
 	RecipeID string         `json:"recipe_id"`
 	Source   string         `json:"source"`  // YAML of an imported recipe
 	Catalog  string         `json:"catalog"` // with recipe_id: install it from this remote catalog
+	Library  string         `json:"library"` // a recipe in the shared library (its id)
 	Inputs   map[string]any `json:"inputs"`
 }
 
@@ -196,7 +205,35 @@ func (a *API) updateInstall(w http.ResponseWriter, r *http.Request, _ *auth.Prin
 		httpx.WriteError(w, http.StatusConflict, "running", "stop the running instance before updating")
 		return
 	}
-	task, err := a.d.Installer.Update(r.Context(), r.PathValue("id"))
+	// {"to_library": true} updates to the edited recipe in the shared library
+	// that this install was made from, not just re-runs its own copy.
+	var in struct {
+		ToLibrary bool `json:"to_library"`
+	}
+	if r.ContentLength != 0 {
+		if httpx.DecodeJSON(w, r, &in, maxBody) != nil {
+			return
+		}
+	}
+	var src []byte
+	if in.ToLibrary {
+		inst, err := a.d.Installer.Get(r.Context(), r.PathValue("id"))
+		if err != nil {
+			a.writeEngineErr(w, err)
+			return
+		}
+		if inst.Lock.Library == "" || !a.libraryOn() {
+			httpx.WriteError(w, http.StatusBadRequest, "invalid", "this wasn't installed from a recipe in the shared library")
+			return
+		}
+		rec, err := a.d.Library.Recipe(r.Context(), inst.Lock.Library)
+		if err != nil {
+			a.writeLibraryErr(w, err)
+			return
+		}
+		src = []byte(rec.YAML)
+	}
+	task, err := a.d.Installer.UpdateTo(r.Context(), r.PathValue("id"), src)
 	if err != nil {
 		a.writeEngineErr(w, err)
 		return

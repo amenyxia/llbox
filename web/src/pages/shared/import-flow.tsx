@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { ArrowRight, FileUp, Search } from "lucide-react";
-import { api, errorMessage } from "@/lib/api";
+import { ArrowRight, FileUp, Search, Share2 } from "lucide-react";
+import { ApiError, api, errorMessage } from "@/lib/api";
+import { toast } from "sonner";
+import { useCan } from "@/lib/auth";
 import { useInstalls } from "@/lib/queries";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -11,6 +13,7 @@ import { Select } from "@/components/ui/select";
 import { InstallDialog, type RecipeRef } from "../catalog/install-dialog";
 import { Notes } from "./copy";
 import { ModelImportPanel, type Bundle } from "./model-import";
+import { useSaveRecipe, yamlField } from "../catalog/library";
 
 type Resolved = { bundle: Bundle; notes: string[]; preview: { name: string; version: string; kind: string } | null; preview_error?: string; origin?: string };
 
@@ -46,13 +49,27 @@ function Body({ engineId, initialInput, onClose, onInstall }: { engineId?: strin
   const installs = useInstalls().data;
   const engines = useMemo(() => (installs ?? []).filter((i) => i.kind === "runner" && i.status === "ready"), [installs]);
   const [engine, setEngine] = useState(engineId ?? "");
+  const [fromFile, setFromFile] = useState(false);
+  const canManage = useCan("installs.manage");
+  const keep = useSaveRecipe();
   const engineSel = engine || (engines.length === 1 ? engines[0].id : "");
   const resolve = useMutation({ mutationFn: () => api.post<Resolved>("/import/resolve", { input: input.trim() }) });
   const r = resolve.data;
   const hasModels = (r?.bundle.models?.length ?? 0) > 0;
+  const recipeId = r?.bundle.recipe ? yamlField(r.bundle.recipe, "id") : "";
+  const exists = keep.error instanceof ApiError && keep.error.status === 409;
+  const addToLibrary = () => {
+    if (!r?.bundle.recipe) return;
+    const origin = r.origin && /^https?:\/\//.test(r.origin) ? r.origin : undefined;
+    keep.mutate(
+      { id: exists ? recipeId : undefined, yaml: r.bundle.recipe, source: origin ? "url" : fromFile ? "file" : "written", origin },
+      { onSuccess: () => toast.success("Added to your recipes", { description: "It's now on all your computers. Find it on the Catalog page." }) },
+    );
+  };
 
   useEffect(() => {
     resolve.reset();
+    keep.reset();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [input]);
 
@@ -64,6 +81,11 @@ function Body({ engineId, initialInput, onClose, onInstall }: { engineId?: strin
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>{r && !r.bundle.recipe ? "Close" : "Cancel"}</Button>
+          {r?.bundle.recipe && canManage && !keep.isSuccess ? (
+            <Button variant="outline" loading={keep.isPending} onClick={addToLibrary}>
+              <Share2 /> {exists ? "Replace the one you have" : "Add to your recipes"}
+            </Button>
+          ) : null}
           {r?.bundle.recipe ? (
             <Button variant="primary" onClick={() => onInstall({ source: r.bundle.recipe, bundle: r.bundle })}>
               Review and install <ArrowRight />
@@ -100,11 +122,20 @@ function Body({ engineId, initialInput, onClose, onInstall }: { engineId?: strin
             aria-label="File to import"
             onChange={async (e) => {
               const f = e.target.files?.[0];
-              if (f) setInput(await f.text());
+              if (f) {
+                setInput(await f.text());
+                setFromFile(true);
+              }
               e.target.value = "";
             }}
           />
         </div>
+        {keep.isError ? (
+          <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] break-words whitespace-pre-wrap text-bad">
+            {exists ? `You already have a recipe called "${recipeId}" in your recipes. Replace it with this one?` : errorMessage(keep.error)}
+          </p>
+        ) : null}
+        {keep.isSuccess ? <p className="rounded-lg bg-ok-soft px-3 py-2 text-[13px] text-ok">Added to your recipes on all your computers.</p> : null}
         {resolve.isError ? <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(resolve.error)}</p> : null}
         {r ? (
           <div className="space-y-3 animate-in">

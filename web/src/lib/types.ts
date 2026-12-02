@@ -84,7 +84,7 @@ export type Install = {
   id: string;
   recipe_id: string;
   recipe_version: string;
-  recipe_source: "builtin" | "import";
+  recipe_source: "builtin" | "import" | "catalog" | "library";
   name: string;
   kind: "runner" | "service";
   inputs: Record<string, unknown>;
@@ -94,6 +94,8 @@ export type Install = {
   task_id?: string;
   update_available?: boolean;
   latest_version?: string;
+  /** "library": the newer recipe is an edit in the shared library. */
+  update_from?: string;
   created_at: string;
   updated_at: string;
 };
@@ -216,7 +218,7 @@ export type Recipe = {
   kind: "runner" | "service";
   description: string;
   homepage?: string;
-  /** "builtin" or the name of the catalog it comes from. */
+  /** "builtin", "library" (your shared recipes) or the name of the catalog it comes from. */
   source: string;
   catalog_url?: string;
   recipe_url?: string;

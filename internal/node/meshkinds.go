@@ -9,6 +9,7 @@ import (
 
 	"github.com/amenyxia/llbox/internal/catalog"
 	"github.com/amenyxia/llbox/internal/config"
+	"github.com/amenyxia/llbox/internal/library"
 	"github.com/amenyxia/llbox/internal/share"
 	"github.com/amenyxia/llbox/internal/store"
 )
@@ -193,6 +194,66 @@ func (n *Node) meshKinds() []*sqlKind {
 					secret_hint = excluded.secret_hint, owner_id = excluded.owner_id, grants = excluded.grants,
 					allow_cidrs = excluded.allow_cidrs, expires_at = excluded.expires_at, revoked_at = excluded.revoked_at`,
 					id, string(d))
+				return err
+			},
+		},
+		{
+			name: library.KindRecipe, db: db,
+			list: `SELECT id FROM library_recipes`,
+			snap: `SELECT json_object('yaml', yaml, 'source', source, 'origin', origin,
+				'updated_by', updated_by, 'updated_at', updated_at) FROM library_recipes WHERE id = ?`,
+			apply: func(ctx context.Context, tx *sql.Tx, id string, d json.RawMessage, deleted bool) error {
+				if deleted {
+					_, err := tx.ExecContext(ctx, `DELETE FROM library_recipes WHERE id = ?`, id)
+					return err
+				}
+				var r struct {
+					YAML      string `json:"yaml"`
+					Source    string `json:"source"`
+					Origin    string `json:"origin"`
+					UpdatedBy string `json:"updated_by"`
+					UpdatedAt int64  `json:"updated_at"`
+				}
+				if err := json.Unmarshal(d, &r); err != nil {
+					return err
+				}
+				// The recipe isn't parsed here: a newer computer may know
+				// fields this one doesn't, and it must keep them. Only its
+				// size is checked.
+				if r.YAML == "" || len(r.YAML) > library.MaxFileBytes {
+					return errors.New("unusable library recipe")
+				}
+				_, err := tx.ExecContext(ctx, `INSERT INTO library_recipes (id, yaml, source, origin, updated_by, updated_at)
+					VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET yaml = excluded.yaml, source = excluded.source,
+					origin = excluded.origin, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+					id, r.YAML, r.Source, r.Origin, r.UpdatedBy, r.UpdatedAt)
+				return err
+			},
+		},
+		{
+			name: library.KindINI, db: db,
+			list: `SELECT name FROM library_ini`,
+			snap: `SELECT json_object('text', text, 'updated_by', updated_by, 'updated_at', updated_at)
+				FROM library_ini WHERE name = ?`,
+			apply: func(ctx context.Context, tx *sql.Tx, id string, d json.RawMessage, deleted bool) error {
+				if deleted {
+					_, err := tx.ExecContext(ctx, `DELETE FROM library_ini WHERE name = ?`, id)
+					return err
+				}
+				var r struct {
+					Text      string `json:"text"`
+					UpdatedBy string `json:"updated_by"`
+					UpdatedAt int64  `json:"updated_at"`
+				}
+				if err := json.Unmarshal(d, &r); err != nil {
+					return err
+				}
+				if !library.ValidName(id) || r.Text == "" || len(r.Text) > library.MaxFileBytes {
+					return errors.New("unusable library .ini file")
+				}
+				_, err := tx.ExecContext(ctx, `INSERT INTO library_ini (name, text, updated_by, updated_at) VALUES (?,?,?,?)
+					ON CONFLICT(name) DO UPDATE SET text = excluded.text, updated_by = excluded.updated_by,
+					updated_at = excluded.updated_at`, id, r.Text, r.UpdatedBy, r.UpdatedAt)
 				return err
 			},
 		},

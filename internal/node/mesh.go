@@ -19,6 +19,7 @@ import (
 	"github.com/amenyxia/llbox/internal/auth"
 	"github.com/amenyxia/llbox/internal/gateway"
 	"github.com/amenyxia/llbox/internal/httpx"
+	"github.com/amenyxia/llbox/internal/library"
 	"github.com/amenyxia/llbox/internal/mesh"
 	"github.com/amenyxia/llbox/internal/usage"
 )
@@ -52,6 +53,7 @@ func (n *Node) openMesh() error {
 			n.Log.Warn("mesh: capture", "kind", kind, "id", id, "err", err)
 		}
 	}
+	n.library.OnChange = capture
 	n.auth.SetOnChange(func(kind, id string) {
 		capture(kind, id)
 		if kind == "account" {
@@ -74,6 +76,8 @@ func (n *Node) meshChanged(kind string) {
 		n.events.Publish("keys.changed", map[string]string{"kind": kind})
 	case "peer":
 		n.events.Publish("mesh.changed", nil)
+	case library.KindRecipe, library.KindINI:
+		n.events.Publish("library.changed", map[string]string{"kind": kind})
 	}
 }
 

@@ -869,7 +869,7 @@ Every piece of data falls in exactly one class:
 
 | Class | Data | Mechanism |
 |---|---|---|
-| **Shared library** (replicated, any member edits) | recipe files (the recipe book), `.ini` files | One copy for the whole group: adding, editing or deleting a recipe or `.ini` file on one computer does it on all. Using them stays per computer: engines are installed per computer, and a computer gets models from an `.ini` by importing it (re-importing applies later edits). Workers get what members send with their management calls, never the library. |
+| **Shared library** (replicated, any member edits) | recipe files in the recipe book (`library_recipe`: id, YAML, source written/file/url, who and when), `.ini` files (`library_ini`: name, text, who and when) | One copy for the whole group: adding, editing or deleting one on one computer does it on all (the delete is a tombstone). Recipes from the built-in list and remote catalogs are *not* copied in (catalog URLs replicate already); recipes imported before the library existed are added once at the first start. The YAML must parse as a recipe and keep its id, and can't reuse a built-in's id; each file is at most 256 KB, 500 recipes and 500 `.ini` files, 4 MB per kind in all. Writing needs `installs.manage` (recipes) or `models.edit` (`.ini`), reading `installs.read` / `models.read`; the API is `/api/v2/library/recipes` and `/library/ini`, never forwarded to another computer. Using them stays per computer: engines are installed per computer from a book recipe like any other (an install keeps its own exact copy; when the book's copy differs it shows "Your recipe was edited" and can be updated to it), and a computer gets models from an `.ini` by importing it (the import dialog's choice: keep existing models, or update them). Workers hold no library and never receive it: members send the recipe text with install calls and a worker's own records of these kinds are ignored. |
 | **Node-local, backed up** | model settings (models, profiles/layers), installed engines' install choices, actions, panel overlays, rules & groups, the node's config.yaml (minus secrets) | Owned and used only by that node. A copy is kept by every member (see *Backups*) so a dead drive loses nothing. Viewing/editing = forwarded as below. |
 | **Node-local** (never copied) | installs themselves (binaries, venvs), model files, tasks, logs, request history, raw metrics, secrets, sessions | Owned by that node. Viewing/editing another node = the API call is forwarded to it over the mesh with your identity; *that* node authorizes it. |
 | **Advertised** (one writer: the node itself) | liveness, route table entries (§8) + load state, hardware summary, live GPU/queue stats | Each node publishes a versioned **descriptor**. Peers hold a long-lived stream to each other (live deltas + heartbeat); a full re-fetch on reconnect or version gap. Replaces ping polling. |
@@ -1160,7 +1160,7 @@ Generic importers only:
     replicated per-account UI preferences and last state (resume on another
     computer).
 19. **Joining, shared library and backups:** shared recipe book and `.ini`
-    files; `llbox join <code>` for members and workers,
+    files (built, 19a); `llbox join <code>` for members and workers,
     per-node config backups kept by every member, "Replace this computer"
     restore.
 

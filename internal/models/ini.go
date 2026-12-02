@@ -459,3 +459,21 @@ func (s *Store) ExportINI(ctx context.Context, installID string, paths *Paths) (
 	}
 	return b.Bytes(), nil
 }
+
+// CheckINI reads a models.ini without importing it: the ids of the models it
+// describes (the "[*]" and "[family.x]" sections aren't models) and anything
+// in it that would be skipped.
+func CheckINI(data []byte) (ids []string, warnings []string) {
+	secs, warns := parseINI(data)
+	ids = []string{}
+	for _, sec := range secs {
+		switch {
+		case sec.name == "*" || strings.HasPrefix(sec.name, "family."):
+		case ValidID(sec.name):
+			ids = append(ids, sec.name)
+		default:
+			warns = append(warns, fmt.Sprintf("line %d: invalid model id [%s] skipped", sec.line, sec.name))
+		}
+	}
+	return ids, warns
+}

@@ -40,14 +40,34 @@ func (s *syncBuf) String() string {
 
 var setupCodeRE = regexp.MustCompile(`\b[0-9A-Z]{4}(?:-[0-9A-Z]{4}){3}\b`)
 
+// handedOut remembers every address freeAddr returned in this process. The
+// port is free only until the listener is closed, so without this two
+// callers (the llbox and gateway ports of one node, or of two nodes that
+// have not started yet) could be given the same one.
+var (
+	handedOutMu sync.Mutex
+	handedOut   = map[string]bool{}
+)
+
 func freeAddr(t *testing.T) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for range 100 {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		addr := ln.Addr().String()
+		ln.Close()
+		handedOutMu.Lock()
+		taken := handedOut[addr]
+		handedOut[addr] = true
+		handedOutMu.Unlock()
+		if !taken {
+			return addr
+		}
 	}
-	defer ln.Close()
-	return ln.Addr().String()
+	t.Fatal("no free port that was not already handed out")
+	return ""
 }
 
 // writeConfig writes config.yaml with a free port pair plus extra YAML.

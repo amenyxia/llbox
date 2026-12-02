@@ -4,11 +4,13 @@ import { FileUp } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
 import { useInstalls } from "@/lib/queries";
+import { cn } from "@/lib/utils";
+import { nameOk, useLibraryIni } from "./library";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CodeEditor } from "@/components/code-editor";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
-import { Field } from "@/components/ui/input";
+import { Field, Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 
@@ -37,24 +39,45 @@ function DownloadAll({ ids }: { ids: string[] }) {
   );
 }
 
-export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
+/**
+ * Import a models.ini on this computer. `initial` opens it with a file from the
+ * shared library ready to go; otherwise the text can be pasted or loaded, and
+ * a copy can be kept in the shared library.
+ */
+export function ImportDialog({
+  open,
+  onOpenChange,
+  initial,
+}: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  initial?: { name: string; text: string } | null;
+}) {
   const installs = useInstalls();
   const runners = useMemo(() => (installs.data ?? []).filter((i) => i.kind === "runner"), [installs.data]);
   const qc = useQueryClient();
   const [install, setInstall] = useState("");
   const [text, setText] = useState("");
   const [replace, setReplace] = useState(false);
+  const [keep, setKeep] = useState(true);
+  const [libName, setLibName] = useState("models");
+  const [nameTouched, setNameTouched] = useState(false);
   const [result, setResult] = useState<ImportResult | null>(null);
+  const library = useLibraryIni();
+  const taken = (library.data ?? []).some((f) => f.name === libName);
   const fileRef = useRef<HTMLInputElement>(null);
   const installId = install || (runners.length === 1 ? runners[0].id : "");
 
   useEffect(() => {
     if (open) {
-      setText("");
+      setText(initial?.text ?? "");
       setResult(null);
       setReplace(false);
+      setKeep(true);
+      setLibName(initial?.name ?? "models");
+      setNameTouched(false);
     }
-  }, [open]);
+  }, [open, initial]);
 
   const run = useMutation({
     mutationFn: () => api.post<ImportResult>(`/installs/${seg(installId)}/models.ini`, { ini: text, replace }),
@@ -62,6 +85,15 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
       setResult(r);
       qc.invalidateQueries({ queryKey: ["models"] });
       toast.success(`Imported: ${r.created.length} new, ${r.updated.length} updated`);
+      if (keep && !initial) {
+        api
+          .put(`/library/ini/${seg(libName)}`, { text })
+          .then(() => {
+            toast.success("Kept in the shared library", { description: "Your other computers can import it too." });
+            void qc.invalidateQueries({ queryKey: ["library"] });
+          })
+          .catch((e) => toast.error("Imported, but not saved to the shared library", { description: errorMessage(e) }));
+      }
     },
     onError: (e) => toast.error("Import failed", { description: errorMessage(e) }),
   });
@@ -70,14 +102,18 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         wide
-        title="Import models.ini"
-        description="Paste (or load) a llama.cpp router-mode models.ini. Each [section] becomes a model, with its settings. Files can be paths in your models folder or Hugging Face references (model = hf://org/repo/file.gguf, or hf-repo = org/repo:Q4_K_M); nothing is downloaded until you ask."
+        title={initial ? `Import ${initial.name}` : "Import models.ini"}
+        description={
+          initial
+            ? "From the shared library. Each [section] becomes a model on this computer, with its settings. Files that are Hugging Face references aren't downloaded until you ask."
+            : "Paste (or load) a llama.cpp router-mode models.ini. Each [section] becomes a model, with its settings. Files can be paths in your models folder or Hugging Face references (model = hf://org/repo/file.gguf, or hf-repo = org/repo:Q4_K_M); nothing is downloaded until you ask."
+        }
         footer={
           <>
             <Button variant="ghost" onClick={() => onOpenChange(false)}>
               {result ? "Close" : "Cancel"}
             </Button>
-            <Button variant="primary" loading={run.isPending} disabled={!installId || !text.trim()} onClick={() => run.mutate()}>
+            <Button variant="primary" loading={run.isPending} disabled={!installId || !text.trim() || (keep && !initial && !nameOk(libName))} onClick={() => run.mutate()}>
               Import
             </Button>
           </>
@@ -100,20 +136,62 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
                 aria-label="models.ini file"
                 onChange={async (e) => {
                   const f = e.target.files?.[0];
-                  if (f) setText(await f.text());
+                  if (f) {
+                    setText(await f.text());
+                    const base = f.name.replace(/\.ini$/i, "");
+                    if (!nameTouched && nameOk(base)) setLibName(base);
+                  }
                   e.target.value = "";
                 }}
               />
             </div>
             <CodeEditor language="text" value={text} onChange={setText} minHeight={220} />
           </div>
-          <label className="flex items-start gap-3 text-[13px]">
-            <Switch checked={replace} onChange={setReplace} label="Replace existing models" />
-            <span>
-              <span className="font-medium">Replace existing models</span>
-              <span className="block text-muted">Off: models that already exist are left as they are and only new ones are added. On: existing models with the same name are overwritten by the file.</span>
-            </span>
-          </label>
+          <fieldset className="space-y-1.5">
+            <legend className="text-[13px] font-medium">Models that already exist on this computer</legend>
+            <div role="group" className="inline-flex max-w-full flex-wrap rounded-lg border border-line bg-surface p-0.5">
+              {[
+                { v: false, label: "Keep them as they are" },
+                { v: true, label: "Update them from this file" },
+              ].map((o) => (
+                <button
+                  key={String(o.v)}
+                  type="button"
+                  aria-pressed={replace === o.v}
+                  onClick={() => setReplace(o.v)}
+                  className={cn("h-7 rounded-md px-2.5 text-[13px] font-medium transition-colors", replace === o.v ? "bg-raised text-fg" : "text-muted hover:text-fg")}
+                >
+                  {o.label}
+                </button>
+              ))}
+            </div>
+            <p className="text-xs leading-relaxed text-muted">
+              {replace
+                ? "A model with the same name here gets this file's files and settings. Other models aren't touched."
+                : "Only models that aren't here yet are added. The ones you already have are left alone."}
+            </p>
+          </fieldset>
+          {!initial ? (
+            <div className="space-y-2">
+              <label className="flex items-start gap-3 text-[13px]">
+                <Switch checked={keep} onChange={setKeep} label="Keep a copy in the shared library" />
+                <span>
+                  <span className="font-medium">Keep a copy in the shared library</span>
+                  <span className="block text-muted">Your other computers can import it from the Models page. Editing it there changes it everywhere.</span>
+                </span>
+              </label>
+              {keep ? (
+                <Field
+                  label="Name in the library"
+                  htmlFor="library-name"
+                  error={nameOk(libName) ? undefined : "Use letters, digits, spaces and . _ - ( ) +"}
+                  help={taken ? "There's already a file with this name. Importing replaces it in the library." : undefined}
+                >
+                  <Input id="library-name" value={libName} onChange={(e) => { setLibName(e.target.value); setNameTouched(true); }} maxLength={80} autoComplete="off" />
+                </Field>
+              ) : null}
+            </div>
+          ) : null}
           {result ? (
             <div className="space-y-2 rounded-xl border border-line bg-raised/60 p-3 text-[13px] animate-in">
               <div className="flex flex-wrap gap-1.5">

@@ -59,10 +59,14 @@ type Lock struct {
 	// Catalog and CatalogSHA256 record where a catalog install came from
 	// (index URL and the recipe file's sha256) so "update available" can
 	// compare against the catalog's current version.
-	Catalog       string        `json:"catalog,omitempty"`
-	CatalogSHA256 string        `json:"catalog_sha256,omitempty"`
-	Facts         FactsSnapshot `json:"facts"`
-	At            time.Time     `json:"at"`
+	Catalog       string `json:"catalog,omitempty"`
+	CatalogSHA256 string `json:"catalog_sha256,omitempty"`
+	// Library is the id of the shared-library recipe this install was made
+	// from (source "library"); the install keeps its own exact copy, and
+	// "update available" compares that with the book's current one.
+	Library string        `json:"library,omitempty"`
+	Facts   FactsSnapshot `json:"facts"`
+	At      time.Time     `json:"at"`
 }
 
 // FactsSnapshot is the subset of hardware facts that shaped the build.
@@ -79,7 +83,7 @@ type Install struct {
 	RecipeID      string         `json:"recipe_id"`
 	RecipeVersion string         `json:"recipe_version"`
 	RecipeHash    string         `json:"recipe_hash"`
-	RecipeSource  string         `json:"recipe_source"` // builtin | import | catalog
+	RecipeSource  string         `json:"recipe_source"` // builtin | import | catalog | library
 	Name          string         `json:"name"`
 	Kind          string         `json:"kind"`
 	Inputs        map[string]any `json:"inputs"`
@@ -106,6 +110,9 @@ type Ref struct {
 	// recorded as source "catalog" instead of "import".
 	Catalog       string
 	CatalogSHA256 string
+	// Library marks Source as a recipe from the shared library (its id):
+	// the install is recorded as source "library".
+	Library string
 }
 
 // Publisher receives install events.
@@ -162,8 +169,11 @@ func (s *Service) resolveRef(ref Ref) (*recipe.Recipe, string, error) {
 			return nil, "", errors.New("recipe is larger than 1 MiB")
 		}
 		r, err := recipe.Parse(ref.Source)
-		if ref.Catalog != "" {
+		switch {
+		case ref.Catalog != "":
 			return r, "catalog", err
+		case ref.Library != "":
+			return r, "library", err
 		}
 		return r, "import", err
 	default:
@@ -274,7 +284,7 @@ func (s *Service) Start(ctx context.Context, ref Ref, given map[string]any, id s
 		defer s.release(id)
 		lock, err := s.build(run, r, plan, values, dir, false, nil)
 		if lock != nil {
-			lock.Catalog, lock.CatalogSHA256 = ref.Catalog, ref.CatalogSHA256
+			lock.Catalog, lock.CatalogSHA256, lock.Library = ref.Catalog, ref.CatalogSHA256, ref.Library
 		}
 		return s.finish(id, lock, err)
 	})
@@ -287,30 +297,61 @@ func (s *Service) Start(ctx context.Context, ref Ref, given map[string]any, id s
 // Update re-runs the recipe's update steps (pulling sources if asked) with
 // the install's recorded inputs and recipe.
 func (s *Service) Update(ctx context.Context, id string) (*tasks.Task, error) {
+	return s.UpdateTo(ctx, id, nil)
+}
+
+// UpdateTo is Update with a newer version of the install's recipe: src is
+// the recipe's YAML (it must have the same id). The install keeps its
+// settings; the new recipe replaces the recorded one, and its update steps
+// run. A recipe that can't be planned with the install's settings is
+// refused before anything changes.
+func (s *Service) UpdateTo(ctx context.Context, id string, src []byte) (*tasks.Task, error) {
 	in, err := s.Get(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	r, err := in.Recipe()
+	var r *recipe.Recipe
+	if src == nil {
+		r, err = in.Recipe()
+	} else {
+		r, err = recipe.Parse(src)
+		if err == nil && r.ID != in.RecipeID {
+			err = fmt.Errorf("that recipe is %q, this install is of %q", r.ID, in.RecipeID)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	inputs := in.Inputs
+	facts := s.d.Facts.Get(ctx)
+	if src != nil {
+		// New options of the edited recipe take their defaults.
+		if inputs, _, err = r.ResolveInputs(facts.Env(), in.Inputs); err != nil {
+			return nil, err
+		}
+	}
+	plan, err := r.Plan(facts.Env(), inputs, in.Dir)
 	if err != nil {
 		return nil, err
 	}
 	if !s.claim(id) {
 		return nil, ErrBusy
 	}
-	facts := s.d.Facts.Get(ctx)
-	plan, err := r.Plan(facts.Env(), in.Inputs, in.Dir)
-	if err != nil {
-		s.release(id)
-		return nil, err
+	if src != nil {
+		inputsJSON, _ := json.Marshal(inputs)
+		if _, err := s.d.DB.ExecContext(ctx, `UPDATE installs SET recipe_version=?, recipe_hash=?, recipe_yaml=?, kind=?, inputs=? WHERE id=?`,
+			r.Version, r.Hash(), string(r.Raw), r.Kind, string(inputsJSON), id); err != nil {
+			s.release(id)
+			return nil, err
+		}
 	}
 	s.setStatus(id, StatusUpdating, "")
 	prev := in.Lock
 	t := s.d.Tasks.Start("update", "Update "+r.Name, id, func(run *tasks.Run) error {
 		defer s.release(id)
-		lock, err := s.build(run, r, plan, in.Inputs, in.Dir, true, &prev)
+		lock, err := s.build(run, r, plan, inputs, in.Dir, true, &prev)
 		if lock != nil {
-			lock.Catalog, lock.CatalogSHA256 = prev.Catalog, prev.CatalogSHA256
+			lock.Catalog, lock.CatalogSHA256, lock.Library = prev.Catalog, prev.CatalogSHA256, prev.Library
 		}
 		return s.finish(id, lock, err)
 	})

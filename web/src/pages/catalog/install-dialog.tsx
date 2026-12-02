@@ -47,8 +47,8 @@ type Preview = {
   needs_confirm: boolean;
 };
 
-/** What to install: a built-in recipe id, a recipe from a remote catalog, or imported YAML (with the bundle it came in, if any). */
-export type RecipeRef = { recipeId?: string; source?: string; catalog?: string; bundle?: Bundle };
+/** What to install: a built-in recipe id, a recipe from a remote catalog, one of your shared recipes (library), or imported YAML (with the bundle it came in, if any). */
+export type RecipeRef = { recipeId?: string; source?: string; catalog?: string; library?: string; bundle?: Bundle };
 
 function useDebounced<T>(v: T, ms: number): T {
   const [d, setD] = useState(v);
@@ -81,8 +81,8 @@ function Flow({ recipe, onClose }: { recipe: RecipeRef; onClose: () => void }) {
   const debounced = useDebounced(given, 350);
 
   const q = useQuery({
-    queryKey: ["recipe-preview", recipe.recipeId ?? "", recipe.catalog ?? "", recipe.source ?? "", debounced],
-    queryFn: () => api.post<Preview>("/recipes/preview", { recipe_id: recipe.recipeId, catalog: recipe.catalog, source: recipe.source, inputs: debounced }),
+    queryKey: ["recipe-preview", recipe.recipeId ?? "", recipe.catalog ?? "", recipe.library ?? "", recipe.source ?? "", debounced],
+    queryFn: () => api.post<Preview>("/recipes/preview", { recipe_id: recipe.recipeId, catalog: recipe.catalog, library: recipe.library, source: recipe.source, inputs: debounced }),
     placeholderData: keepPreviousData,
     retry: false,
   });
@@ -105,6 +105,7 @@ function Flow({ recipe, onClose }: { recipe: RecipeRef; onClose: () => void }) {
       api.post<{ install: { id: string }; task?: { id: string } }>("/installs", {
         recipe_id: recipe.recipeId,
         catalog: recipe.catalog,
+        library: recipe.library,
         source: recipe.source,
         inputs: given,
         id,

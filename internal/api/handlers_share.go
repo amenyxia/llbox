@@ -15,6 +15,7 @@ import (
 	"github.com/amenyxia/llbox/internal/catalog"
 	"github.com/amenyxia/llbox/internal/httpx"
 	"github.com/amenyxia/llbox/internal/installer"
+	"github.com/amenyxia/llbox/internal/library"
 	"github.com/amenyxia/llbox/internal/models"
 	"github.com/amenyxia/llbox/internal/recipe"
 	"github.com/amenyxia/llbox/internal/share"
@@ -75,6 +76,22 @@ func (a *API) writeShareErr(w http.ResponseWriter, err error) {
 // resolveRef turns request input into an installer reference, fetching the
 // recipe from a remote catalog when asked.
 func (a *API) resolveRef(ctx context.Context, in recipeRefInput) (installer.Ref, error) {
+	if in.Library != "" {
+		if in.Catalog != "" || in.Source != "" || in.RecipeID != "" {
+			return installer.Ref{}, &share.Invalid{Msg: "give either a shared-library recipe, a catalog recipe or recipe source, not several"}
+		}
+		if !a.libraryOn() {
+			return installer.Ref{}, catalog.ErrNotFound
+		}
+		rec, err := a.d.Library.Recipe(ctx, in.Library)
+		if err != nil {
+			if errors.Is(err, library.ErrNotFound) {
+				return installer.Ref{}, catalog.ErrNotFound
+			}
+			return installer.Ref{}, err
+		}
+		return installer.Ref{Source: []byte(rec.YAML), Library: rec.ID}, nil
+	}
 	if in.Catalog == "" {
 		return in.ref(), nil
 	}
@@ -717,6 +734,9 @@ type installView struct {
 	installer.Install
 	UpdateAvailable bool   `json:"update_available"`
 	LatestVersion   string `json:"latest_version,omitempty"`
+	// UpdateFrom is "library" when the newer recipe is an edit in the shared
+	// library (update with {"to_library": true}).
+	UpdateFrom string `json:"update_from,omitempty"`
 }
 
 // withUpdates annotates installs whose source catalog has a newer version.
@@ -730,6 +750,13 @@ func (a *API) withUpdates(list []installer.Install) []installView {
 
 func (a *API) withUpdate(in installer.Install) installView {
 	v := installView{Install: in}
+	if in.Lock.Library != "" && a.libraryOn() {
+		// An edited recipe in the shared library: the install keeps its own
+		// exact copy until the person chooses to update.
+		if hash, ver, ok := a.d.Library.Hash(context.Background(), in.Lock.Library); ok && hash != in.RecipeHash {
+			v.UpdateAvailable, v.LatestVersion, v.UpdateFrom = true, ver, "library"
+		}
+	}
 	if a.d.Remote != nil && in.Lock.Catalog != "" {
 		if e, ok := a.d.Remote.Latest(in.Lock.Catalog, in.RecipeID); ok && catalog.CompareVersions(e.Version, in.RecipeVersion) > 0 {
 			v.UpdateAvailable, v.LatestVersion = true, e.Version

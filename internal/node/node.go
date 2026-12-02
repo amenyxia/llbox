@@ -37,6 +37,7 @@ import (
 	"github.com/amenyxia/llbox/internal/httpx"
 	"github.com/amenyxia/llbox/internal/installer"
 	"github.com/amenyxia/llbox/internal/instance"
+	"github.com/amenyxia/llbox/internal/library"
 	"github.com/amenyxia/llbox/internal/loader"
 	"github.com/amenyxia/llbox/internal/mesh"
 	"github.com/amenyxia/llbox/internal/models"
@@ -83,6 +84,7 @@ type Node struct {
 	shares    *share.Store
 	fetcher   *safefetch.Fetcher
 	remote    *catalog.Remote
+	library   *library.Store
 
 	mesh       *mesh.Mesh
 	meshRemote *meshRemote
@@ -207,6 +209,8 @@ func Open(ctx context.Context, dataDir, version string, stderr io.Writer) (*Node
 	}
 	n.loader.SetScheduler(n.sched)
 	n.meter = usage.NewMeter(n.db, nil)
+	n.library = library.New(n.db)
+	n.library.Reserved = func(id string) bool { _, err := n.catalog.Get(id); return err == nil }
 	if err := n.openMesh(); err != nil {
 		return nil, fmt.Errorf("mesh: %w", err)
 	}
@@ -323,6 +327,7 @@ func (n *Node) Start(ctx context.Context) error {
 	}
 
 	n.migrateSettings(ctx)
+	n.seedLibrary(ctx)
 	n.wg.Add(2)
 	go func() { defer n.wg.Done(); n.remote.Run(ctx) }()
 	go func() { defer n.wg.Done(); n.mesh.Run(ctx) }()
@@ -401,6 +406,8 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 		Fetcher:           n.fetcher,
 		Remote:            n.remote,
 		SaveCatalogs:      n.saveCatalogURLs,
+		Library:           n.library,
+		LibraryOn:         func() bool { return !n.mesh.IsWorker() },
 		UIMode:            n.UIMode,
 		SetUIMode:         n.SetUIMode,
 		SetMeshAddresses:  n.SetMeshAddresses,

@@ -64,6 +64,22 @@ reaching A.
 
 Linked computers share accounts, API keys and their limits, prices (Settings → Pricing), share links and the catalog list. They also share *numbers*: every computer keeps everyone's usage counts and hourly request summaries, so Access → Usage shows the whole group and still has a computer's numbers when it is offline ("offline — as of 2 hours ago"). Usage limits count all computers together. Raw request history, models, files and logs stay on the computer they belong to. A computer that is offline is listed with "Offline since …" and what it last said it had; llbox never sends requests to it based on that. Workers are different: they get and give no usage numbers, and the computer that served their traffic counts it.
 
+### Your recipes and .ini files are shared
+
+Recipes you write or import (**Catalog → New recipe**, or **Import → Add to
+your recipes**) and `models.ini` files you keep in the shared library
+(**Models → Import / export**, "Keep a copy in the shared library") are one
+copy for all your linked computers. Add, edit or delete one anywhere and it
+happens everywhere; they show under "Your recipes" on the Catalog and "Shared
+model files" on the Models page. Using them is still per computer: you
+install an engine from a recipe on each computer you want it on, and a
+computer gets models from a shared `.ini` by importing it there. An engine
+keeps the exact recipe it was installed from; when the shared recipe is
+edited, the engine shows "Your recipe was edited" and you choose when to
+update it. Workers don't get the library. Recipes from the built-in list and
+from catalogs aren't copied into it: they are available everywhere already.
+Each file can be up to 256 KB, with up to 500 recipes and 500 `.ini` files.
+
 ### Workers
 
 A **worker** is a machine you don't fully trust, such as a rented VPS or GPU

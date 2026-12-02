@@ -994,3 +994,42 @@ func TestParseStampNonCanonical(t *testing.T) {
 		}
 	}
 }
+
+// A sync batch stays within its byte budget (big library files), always
+// carries at least one record, and the cursor picks up where it stopped.
+func TestSinceBytes(t *testing.T) {
+	ctx := context.Background()
+	n := newTestNode(t, "alpha")
+	var recs []Record
+	for i, size := range []int{300, 300, 300, 5000, 10} {
+		recs = append(recs, Record{Kind: "note", ID: string(rune('a' + i)), HLC: stamp(int64(100+i), 0), Origin: "m",
+			Data: json.RawMessage(`"` + strings.Repeat("x", size) + `"`)})
+	}
+	if _, err := n.m.Records.Merge(ctx, recs); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	var since int64
+	batches := 0
+	for {
+		got, next, more, err := n.m.Records.SinceBytes(ctx, since, 100, 1000)
+		if err != nil || len(got) == 0 {
+			t.Fatalf("batch %d: %v %v", batches, got, err)
+		}
+		batches++
+		for _, r := range got {
+			ids = append(ids, r.ID)
+		}
+		since = next
+		if !more {
+			break
+		}
+	}
+	if strings.Join(ids, "") != "abcde" || batches != 3 { // abc | d (alone, over budget) | e
+		t.Fatalf("ids %v in %d batches", ids, batches)
+	}
+	all, _, more, _ := n.m.Records.SinceBytes(ctx, 0, 100, 0)
+	if len(all) != 5 || more {
+		t.Fatalf("no budget: %d %v", len(all), more)
+	}
+}
