@@ -18,6 +18,7 @@ done
 
 ldflags="-s -w -X main.version=$version"
 # The default remote catalog (the repository's catalog/index.yaml, served raw).
+LLBOX_CATALOG_URL="${LLBOX_CATALOG_URL-https://raw.githubusercontent.com/amenyxia/llbox/main/catalog/index.yaml}"
 if [ -n "${LLBOX_CATALOG_URL:-}" ]; then
   ldflags="$ldflags -X github.com/amenyxia/llbox/internal/catalog.defaultCatalog=$LLBOX_CATALOG_URL"
 fi

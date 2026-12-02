@@ -311,8 +311,9 @@ still online. A link someone sends you always opens where it points.
   Network (or `network.public_url` on the node people should fetch from).
 - **Catalogs:** a catalog is an `index.yaml` URL listing recipes (with
   sha256 pins). This repository's [`catalog/`](catalog/) is one; add
-  catalogs under Settings → Catalogs, or bake a default into your build with
-  `LLBOX_CATALOG_URL=… scripts/build.sh`.
+  catalogs under Settings → Catalogs. `scripts/build.sh` makes this
+  repository's catalog the default; `LLBOX_CATALOG_URL=… scripts/build.sh`
+  picks another (empty = none).
 
 ## Commands
 

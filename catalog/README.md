@@ -16,8 +16,10 @@ recipe it lists, checking the `sha256` pin.
   `go test ./internal/catalog` fails when this folder is out of date, and
   plans every recipe against Linux/NVIDIA, macOS and Windows machines.
 
-To make it the default for your builds, build with
-`LLBOX_CATALOG_URL=https://raw.githubusercontent.com/<owner>/<repo>/main/catalog/index.yaml scripts/build.sh`.
+`scripts/build.sh` makes it the default catalog of every build
+(`https://raw.githubusercontent.com/amenyxia/llbox/main/catalog/index.yaml`).
+Point a fork's builds at its own copy with `LLBOX_CATALOG_URL=… scripts/build.sh`,
+or build without one with `LLBOX_CATALOG_URL= scripts/build.sh`.
 Any node can also add catalogs under Settings → Catalogs.
 
 Unsloth Studio is marked `community`: it hasn't been run through a full

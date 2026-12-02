@@ -1259,4 +1259,4 @@ Generic importers only:
 
 ## 20. Open questions
 
-1. Default catalog repo URL (owner's GitHub).
+1. ~~Default catalog repo URL~~ — `https://raw.githubusercontent.com/amenyxia/llbox/main/catalog/index.yaml`, set by `scripts/build.sh` (resolved).
