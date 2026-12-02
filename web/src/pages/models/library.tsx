@@ -8,7 +8,7 @@ import { timeAgo } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { CodeEditor } from "@/components/code-editor";
+import { CheckedEditor } from "@/components/checked-editor";
 import { Confirm, Dialog, DialogContent } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/misc";
@@ -156,7 +156,7 @@ function EditDialog({ name, onClose }: { name: string; onClose: () => void }) {
         ) : !ready ? (
           <Skeleton className="h-60" />
         ) : (
-          <CodeEditor language="text" value={text} onChange={setText} readOnly={!canEdit} minHeight={260} />
+          <CheckedEditor kind="ini" language="text" value={text} onChange={setText} readOnly={!canEdit} minHeight={260} />
         )}
         {save.isError ? <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(save.error)}</p> : null}
       </div>

@@ -145,6 +145,14 @@ panels:                                       # install page layout (§6)
 - **Params catalog** gives friendly editing (label, help, unit, range,
   basic/advanced, group). `discover` parses `--help` so new upstream flags
   still appear (as advanced, raw).
+  After an install or update, and the first time the settings editor opens
+  without a cached result, llbox runs the engine's `--help` (a runner with a
+  params catalog gets `<program> --help`; `params.discover: [...]` says how
+  for anything else) inside the install folder, with a plain environment, a
+  30 s limit and a 2 MB output cap, parses it, and keeps the result on the
+  install, tagged with the program's sha256, so it is only redone when the
+  program changes. Flags the curated catalog doesn't cover are merged in as
+  advanced ones ("from the engine"), shown with the raw engine flags feature.
 
 ### 3.3 Hardware detection (`detect` facts, available in every expression)
 
@@ -1150,6 +1158,30 @@ actions & panel editing, raw engine flags.
   goes to `last` (replace); a deep link always wins; an `?on=` computer that is
   offline or gone is dropped; sign-in and setup pages are never saved. Node-local
   things (pinned panels) stay out of it.
+
+- **Problems at their line.** Wherever people edit YAML or an .ini (recipes,
+  the scheduling policy, models.ini import and the shared .ini files), the
+  editor checks the text a moment after typing stops with
+  `POST /api/v2/check/{recipe|ini|policy}` (nothing is saved, started or
+  imported; not recorded in request history) and marks each problem: a dot in
+  the gutter, an underline, the message on hover, and a list under the editor
+  that jumps to the line. Problems come back as `{line, column, severity,
+  message}`; a problem about the whole text has no line and shows in the list
+  only. Recipe and policy Save is held back while the text has errors.
+- **Removing an engine** (`DELETE /api/v2/installs/{id}`) says first what
+  goes (`GET .../removal`): it stops a running engine, deletes its folder (only
+  a direct child of the installs folder, never through a link), its panel
+  layout and saved panel data, its sudo approval and its install/update
+  history. Models that use it need an answer: `?models=delete` removes them
+  and their settings layers and profile; `?models=keep` leaves them, which
+  then say they need an engine. An install still being built is refused.
+  Model files on disk are never touched.
+- **Updating from a newer recipe.** An install made from your shared recipes
+  or a remote catalog shows when the recipe moved on; "Update to the newer
+  recipe" first shows the versions (old to new) and what differs (steps,
+  options, where it's fetched from, how it starts) from
+  `GET .../update-plan?to=library|catalog`, then applies it with
+  `POST .../update {"to_library"|"to_catalog": true}`.
 
 Light/dark themes, responsive down to phone width.
 

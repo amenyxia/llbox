@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,12 +36,18 @@ type remoteCatalog struct {
 	version string
 	badPin  bool
 	exe     string
+	// newInput adds an option to the recipe (what a newer version might do).
+	newInput bool
 }
 
 func (rc *remoteCatalog) recipe() string {
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
-	return strings.Replace(actionRecipe, `version: "1"`, `version: "`+rc.version+`"`, 1)
+	r := strings.Replace(actionRecipe, `version: "1"`, `version: "`+rc.version+`"`, 1)
+	if rc.newInput {
+		r = strings.Replace(r, "inputs:\n", "inputs:\n  turbo: { type: bool, label: Turbo mode, default: true }\n", 1)
+	}
+	return r
 }
 
 func newRemoteCatalog(t *testing.T) *remoteCatalog {
@@ -293,11 +300,13 @@ func TestShareLinks(t *testing.T) {
 		t.Errorf("html over max: %d %s", r.Status, r.Body)
 	}
 
-	// Expiry.
+	// Expiry: move the clock rather than sleeping.
+	var offset atomic.Int64
+	e.shares.SetClock(func() time.Time { return time.Now().Add(time.Duration(offset.Load())) })
 	_, link3 := create(owner, map[string]any{"install_id": "fakesvc", "expires_in": 1})
 	p3 := strings.TrimPrefix(link3, e.srv.URL)
 	anon.expect(anon.get(p3), 200, "")
-	time.Sleep(1100 * time.Millisecond)
+	offset.Store(int64(2 * time.Second)) // the link's one second is up
 	anon.expect(anon.get(p3), 410, "gone")
 
 	// Listing: owners see their own, settings.manage sees all; revoke rules.
@@ -628,6 +637,7 @@ func TestRemoteCatalogs(t *testing.T) {
 		Status          string
 		UpdateAvailable bool   `json:"update_available"`
 		LatestVersion   string `json:"latest_version"`
+		UpdateFrom      string `json:"update_from"`
 		Lock            struct {
 			Catalog       string
 			CatalogSHA256 string `json:"catalog_sha256"`
@@ -652,6 +662,46 @@ func TestRemoteCatalogs(t *testing.T) {
 	owner.get("/api/v2/installs/fakesvc").decode(t, &one)
 	if !one.UpdateAvailable {
 		t.Fatal("get install lacks update_available")
+	}
+
+	// Update to the catalog's newer recipe: the plan first, then the update.
+	e.remote.mu.Lock()
+	e.remote.newInput = true
+	e.remote.mu.Unlock()
+	owner.expect(owner.post("/api/v2/catalogs/refresh", nil), 200, "")
+	owner.get("/api/v2/installs/fakesvc").decode(t, &one)
+	if one.UpdateFrom != "catalog" {
+		t.Fatalf("update_from: %+v", one)
+	}
+	var up struct {
+		FromVersion string   `json:"from_version"`
+		ToVersion   string   `json:"to_version"`
+		Changes     []string `json:"changes"`
+		Blocked     string   `json:"blocked"`
+	}
+	r = owner.get("/api/v2/installs/fakesvc/update-plan?to=catalog")
+	owner.expect(r, 200, "")
+	r.decode(t, &up)
+	if up.FromVersion != "2026.1.1" || up.ToVersion != "2026.2.1" || up.Blocked != "" || len(up.Changes) != 1 || !strings.Contains(up.Changes[0], "Turbo mode") {
+		t.Fatalf("update plan: %s", r.Body)
+	}
+	owner.expect(owner.get("/api/v2/installs/fakesvc/update-plan?to=library"), 400, "invalid")
+	owner.expect(owner.get("/api/v2/installs/fakesvc/update-plan"), 400, "invalid")
+	owner.expect(owner.get("/api/v2/installs/nope/update-plan?to=catalog"), 404, "not_found")
+	owner.expect(owner.post("/api/v2/installs/fakesvc/update", map[string]any{"to_catalog": true, "to_library": true}), 400, "invalid")
+	r = owner.post("/api/v2/installs/fakesvc/update", map[string]any{"to_catalog": true})
+	owner.expect(r, 202, "")
+	var upd struct{ Task struct{ ID string } }
+	r.decode(t, &upd)
+	e.tm.Wait(upd.Task.ID)
+	owner.get("/api/v2/installs/fakesvc").decode(t, &one)
+	sum := sha256.Sum256([]byte(e.remote.recipe()))
+	if one.Status != "ready" || one.RecipeVersion != "2026.2.1" || one.UpdateAvailable || one.Lock.Catalog != cu || one.Lock.CatalogSHA256 != hex.EncodeToString(sum[:]) {
+		t.Fatalf("after the update: %+v", one)
+	}
+	r = owner.get("/api/v2/installs/fakesvc")
+	if !strings.Contains(string(r.Body), `"turbo":true`) {
+		t.Fatalf("the new option should take its default: %s", r.Body)
 	}
 
 	// A wrong sha256 pin is refused.

@@ -193,6 +193,7 @@ func (r *Recipe) Hash() string {
 // several of them with errors.Join; use errors.As or ParseErrors to inspect.
 type ParseError struct {
 	Line    int    // 1-based; 0 when unknown
+	Column  int    // 1-based; 0 when unknown
 	Field   string // dotted path, e.g. "install[1].run[2]"
 	Message string
 }

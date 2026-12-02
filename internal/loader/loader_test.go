@@ -10,7 +10,9 @@ import (
 
 	"github.com/amenyxia/llbox/internal/catalog"
 	"github.com/amenyxia/llbox/internal/files"
+	"github.com/amenyxia/llbox/internal/installer"
 	"github.com/amenyxia/llbox/internal/models"
+	"github.com/amenyxia/llbox/internal/params"
 	"github.com/amenyxia/llbox/internal/recipe"
 )
 
@@ -124,5 +126,14 @@ func TestSettingMacrosAndRelativePaths(t *testing.T) {
 	// Absolute paths still pass through untouched.
 	if got, _ := args(models.Effective{Key: "lora", Value: "/abs/l.gguf"}); got["lora"] != "/abs/l.gguf" {
 		t.Errorf("abs lora = %q", got["lora"])
+	}
+}
+
+// A model whose engine was removed says so, instead of "not found".
+func TestCatalogWithoutEngine(t *testing.T) {
+	l := New(Deps{Params: func(context.Context, string) (*params.Catalog, error) { return nil, installer.ErrNotFound }})
+	_, err := l.Catalog(context.Background(), "gone")
+	if !errors.Is(err, ErrNoEngine) || !strings.Contains(err.Error(), "gone") {
+		t.Fatalf("got %v", err)
 	}
 }

@@ -118,6 +118,7 @@ CREATE TABLE installs (
     error          TEXT NOT NULL DEFAULT '',
     dir            TEXT NOT NULL,
     task_id        TEXT NOT NULL DEFAULT '',    -- last install/update task
+    discovered     TEXT NOT NULL DEFAULT '',    -- JSON: settings found in the engine's --help (cached per binary)
     created_at     INTEGER NOT NULL,
     updated_at     INTEGER NOT NULL
 );

@@ -96,3 +96,31 @@ func (r *Recipe) HealthURL(env expr.Env) (string, int, error) {
 	}
 	return u, exp, nil
 }
+
+// DiscoverArgv returns the command that prints the engine's own list of
+// settings (its --help), and the environment the engine needs to run at all
+// (launch.env). A recipe says how with params.discover; a runner that has a
+// parameter catalog (hasCatalog, or params.catalog) gets "<its program>
+// --help". Anything else reports ok=false: there is nothing to discover. env
+// is the launch environment; port and model need not be real.
+func (r *Recipe) DiscoverArgv(env expr.Env, hasCatalog bool) (argv []string, environ map[string]string, ok bool, err error) {
+	declared := r.Params != nil && len(r.Params.Discover) > 0
+	if !declared && !(r.Kind == "runner" && (hasCatalog || (r.Params != nil && r.Params.Catalog != ""))) {
+		return nil, nil, false, nil
+	}
+	launch, environ, err := r.LaunchArgv(env, nil)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if declared {
+		argv, err = resolveArgs(r.Params.Discover, env)
+		if err != nil {
+			return nil, nil, false, fmt.Errorf("params.discover: %w", err)
+		}
+		if len(argv) == 0 {
+			return nil, nil, false, nil
+		}
+		return argv, environ, true, nil
+	}
+	return []string{launch[0], "--help"}, environ, true, nil
+}

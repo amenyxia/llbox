@@ -138,6 +138,8 @@ type Service struct {
 
 	mu   sync.Mutex
 	busy map[string]bool
+
+	discMu sync.Mutex // one --help at a time
 }
 
 // New creates the installer.
@@ -306,6 +308,16 @@ func (s *Service) Update(ctx context.Context, id string) (*tasks.Task, error) {
 // run. A recipe that can't be planned with the install's settings is
 // refused before anything changes.
 func (s *Service) UpdateTo(ctx context.Context, id string, src []byte) (*tasks.Task, error) {
+	return s.updateTo(ctx, id, src, nil)
+}
+
+// UpdateToCatalog is UpdateTo for the newer recipe of a remote catalog: the
+// install then records that recipe file's sha256 as the one it came from.
+func (s *Service) UpdateToCatalog(ctx context.Context, id string, src []byte, sha256 string) (*tasks.Task, error) {
+	return s.updateTo(ctx, id, src, func(l *Lock) { l.CatalogSHA256 = sha256 })
+}
+
+func (s *Service) updateTo(ctx context.Context, id string, src []byte, relock func(*Lock)) (*tasks.Task, error) {
 	in, err := s.Get(ctx, id)
 	if err != nil {
 		return nil, err
@@ -352,6 +364,9 @@ func (s *Service) UpdateTo(ctx context.Context, id string, src []byte) (*tasks.T
 		lock, err := s.build(run, r, plan, inputs, in.Dir, true, &prev)
 		if lock != nil {
 			lock.Catalog, lock.CatalogSHA256, lock.Library = prev.Catalog, prev.CatalogSHA256, prev.Library
+			if relock != nil {
+				relock(lock)
+			}
 		}
 		return s.finish(id, lock, err)
 	})
@@ -359,23 +374,59 @@ func (s *Service) UpdateTo(ctx context.Context, id string, src []byte) (*tasks.T
 	return t, nil
 }
 
+// UpdatePlan is what updating an install to a newer recipe would do.
+type UpdatePlan struct {
+	FromVersion string   `json:"from_version"`
+	ToVersion   string   `json:"to_version"`
+	Changes     []string `json:"changes"`           // what differs, in plain words
+	Blocked     string   `json:"blocked,omitempty"` // why it can't be applied (it would be refused)
+}
+
+// PreviewUpdateTo says what UpdateTo(id, src) would change, without changing
+// anything. A recipe that can't be applied (another id, or it can't be
+// planned with this install's settings) comes back with Blocked set.
+func (s *Service) PreviewUpdateTo(ctx context.Context, id string, src []byte) (*UpdatePlan, error) {
+	in, err := s.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	cur, err := in.Recipe()
+	if err != nil {
+		return nil, err
+	}
+	next, err := recipe.Parse(src)
+	if err != nil {
+		return nil, err
+	}
+	p := &UpdatePlan{FromVersion: cur.Version, ToVersion: next.Version, Changes: recipe.Diff(cur, next)}
+	if next.ID != in.RecipeID {
+		p.Blocked = fmt.Sprintf("that recipe is %q, this install is of %q", next.ID, in.RecipeID)
+		return p, nil
+	}
+	facts := s.d.Facts.Get(ctx)
+	inputs, _, err := next.ResolveInputs(facts.Env(), in.Inputs)
+	if err == nil {
+		_, err = next.Plan(facts.Env(), inputs, in.Dir)
+	}
+	if err != nil {
+		p.Blocked = err.Error()
+	}
+	return p, nil
+}
+
 // Remove deletes the install record and its directory. The caller must
-// make sure nothing from it is running.
+// make sure nothing from it is running. An install that is being built or
+// updated is refused (ErrBusy: the build is cancelled first).
 func (s *Service) Remove(ctx context.Context, id string) error {
 	in, err := s.Get(ctx, id)
 	if err != nil {
 		return err
 	}
-	if !s.claim(id) {
+	if !s.claim(id) { // being built or updated right now
 		return ErrBusy
 	}
 	defer s.release(id)
-	// Only ever delete inside the installs root.
-	rel, err := filepath.Rel(s.d.Dir, in.Dir)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
-		return fmt.Errorf("refusing to delete %s: outside the installs directory", in.Dir)
-	}
-	if err := os.RemoveAll(in.Dir); err != nil {
+	if err := s.removeDir(in.Dir); err != nil {
 		return err
 	}
 	if _, err := s.d.DB.ExecContext(ctx, `DELETE FROM installs WHERE id=?`, id); err != nil {
@@ -383,6 +434,41 @@ func (s *Service) Remove(ctx context.Context, id string) error {
 	}
 	s.d.Events.Publish("install.removed", map[string]string{"id": id})
 	return nil
+}
+
+// removeDir deletes an install's folder, and only that: it must be a folder
+// directly inside the installs directory, reached without passing through a
+// link that leads elsewhere. A link in its place is removed without touching
+// what it points to.
+func (s *Service) removeDir(dir string) error {
+	root := filepath.Clean(s.d.Dir)
+	dir = filepath.Clean(dir)
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || rel == "." || rel == ".." || strings.ContainsRune(rel, filepath.Separator) || strings.HasPrefix(rel, "..") {
+		return fmt.Errorf("refusing to delete %s: it isn't an install folder inside %s", dir, root)
+	}
+	fi, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return os.Remove(dir)
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return err
+	}
+	realParent, err := filepath.EvalSymlinks(filepath.Dir(dir))
+	if err != nil {
+		return err
+	}
+	if realParent != realRoot {
+		return fmt.Errorf("refusing to delete %s: it is reached through a link outside the installs directory", dir)
+	}
+	return os.RemoveAll(dir)
 }
 
 func (s *Service) claim(id string) bool {
@@ -585,6 +671,16 @@ func (s *Service) finish(id string, lock *Lock, buildErr error) error {
 		StatusReady, string(lj), store.Now(), id)
 	if in, gerr := s.Get(ctx, id); gerr == nil {
 		s.publish(in)
+	}
+	if err == nil {
+		// A new build may have new settings: ask the engine again.
+		go func() {
+			dctx, cancel := context.WithTimeout(context.Background(), 2*discoverTimeout)
+			defer cancel()
+			if _, derr := s.Discover(dctx, id, true); derr != nil && !errors.Is(derr, ErrNotFound) {
+				s.d.Log.Warn("couldn't read the engine's settings from its help", "install", id, "err", derr)
+			}
+		}()
 	}
 	return err
 }

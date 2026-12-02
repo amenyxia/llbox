@@ -112,6 +112,10 @@ func NewStore(db *store.DB, origin string, stamp func() string) *Store {
 	return &Store{db: db, origin: origin, stamp: stamp, now: time.Now}
 }
 
+// SetClock replaces the clock the store reads (tests move time forward
+// instead of sleeping until a link expires).
+func (s *Store) SetClock(now func() time.Time) { s.now = now }
+
 // WallStamp returns a monotonic, fixed-width, lexicographically sortable
 // stamp from the wall clock.
 func WallStamp() func() string {

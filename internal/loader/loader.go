@@ -31,6 +31,8 @@ var (
 	ErrNotDownloaded = errors.New("not downloaded yet")
 	// ErrDownload: downloading a model's files failed.
 	ErrDownload = errors.New("download failed")
+	// ErrNoEngine: the model's engine isn't installed (it was removed).
+	ErrNoEngine = errors.New("this model's engine isn't installed")
 )
 
 // Deps are the services a Loader uses. Sched may be nil (starts then go
@@ -74,7 +76,11 @@ func (l *Loader) Catalog(ctx context.Context, installID string) (*params.Catalog
 	if l.d.Params == nil {
 		return nil, nil
 	}
-	return l.d.Params(ctx, installID)
+	c, err := l.d.Params(ctx, installID)
+	if errors.Is(err, installer.ErrNotFound) {
+		return nil, fmt.Errorf("%w (%s). Install it again, or give the model another engine", ErrNoEngine, installID)
+	}
+	return c, err
 }
 
 // Canon converts a possibly-nil catalog into a Canonicalizer without the

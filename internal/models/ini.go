@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/amenyxia/llbox/internal/problem"
 )
 
 // familyKey is an llbox extension written by ExportINI only when a model's
@@ -25,6 +27,7 @@ type iniSection struct {
 	name  string
 	line  int
 	pairs []kv
+	lines []int // lines[i] is the line of pairs[i]
 }
 
 type kv struct{ k, v string }
@@ -33,29 +36,46 @@ type kv struct{ k, v string }
 // skipped; "key = value" splits on the first '=' and a bare "key" has value
 // "". Sections with the same name are merged in place with a warning.
 func parseINI(data []byte) ([]*iniSection, []string) {
+	secs, probs := scanINI(data)
+	var warns []string
+	for _, p := range probs {
+		if p.Line > 0 {
+			warns = append(warns, fmt.Sprintf("line %d: %s", p.Line, p.Message))
+		} else {
+			warns = append(warns, p.Message)
+		}
+	}
+	return secs, warns
+}
+
+// scanINI is parseINI with each warning as a located problem. A header or
+// setting that can't be read is an error; the rest are warnings.
+func scanINI(data []byte) ([]*iniSection, []problem.Problem) {
 	var secs []*iniSection
 	byName := map[string]*iniSection{}
-	var warns []string
+	var probs []problem.Problem
 	var cur *iniSection
 	sc := bufio.NewScanner(bytes.NewReader(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))))
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	n := 0
 	for sc.Scan() {
 		n++
-		line := strings.TrimSpace(sc.Text())
+		raw := sc.Text()
+		line := strings.TrimSpace(raw)
 		if line == "" || line[0] == '#' || line[0] == ';' {
 			continue
 		}
+		col := len(raw) - len(strings.TrimLeft(raw, " \t")) + 1
 		if line[0] == '[' {
 			end := strings.IndexByte(line, ']')
 			if end < 0 {
-				warns = append(warns, fmt.Sprintf("line %d: malformed section header %q", n, line))
+				probs = append(probs, problem.Err(n, col, fmt.Sprintf("malformed section header %q", line)))
 				cur = nil
 				continue
 			}
 			name := strings.TrimSpace(line[1:end])
 			if s, ok := byName[name]; ok {
-				warns = append(warns, fmt.Sprintf("line %d: duplicate section [%s] merged", n, name))
+				probs = append(probs, problem.Warn(n, col, fmt.Sprintf("duplicate section [%s] merged", name)))
 				cur = s
 				continue
 			}
@@ -65,7 +85,7 @@ func parseINI(data []byte) ([]*iniSection, []string) {
 			continue
 		}
 		if cur == nil {
-			warns = append(warns, fmt.Sprintf("line %d: setting outside any section ignored", n))
+			probs = append(probs, problem.Err(n, col, "setting outside any section ignored"))
 			continue
 		}
 		k, v := line, ""
@@ -73,15 +93,16 @@ func parseINI(data []byte) ([]*iniSection, []string) {
 			k, v = strings.TrimSpace(line[:i]), strings.TrimSpace(line[i+1:])
 		}
 		if k == "" || strings.ContainsAny(k, "[]#; \t") {
-			warns = append(warns, fmt.Sprintf("line %d: invalid key %q ignored", n, k))
+			probs = append(probs, problem.Err(n, col, fmt.Sprintf("invalid key %q ignored", k)))
 			continue
 		}
 		cur.pairs = append(cur.pairs, kv{k, v})
+		cur.lines = append(cur.lines, n)
 	}
 	if err := sc.Err(); err != nil {
-		warns = append(warns, "read error: "+err.Error())
+		probs = append(probs, problem.Err(0, 0, "read error: "+err.Error()))
 	}
-	return secs, warns
+	return secs, probs
 }
 
 // settings turns pairs into a canonical-key map; later duplicates win (warned).
@@ -476,4 +497,48 @@ func CheckINI(data []byte) (ids []string, warnings []string) {
 		}
 	}
 	return ids, warns
+}
+
+// CheckINIProblems is CheckINI with every problem located: what can't be
+// read, and what would be skipped or probably isn't meant (a model with no
+// file, a setting given twice). The editor marks these at their lines.
+func CheckINIProblems(data []byte) (ids []string, probs []problem.Problem) {
+	secs, probs := scanINI(data)
+	ids = []string{}
+	hfKey := map[string]bool{}
+	for _, names := range hfKeys {
+		for _, k := range names {
+			hfKey[k] = true
+		}
+	}
+	for _, sec := range secs {
+		seen := map[string]int{}
+		hasFile := false
+		for i, p := range sec.pairs {
+			line := sec.lines[i]
+			if first, dup := seen[p.k]; dup {
+				probs = append(probs, problem.Warn(line, 1, fmt.Sprintf("%q is set twice in [%s] (first on line %d); the last one wins", p.k, sec.name, first)))
+			}
+			seen[p.k] = line
+			if p.k == "model" || p.k == "m" || hfKey[p.k] {
+				hasFile = true
+			}
+		}
+		switch {
+		case sec.name == "*":
+		case strings.HasPrefix(sec.name, "family."):
+			if fam := strings.TrimPrefix(sec.name, "family."); fam == "" || strings.ContainsAny(fam, "/\r\n") {
+				probs = append(probs, problem.Warn(sec.line, 1, fmt.Sprintf("[%s] isn't a usable family name, so it's skipped", sec.name)))
+			}
+		case ValidID(sec.name):
+			ids = append(ids, sec.name)
+			if !hasFile {
+				probs = append(probs, problem.Warn(sec.line, 1, fmt.Sprintf("[%s] has no model file (set model = … or hf-repo = …)", sec.name)))
+			}
+		default:
+			probs = append(probs, problem.Warn(sec.line, 1, fmt.Sprintf("[%s] isn't a usable model name, so it's skipped", sec.name)))
+		}
+	}
+	sort.SliceStable(probs, func(i, j int) bool { return probs[i].Line < probs[j].Line })
+	return ids, probs
 }

@@ -37,16 +37,27 @@ func (n *Node) paramsCatalog(ctx context.Context, installID string) (*params.Cat
 			name = cur.Params.Catalog
 		}
 	}
-	if name == "" {
-		return nil, nil
+	var curated *params.Catalog
+	if name != "" {
+		c, err := catalog.Params(name)
+		switch {
+		case errors.Is(err, catalog.ErrNotFound):
+			// An imported recipe may name a catalog this build doesn't ship.
+			n.Log.Warn("unknown params catalog", "install", installID, "catalog", name)
+		case err != nil:
+			return nil, err
+		default:
+			curated = c
+		}
 	}
-	c, err := catalog.Params(name)
-	if errors.Is(err, catalog.ErrNotFound) {
-		// An imported recipe may name a catalog this build doesn't ship.
-		n.Log.Warn("unknown params catalog", "install", installID, "catalog", name)
-		return nil, nil
+	// Settings the engine itself lists (its --help, read after it was
+	// installed or updated) that the curated list doesn't cover come after
+	// it as advanced ones, so a new upstream flag still shows up.
+	found := n.installer.DiscoveredParams(ctx, installID)
+	if len(found) == 0 {
+		return curated, nil
 	}
-	return c, err
+	return params.Merge(curated, found), nil
 }
 
 // hfToken reads the Hugging Face token for metadata requests.

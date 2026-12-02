@@ -10,6 +10,30 @@ import { adoptLegacyTheme } from "@/lib/theme";
 /** How long the start page waits for the saved place before showing Home. */
 const WAIT_MS = 2500;
 
+/** Where the start page may send the person: this app's own pages only. */
+const NEVER = ["/login", "/setup", "/api", "/mcp"];
+
+/**
+ * Turns the saved place into where to open: an in-app path, "wait" (still
+ * unknown whether its computer is there), or null (stay on Home). A computer
+ * (?on=) that is offline, gone, or not ours to manage is dropped, and a saved
+ * place that is not one of this app's pages is ignored.
+ */
+export function resumeTarget(
+  path: string,
+  env: { canMesh: boolean; meshLoaded: boolean; linked: { id: string; online: boolean }[] },
+): string | null | "wait" {
+  if (!path.startsWith("/") || path.startsWith("//")) return null; // not an in-app path (off-origin)
+  const u = new URL(path, "http://llbox.invalid");
+  if (u.origin !== "http://llbox.invalid") return null;
+  if (NEVER.some((p) => u.pathname === p || u.pathname.startsWith(p + "/"))) return null;
+  const on = u.searchParams.get("on");
+  if (on && env.canMesh && !env.meshLoaded) return "wait";
+  if (on && !(env.canMesh && env.linked.some((c) => c.id === on && c.online))) u.searchParams.delete("on");
+  const target = u.pathname + u.search;
+  return target === "/" ? null : target;
+}
+
 /**
  * Loads the account's preferences and, when the app opens at the start page
  * (/ with nothing after it), goes to where the person last was, even if that
@@ -61,14 +85,9 @@ export function usePrefsAndResume(): boolean {
       setDeciding(false);
       return;
     }
-    const u = new URL(path, "http://llbox.invalid");
-    const on = u.searchParams.get("on");
-    if (on && canMesh && !meshLoaded) return; // need to know whether that computer is there
-    if (on && !(canMesh && linked.some((c) => c.id === on && c.online))) {
-      u.searchParams.delete("on"); // offline or gone: this computer instead
-    }
-    const target = u.pathname + u.search;
-    if (target === "/") {
+    const target = resumeTarget(path, { canMesh, meshLoaded, linked });
+    if (target === "wait") return; // need to know whether that computer is there
+    if (target === null) {
       setDeciding(false);
       return;
     }

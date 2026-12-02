@@ -46,7 +46,9 @@ function Segmented({ value, onChange }: { value: Group; onChange: (g: Group) => 
 
 function ModelRow({ m, showInstall }: { m: Model; showInstall: boolean }) {
   const { data: instances } = useInstances();
+  const { data: installs } = useInstalls();
   const run = runOf(instances, m.id);
+  const noEngine = !!installs && !installs.some((i) => i.id === m.install_id);
   const nFiles = m.files.length;
   const vision = m.files.some((f) => f.role === "mmproj");
   return (
@@ -60,7 +62,8 @@ function ModelRow({ m, showInstall }: { m: Model; showInstall: boolean }) {
           <span>
             {nFiles} file{nFiles === 1 ? "" : "s"}
           </span>
-          {showInstall ? <Badge>{m.install_id}</Badge> : null}
+          {showInstall || noEngine ? <Badge>{m.install_id}</Badge> : null}
+          {noEngine ? <Badge tone="bad" title={`The engine "${m.install_id}" isn't installed any more. Install it again to use this model.`}>needs an engine</Badge> : null}
           {vision && !m.tags.includes("vision") ? <Badge tone="accent">vision</Badge> : null}
           {m.needs_download ? <Badge tone="warn" title="Its files download when it's first loaded, or from its page.">not downloaded</Badge> : null}
           {m.tags.map((t) => (

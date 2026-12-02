@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 import { nameOk, useLibraryIni } from "./library";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { CodeEditor } from "@/components/code-editor";
+import { CheckedEditor } from "@/components/checked-editor";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
@@ -145,7 +145,7 @@ export function ImportDialog({
                 }}
               />
             </div>
-            <CodeEditor language="text" value={text} onChange={setText} minHeight={220} />
+            <CheckedEditor kind="ini" language="text" value={text} onChange={setText} minHeight={220} />
           </div>
           <fieldset className="space-y-1.5">
             <legend className="text-[13px] font-medium">Models that already exist on this computer</legend>

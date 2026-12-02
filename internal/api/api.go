@@ -473,6 +473,7 @@ func (a *API) routes() {
 	a.meshRoutes()
 	a.shareRoutes()
 	a.libraryRoutes()
+	a.checkRoutes()
 
 	a.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusNotFound, "not_found", "no such endpoint")

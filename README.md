@@ -382,6 +382,7 @@ Data directory (`--data-dir` or `$LLBOX_DATA_DIR` override):
 ```sh
 cd web && LLBOX_DEV_TARGET=http://127.0.0.1:8470 npx vite   # UI with live reload
 
+cd web && npm test && cd ..                                 # UI unit tests (Vitest)
 go test -race ./...
 for os in linux darwin windows; do for arch in amd64 arm64; do
   GOOS=$os GOARCH=$arch go build -o /dev/null ./cmd/llbox; done; done

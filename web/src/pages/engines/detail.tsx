@@ -16,6 +16,8 @@ import { Empty, Skeleton, Stat } from "@/components/ui/misc";
 import { Select } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ShareButton } from "../shared/share-dialog";
+import { RemoveEngine } from "./remove-dialog";
+import { UpdateEngine, updateLabel } from "./update-dialog";
 import { ActionControl, useActions } from "./actions";
 import { LogView, PanelCard, panelTitle, sizeClass, type PanelDef } from "./panels";
 import { InstallStatus, TaskLog, TaskProgress, instancePath, instanceTone, mountUrl, useGateway, useInstall, useInstallInstances, useRoutes } from "./shared";
@@ -44,25 +46,6 @@ export function EngineDetailPage({ id }: { id: string }) {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["instances"] }),
     onError: (e) => toast.error(errorMessage(e)),
   });
-  const update = useMutation({
-    mutationFn: (toLibrary: boolean) => api.post(`/installs/${seg(id)}/update`, toLibrary ? { to_library: true } : undefined),
-    onSuccess: () => {
-      toast.success("Updating. This can take a few minutes.");
-      void qc.invalidateQueries({ queryKey: ["install", id] });
-      void qc.invalidateQueries({ queryKey: ["installs"] });
-    },
-    onError: (e) => toast.error(errorMessage(e)),
-  });
-  const remove = useMutation({
-    mutationFn: () => api.del(`/installs/${seg(id)}`),
-    onSuccess: () => {
-      toast.success("Removed");
-      void qc.invalidateQueries({ queryKey: ["installs"] });
-      void nav({ to: "/engines" });
-    },
-    onError: (e) => toast.error(errorMessage(e)),
-  });
-
   if (q.isPending) return <Skeleton className="h-40" />;
   if (q.isError || !q.data) {
     return (
@@ -90,7 +73,7 @@ export function EngineDetailPage({ id }: { id: string }) {
             <h1 className="text-xl font-semibold tracking-tight">{i.name}</h1>
             <InstallStatus status={i.status} />
             <Badge>{i.kind === "service" ? "Service" : "Runner"}</Badge>
-            {i.update_available ? <Badge tone="accent">{i.update_from === "library" ? "Your recipe was edited" : "Update available"}{i.latest_version ? ` (v${i.latest_version})` : ""}</Badge> : null}
+            {i.update_available ? <Badge tone="accent">{i.update_from === "library" ? "Your recipe was edited" : i.update_from === "catalog" ? "Newer recipe in the catalog" : "Update available"}{i.latest_version ? ` (v${i.latest_version})` : ""}</Badge> : null}
           </div>
           <p className="mt-1 text-[13px] text-muted">
             {i.recipe_id} · version {i.recipe_version} · installed {timeAgo(i.created_at)}
@@ -111,38 +94,31 @@ export function EngineDetailPage({ id }: { id: string }) {
           {ready && canShare ? <ShareButton kind="recipe" installId={id} /> : null}
           {canManage ? (
             <>
-              <Confirm
+              <UpdateEngine
+                id={id}
+                name={i.name}
+                from={i.update_from === "library" || i.update_from === "catalog" ? i.update_from : undefined}
                 trigger={
-                  <Button variant="outline" disabled={busy || live.length > 0} loading={update.isPending}>
-                    <RefreshCw /> {i.update_from === "library" ? "Update to the edited recipe" : "Update"}
+                  <Button variant="outline" disabled={busy || live.length > 0}>
+                    <RefreshCw /> {updateLabel(i.update_from === "library" || i.update_from === "catalog" ? i.update_from : undefined)}
                   </Button>
                 }
-                title={i.update_from === "library" ? `Update ${i.name} to your edited recipe?` : `Update ${i.name}?`}
-                description={
-                  i.update_from === "library"
-                    ? `This engine was installed from one of your shared recipes, and that recipe has been edited since (version ${i.recipe_version} to ${i.latest_version ?? "newer"}). llbox switches this engine to the edited recipe and rebuilds it. It can take several minutes. Models and settings are kept.`
-                    : "llbox fetches the newest version and rebuilds it if needed. It can take several minutes. Models and settings are kept."
-                }
-                confirmLabel="Update"
-                onConfirm={() => update.mutateAsync(i.update_from === "library").catch(() => undefined)}
               />
-              <Confirm
+              <RemoveEngine
+                id={id}
+                name={i.name}
+                onRemoved={() => void nav({ to: "/engines" })}
                 trigger={
-                  <Button variant="ghost" disabled={live.length > 0} aria-label={`Remove ${i.name}`}>
+                  <Button variant="ghost" aria-label={`Remove ${i.name}`}>
                     <Trash2 /> Remove
                   </Button>
                 }
-                danger
-                title={`Remove ${i.name}?`}
-                description="This deletes the installed program and its files. Your downloaded models stay where they are. You can install it again from the catalog."
-                confirmLabel="Remove"
-                onConfirm={() => remove.mutateAsync().catch(() => undefined)}
               />
             </>
           ) : null}
         </div>
       </div>
-      {live.length && canManage ? <p className="-mt-2 text-xs text-muted">Stop it before updating or removing.</p> : null}
+      {live.length && canManage ? <p className="-mt-2 text-xs text-muted">Stop it before updating.</p> : null}
 
       {busy ? (
         <Card className="p-4">

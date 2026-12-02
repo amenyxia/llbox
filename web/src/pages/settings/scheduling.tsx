@@ -9,7 +9,7 @@ import type { Plan } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
-import { CodeEditor } from "@/components/code-editor";
+import { CheckedEditor } from "@/components/checked-editor";
 import { Skeleton } from "@/components/ui/misc";
 import { Select } from "@/components/ui/select";
 
@@ -128,6 +128,7 @@ export function SchedulingPanel() {
   const q = useQuery({ queryKey: ["scheduler", "policy"], queryFn: () => api.get<{ yaml: string }>("/scheduler/policy") });
   const [text, setText] = useState("");
   const [err, setErr] = useState("");
+  const [broken, setBroken] = useState(false);
   useEffect(() => {
     if (q.data) setText(q.data.yaml);
   }, [q.data]);
@@ -152,13 +153,13 @@ export function SchedulingPanel() {
             {q.isLoading ? (
               <Skeleton className="h-60" />
             ) : (
-              <CodeEditor value={text} onChange={setText} readOnly={!can} minHeight={280} />
+              <CheckedEditor kind="policy" value={text} onChange={setText} readOnly={!can} minHeight={280} onChecked={setBroken} />
             )}
             {err ? <pre className="rounded-lg bg-bad-soft p-2.5 font-mono text-[12px] whitespace-pre-wrap text-bad">{err}</pre> : null}
             {q.error ? <p className="text-[13px] text-bad">{errorMessage(q.error)}</p> : null}
             {can ? (
               <div className="flex gap-2">
-                <Button variant="primary" loading={save.isPending} disabled={!dirty} onClick={() => save.mutate()}>
+                <Button variant="primary" loading={save.isPending} disabled={!dirty || broken} onClick={() => save.mutate()}>
                   Save policy
                 </Button>
                 <Button variant="ghost" disabled={!dirty} onClick={() => { setText(q.data?.yaml ?? ""); setErr(""); }}>

@@ -494,3 +494,47 @@ func (m *Manager) Wait(id string) {
 		<-r.done
 	}
 }
+
+// DeleteFinished removes the finished tasks of the given kinds that were about
+// target (and their log files); a task still running is left alone. It returns
+// how many were removed.
+func (m *Manager) DeleteFinished(ctx context.Context, target string, kinds ...string) (int, error) {
+	if target == "" || len(kinds) == 0 {
+		return 0, nil
+	}
+	q := `SELECT id FROM tasks WHERE target = ? AND status != ? AND kind IN (?` + strings.Repeat(",?", len(kinds)-1) + `)`
+	args := []any{target, StatusRunning}
+	for _, k := range kinds {
+		args = append(args, k)
+	}
+	rows, err := m.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return 0, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+	n := 0
+	for _, id := range ids {
+		if m.run(id) != nil {
+			continue // still being finished off
+		}
+		if _, err := m.db.ExecContext(ctx, `DELETE FROM tasks WHERE id = ?`, id); err != nil {
+			return n, err
+		}
+		_ = os.Remove(m.logPath(id))
+		n++
+	}
+	return n, nil
+}

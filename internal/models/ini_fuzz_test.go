@@ -56,3 +56,29 @@ func FuzzParseINI(f *testing.F) {
 		}
 	})
 }
+
+func TestCheckINIProblemsLines(t *testing.T) {
+	in := "stray = 1\n[*]\nctx = 4096\n[m1]\nmodel = a.gguf\nngl = 1\n  ngl = 2\n[m2]\nngl = 3\n[bad\n[m1]\n"
+	ids, probs := CheckINIProblems([]byte(in))
+	if len(ids) != 2 {
+		t.Fatalf("ids: %v", ids)
+	}
+	want := map[int]string{1: "outside any section", 7: "set twice", 8: "no model file", 10: "malformed", 11: "duplicate section"}
+	got := map[int]string{}
+	for _, p := range probs {
+		got[p.Line] = p.Message
+	}
+	for line, sub := range want {
+		if !strings.Contains(got[line], sub) {
+			t.Errorf("line %d: %q, want %q (all: %+v)", line, got[line], sub, probs)
+		}
+	}
+	for _, p := range probs {
+		if p.Line == 7 && p.Column != 1 {
+			t.Errorf("column of line 7: %d", p.Column)
+		}
+		if p.Line == 1 && p.Severity != "error" {
+			t.Errorf("stray setting should be an error: %+v", p)
+		}
+	}
+}

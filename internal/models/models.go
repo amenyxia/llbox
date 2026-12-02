@@ -366,6 +366,35 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
+// RemoveInstall cleans up after an install that is being removed: its
+// settings layers (install and family), its active profile and its models go
+// with it when deleteModels is set; otherwise the models are kept, and so
+// are the layers and profile they inherit from, so putting the engine back
+// restores them. It returns how many models were deleted.
+func (s *Store) RemoveInstall(ctx context.Context, installID string, deleteModels bool) (int, error) {
+	n := 0
+	err := s.inTx(ctx, func(q execer) error {
+		if !deleteModels {
+			return nil
+		}
+		if _, err := q.ExecContext(ctx, `DELETE FROM active_profiles WHERE install_id = ?`, installID); err != nil {
+			return err
+		}
+		res, err := q.ExecContext(ctx, `DELETE FROM models WHERE install_id = ?`, installID)
+		if err != nil {
+			return err
+		}
+		if c, _ := res.RowsAffected(); c > 0 {
+			n = int(c)
+		}
+		// Prefix tests by substring, not LIKE: ids may contain "_", which LIKE reads as a wildcard.
+		fam := FamilyScope(installID, "")
+		_, err = q.ExecContext(ctx, `DELETE FROM param_layers WHERE scope = ? OR substr(scope, 1, ?) = ?`, InstallScope(installID), len(fam), fam)
+		return err
+	})
+	return n, err
+}
+
 // ---- layers and profiles ----
 
 // Layer is a named set of parameters at one scope.

@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
 import type { Recipe } from "@/lib/types";
 import { Button } from "@/components/ui/button";
-import { CodeEditor } from "@/components/code-editor";
+import { CheckedEditor } from "@/components/checked-editor";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
@@ -90,6 +90,7 @@ function Editor({ id, starters, onClose }: { id: string | null; starters: Recipe
     enabled: !editing && !!start,
   });
   const save = useSaveRecipe();
+  const [broken, setBroken] = useState(false);
 
   // Fill the editor from the recipe being edited, or from the one being copied.
   useEffect(() => {
@@ -107,7 +108,7 @@ function Editor({ id, starters, onClose }: { id: string | null; starters: Recipe
 
   const recipeId = yamlField(text, "id");
   const idProblem = !editing && recipeId !== "" && !idOk.test(recipeId) ? "Use lowercase letters, digits, '.', '_' and '-'." : undefined;
-  const canSave = ready && recipeId !== "" && !idProblem && text.trim() !== "";
+  const canSave = ready && recipeId !== "" && !idProblem && text.trim() !== "" && !broken;
   const loadError = editing ? existing.error : base.error;
 
   return (
@@ -173,7 +174,16 @@ function Editor({ id, starters, onClose }: { id: string | null; starters: Recipe
         ) : (
           <div className="space-y-1.5">
             <span className="text-[13px] font-medium">Recipe</span>
-            <CodeEditor language="yaml" value={text} onChange={setText} minHeight={280} />
+            <CheckedEditor
+              kind="recipe"
+              language="yaml"
+              value={text}
+              onChange={setText}
+              minHeight={280}
+              extra={editing ? { id } : { new: true }}
+              okMessage="No problems found."
+              onChecked={setBroken}
+            />
           </div>
         )}
         {save.isError ? <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] break-words whitespace-pre-wrap text-bad">{errorMessage(save.error)}</p> : null}

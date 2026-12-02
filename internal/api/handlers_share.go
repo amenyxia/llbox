@@ -735,7 +735,8 @@ type installView struct {
 	UpdateAvailable bool   `json:"update_available"`
 	LatestVersion   string `json:"latest_version,omitempty"`
 	// UpdateFrom is "library" when the newer recipe is an edit in the shared
-	// library (update with {"to_library": true}).
+	// library (update with {"to_library": true}), "catalog" when a remote
+	// catalog has a newer version ({"to_catalog": true}).
 	UpdateFrom string `json:"update_from,omitempty"`
 }
 
@@ -759,7 +760,7 @@ func (a *API) withUpdate(in installer.Install) installView {
 	}
 	if a.d.Remote != nil && in.Lock.Catalog != "" {
 		if e, ok := a.d.Remote.Latest(in.Lock.Catalog, in.RecipeID); ok && catalog.CompareVersions(e.Version, in.RecipeVersion) > 0 {
-			v.UpdateAvailable, v.LatestVersion = true, e.Version
+			v.UpdateAvailable, v.LatestVersion, v.UpdateFrom = true, e.Version, "catalog"
 		}
 	}
 	return v

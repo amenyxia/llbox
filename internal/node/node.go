@@ -450,8 +450,12 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 			strings.HasPrefix(p, "/mesh/") && !strings.Contains(r.URL.RawPath, "%")
 	}
 	skipHistory := func(r *http.Request) bool {
-		// Record API and mesh calls; skip static UI assets and health probes.
+		// Record API and mesh calls; skip static UI assets, health probes and
+		// the editors' as-you-type checks (no effect, one per pause in typing).
 		p := r.URL.Path
+		if strings.HasPrefix(p, "/api/v2/check/") {
+			return true
+		}
 		return !(strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/mesh/") || strings.HasPrefix(p, "/s/") || p == "/mcp")
 	}
 	// Forwarded gateway traffic carries the mounted app's own headers;

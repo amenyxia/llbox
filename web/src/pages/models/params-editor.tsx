@@ -140,6 +140,11 @@ function Row({
             </Tooltip>
           ) : null}
           <code className="truncate text-[11px] text-faint">{p.key}</code>
+          {p.discovered ? (
+            <Tooltip content="Found in this engine's own help text, so llbox hasn't described it. It's passed on exactly as the engine spells it.">
+              <Badge>from the engine</Badge>
+            </Tooltip>
+          ) : null}
         </div>
         {p.help ? <p className="mt-0.5 line-clamp-2 text-xs leading-relaxed text-muted">{p.help}</p> : null}
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">

@@ -95,11 +95,11 @@ func (p *parser) add(n *yaml.Node, field, format string, a ...any) {
 	if p.n > maxErrors {
 		return
 	}
-	line := 0
+	line, col := 0, 0
 	if n != nil {
-		line = n.Line
+		line, col = n.Line, n.Column
 	}
-	p.errs = append(p.errs, &ParseError{Line: line, Field: field, Message: fmt.Sprintf(format, a...)})
+	p.errs = append(p.errs, &ParseError{Line: line, Column: col, Field: field, Message: fmt.Sprintf(format, a...)})
 }
 
 func (p *parser) err() error {

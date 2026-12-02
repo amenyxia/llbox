@@ -5,6 +5,7 @@ import { ArrowLeft, FileText, FolderSearch, ListChecks, RefreshCw, Settings2, St
 import { toast } from "sonner";
 import { ApiError, api, errorMessage, seg } from "@/lib/api";
 import { useCan } from "@/lib/auth";
+import { useInstalls } from "@/lib/queries";
 import type { Model, ModelCheck, Plan } from "@/lib/types";
 import { formatBytes, formatDate } from "@/lib/utils";
 import { PromptTester } from "@/components/prompt-tester";
@@ -193,6 +194,7 @@ export function ModelDetailPage({ id }: { id: string }) {
   const canEdit = useCan("models.edit");
   const canLoad = useCan("models.load");
   const run = useModelRun(id);
+  const installs = useInstalls();
   const m = useQuery({ queryKey: ["models", "one", id], queryFn: () => api.get<Model>(`/models/${seg(id)}`), retry: false });
   const downloads = useModelDownloads(m.data);
   const check = useModelCheck(id, downloads.length > 0);
@@ -298,6 +300,15 @@ export function ModelDetailPage({ id }: { id: string }) {
       <div className="mb-4 empty:hidden">
         <ModelCostLine model={id} />
       </div>
+      {installs.data && !installs.data.some((i) => i.id === model.install_id) ? (
+        <div className="mb-4 rounded-xl bg-bad-soft px-4 py-3 text-[13px] text-bad">
+          <p className="font-medium">This model needs an engine</p>
+          <p>
+            Its engine, {model.install_id}, isn&rsquo;t installed any more. Install it again from the <Link to="/catalog" className="underline">catalog</Link> (name the install{" "}
+            <span className="font-mono">{model.install_id}</span>) and the model works as before.
+          </p>
+        </div>
+      ) : null}
       <DownloadBanner model={model} check={check.data} downloads={downloads} />
       {check.data ? <ProblemList problems={check.data.problems} /> : null}
 

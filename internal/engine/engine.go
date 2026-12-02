@@ -493,6 +493,18 @@ func (m *Manager) Running(installID string) bool {
 	return false
 }
 
+// Forget drops an install's stopped and failed instances from the list (the
+// install is being removed). Live ones are left; stop them first.
+func (m *Manager) Forget(installID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, x := range m.instances {
+		if x.InstallID == installID && (x.State == StateStopped || x.State == StateFailed) {
+			delete(m.instances, id)
+		}
+	}
+}
+
 // Shutdown stops every instance (used when the node stops).
 func (m *Manager) Shutdown(ctx context.Context) {
 	var wg sync.WaitGroup

@@ -375,6 +375,13 @@ func (a *API) installParams(w http.ResponseWriter, r *http.Request, _ *auth.Prin
 		a.writeModelsErr(w, err)
 		return
 	}
+	// The first time the editor opens (or after the engine changed), ask the
+	// engine for its own list of settings; it's kept after that.
+	if a.d.Installer != nil {
+		if _, err := a.d.Installer.Discover(ctx, r.PathValue("id"), false); err != nil {
+			a.log.Warn("couldn't read the engine's settings from its help", "install", r.PathValue("id"), "err", err)
+		}
+	}
 	cat, err := a.catalogFor(ctx, r.PathValue("id"))
 	if err != nil {
 		a.writeModelsErr(w, err)
