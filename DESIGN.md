@@ -483,9 +483,14 @@ session. So:
   busy, members before workers.
 - **Model list** (`/v1/models` etc.): requests always accept both forms.
   The listing shows plain names when only one computer has models, and
-  prefixed names once more than one does. `gateway.model_names: auto |
-  prefixed | plain | both` overrides this. Keys with a nodes grant only see
-  their computers' names.
+  prefixed names once more than one does. A net-wide (replicated) setting,
+  *Model names: auto | prefixed | plain | both*, overrides this. Every
+  listing is filtered by the caller's grants.
+- **Permission checks come before routing.** A plain name is resolved only
+  among computers where the caller may use that model (§12.3 grants). A
+  computer the key can't use is never a candidate, not even as a fallback.
+  If no allowed computer has the model, the result is the same "not found"
+  as for a model that doesn't exist.
 
 ## 9. Model files & downloads (keep the `hf` CLI)
 
@@ -617,8 +622,20 @@ for an exposed host.
     protocols: [openai]             # optional narrowing
     mounts: [comfyui]               # allow/deny per mount (API + web UI)
     nodes: [node-a]                 # optional: only targets on these nodes
+    choose_computer: true           # false: plain model names only (§8 prefixes)
     capabilities: []                # management API / MCP, ≤ creator's
   ```
+  Model patterns:
+  - A pattern is a glob by default, or a regular expression with a `re:`
+    prefix (`re:^qwen3-(8|14)b$`, anchored, RE2 so no catastrophic
+    backtracking).
+  - A pattern without a computer prefix (`qwen-*`) allows that model on
+    every computer the `nodes` grant allows.
+  - A pattern with one (`d:qwen-*`) allows it only on that computer.
+  - `choose_computer: false` refuses prefixed requests: the key can only
+    use plain names and gets automatic failover, but can't pick a machine.
+    Example: two models hosted on the same two computers, one key per
+    model, each with failover.
   A pure inference key has only `models`; a "use my ComfyUI" key has only
   `mounts`; an agent key may have `capabilities`. Accounts get mount access
   via `mounts.use`, so logging in at a gate works too.
