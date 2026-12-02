@@ -91,6 +91,9 @@ type Node struct {
 	backupEvery time.Duration
 	backupNow   func() time.Time
 	installFn   startInstallFn
+	// restoreBusy counts the background runs reinstalling engines after a
+	// restore; zero means none is going on (see restore_state.go).
+	restoreBusy atomic.Int32
 
 	mesh       *mesh.Mesh
 	meshRemote *meshRemote
@@ -424,6 +427,9 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 		SetMeshEncryption: n.SetMeshEncryption,
 		NetPublicURL:      n.NetPublicURL,
 		SetNetPublicURL:   n.SetNetPublicURL,
+		RestoreNotice:     n.RestoreNotice,
+		RestoreRetry:      n.RestoreRetry,
+		RestoreDismiss:    n.RestoreDismiss,
 		GetApproval: func(ctx context.Context, installID string) (bool, error) {
 			v, err := n.db.Setting(ctx, sudoApprovalKey(installID))
 			return v == "1", err

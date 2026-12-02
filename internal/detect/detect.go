@@ -362,6 +362,14 @@ func (c *Cache) Get(ctx context.Context) *Facts {
 	return c.facts
 }
 
+// Cached returns the Facts already detected, or nil if nothing has been
+// detected yet. It never runs a detection.
+func (c *Cache) Cached() *Facts {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.facts
+}
+
 // Refresh re-detects and replaces the cached Facts.
 func (c *Cache) Refresh(ctx context.Context) *Facts {
 	c.mu.Lock()

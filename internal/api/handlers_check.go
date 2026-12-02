@@ -36,6 +36,15 @@ type checkResult struct {
 	Models   []string          `json:"models,omitempty"` // ini: the models the file describes
 }
 
+func hasError(probs []problem.Problem) bool {
+	for _, p := range probs {
+		if p.Severity == problem.Error {
+			return true
+		}
+	}
+	return false
+}
+
 func writeCheck(w http.ResponseWriter, probs []problem.Problem, ids []string) {
 	if probs == nil {
 		probs = []problem.Problem{}
@@ -74,6 +83,15 @@ func (a *API) checkRecipeText(w http.ResponseWriter, r *http.Request, _ *auth.Pr
 			probs = append(probs, problem.Err(line, col, "A recipe keeps its id ("+in.ID+"). Save it as a new recipe to use another."))
 		case in.New && a.libraryOn() && a.d.Library.Reserved != nil && a.d.Library.Reserved(rec.ID):
 			probs = append(probs, problem.Err(line, col, "\""+rec.ID+"\" is the id of a built-in recipe. Give your copy its own id."))
+		}
+	}
+	// A recipe that is written correctly may still not work here. These are
+	// warnings (they never block saving) found by planning it on this
+	// computer: pure evaluation, nothing is fetched, written or run. Only done
+	// with what has already been detected, so checking never probes hardware.
+	if !hasError(probs) && strings.TrimSpace(in.Text) != "" && a.d.Facts != nil {
+		if f := a.d.Facts.Cached(); f != nil {
+			probs = append(probs, recipe.CheckPlan([]byte(in.Text), f.Env())...)
 		}
 	}
 	writeCheck(w, probs, nil)

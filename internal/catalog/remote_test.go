@@ -164,6 +164,13 @@ func TestRemote(t *testing.T) {
 		t.Errorf("pin mismatch: %v", err)
 	}
 
+	// A pin that was corrected since the index was read is picked up: the
+	// cached index is stale, not the recipe bad.
+	pin.Store(hex.EncodeToString(sum[:]))
+	if rr, err := r.Fetch(ctx, urls[0], "demo"); err != nil || rr.SHA256 != pin.Load() {
+		t.Errorf("stale index: %v", err)
+	}
+
 	// A failing refresh keeps the last good index; removed catalogs are dropped.
 	good := indexHits.Load()
 	urls = urls[:1]

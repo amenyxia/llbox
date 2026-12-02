@@ -35,6 +35,7 @@ type joinOptions struct {
 	Foreground bool
 	Yes        bool
 	Scope      paths.Scope
+	RunAs      string // Linux/macOS --system: the account the service runs as
 	// Interactive: stdin is a terminal, so a question may be asked.
 	Interactive bool
 	// Confirm asks a yes/no question (nil = the terminal).
@@ -50,6 +51,7 @@ func cmdJoin(args []string, stdout, stderr io.Writer) int {
 	foreground := fs.Bool("foreground", false, "run llbox in this window instead of installing it as a service (stop it with Ctrl-C)")
 	yes := fs.Bool("yes", false, "don't ask for confirmation")
 	user, system := scopeFlags(fs)
+	runAs := fs.String("run-as", "", "Linux/macOS --system only: account the service runs as (default: the user who ran sudo)")
 	if fs.Parse(flags) != nil {
 		return 2
 	}
@@ -59,7 +61,7 @@ func cmdJoin(args []string, stdout, stderr io.Writer) int {
 		code = "" // too many arguments
 	}
 	if code == "" {
-		fmt.Fprintln(stderr, "usage: llbox join <code> [--foreground] [--yes] [--data-dir DIR] [--user|--system]\n\nGet the line to run from one of your own computers: web interface -> Network -> Link a computer, or `llbox link invite`.")
+		fmt.Fprintln(stderr, "usage: llbox join <code> [--foreground] [--yes] [--data-dir DIR] [--user|--system [--run-as USER]]\n\nGet the line to run from one of your own computers: web interface -> Network -> Link a computer, or `llbox link invite`.")
 		return 2
 	}
 	scope, err := pickScope(*user, *system)
@@ -67,7 +69,7 @@ func cmdJoin(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "llbox join:", err)
 		return 2
 	}
-	o := joinOptions{Code: strings.TrimSpace(code), DataDir: *dir, Foreground: *foreground, Yes: *yes, Scope: scope, Interactive: stdinIsTerminal()}
+	o := joinOptions{Code: strings.TrimSpace(code), DataDir: *dir, Foreground: *foreground, Yes: *yes, Scope: scope, RunAs: *runAs, Interactive: stdinIsTerminal()}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := runJoin(ctx, stdout, stderr, o); err != nil {
@@ -235,14 +237,18 @@ func runJoin(ctx context.Context, stdout, stderr io.Writer, o joinOptions) error
 		return nil
 	}
 
-	res, err := installService(svc.InstallOptions{Scope: o.Scope, DataDir: o.DataDir})
+	res, err := installService(svc.InstallOptions{Scope: o.Scope, DataDir: o.DataDir, RunAs: o.RunAs})
 	if errors.Is(err, svc.ErrAlreadyInstalled) {
 		return errors.New("llbox is already installed as a service on this computer. Remove it first with `llbox uninstall` (your data is kept), then run this again; or use --foreground to run it here instead")
 	}
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "Installed llbox as a background service (%s). It starts now and after every restart.\n", res.Manager)
+	if needsLinger(o.Scope) {
+		fmt.Fprintf(stdout, "Installed llbox as a background service (%s). It starts now and whenever you log in.\n%s\n", res.Manager, lingerNote)
+	} else {
+		fmt.Fprintf(stdout, "Installed llbox as a background service (%s). It starts now and after every restart.\n", res.Manager)
+	}
 	if res.DataDir != "" && res.DataDir != dataDir {
 		c = newConsole(res.DataDir)
 	}

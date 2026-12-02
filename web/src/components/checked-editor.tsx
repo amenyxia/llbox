@@ -25,6 +25,7 @@ export function ProblemList({ problems, onJump, checking }: { problems: Problem[
           const body = (
             <>
               <Icon className={cn("mt-0.5 size-3.5 shrink-0", tone)} aria-hidden />
+              <span className="sr-only">{p.severity === "error" ? "Problem: " : "Warning: "}</span>
               <span className="min-w-0 flex-1 break-words">{p.message}</span>
               {p.line ? <span className="tabular shrink-0 text-xs text-muted">line {p.line}</span> : null}
             </>
@@ -42,6 +43,7 @@ export function ProblemList({ problems, onJump, checking }: { problems: Problem[
           );
         })}
       </ul>
+      {errors === 0 ? <p className="border-t border-line px-3 py-1.5 text-xs text-muted">These are warnings. You can still save.</p> : null}
     </div>
   );
 }

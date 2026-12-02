@@ -140,6 +140,12 @@ type Deps struct {
 	SetMeshEncryption func(ctx context.Context, mode string) error
 	NetPublicURL      func(ctx context.Context) string
 	SetNetPublicURL   func(ctx context.Context, u string) error
+
+	// What is still left to do after this computer replaced another: engines
+	// that didn't reinstall, and the to-do list. Optional.
+	RestoreNotice  func(ctx context.Context) *RestoreNotice
+	RestoreRetry   func(ctx context.Context, id string) error
+	RestoreDismiss func(ctx context.Context) error
 }
 
 // Features are the optional features (DESIGN §16): each account has its own
@@ -471,6 +477,7 @@ func (a *API) routes() {
 	a.statsRoutes()
 	a.actionRoutes()
 	a.meshRoutes()
+	a.restoreRoutes()
 	a.shareRoutes()
 	a.libraryRoutes()
 	a.checkRoutes()

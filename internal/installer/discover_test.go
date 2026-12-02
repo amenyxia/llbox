@@ -202,3 +202,32 @@ func TestDiscoverIsBoundedAndPlain(t *testing.T) {
 		}
 	}
 }
+
+// A program that hangs is killed together with what it started, so nothing
+// keeps the output open or lingers.
+func TestHelpTimeoutKillsTheTree(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script")
+	}
+	old := discoverTimeout
+	discoverTimeout = 500 * time.Millisecond
+	defer func() { discoverTimeout = old }()
+	dir := t.TempDir()
+	pidf := filepath.Join(dir, "pid")
+	script := filepath.Join(dir, "e.sh")
+	os.WriteFile(script, []byte("#!/bin/sh\nsleep 60 &\necho $! > "+pidf+"\nwait\n"), 0o755)
+	start := time.Now()
+	_, err := runHelp(context.Background(), dir, []string{script}, nil)
+	if err == nil || time.Since(start) > 10*time.Second {
+		t.Fatalf("err=%v after %s", err, time.Since(start))
+	}
+	b, _ := os.ReadFile(pidf)
+	pid := strings.TrimSpace(string(b))
+	time.Sleep(200 * time.Millisecond)
+	if _, err := os.Stat("/proc/" + pid); err == nil && runtime.GOOS == "linux" {
+		st, _ := os.ReadFile("/proc/" + pid + "/stat")
+		if !strings.Contains(string(st), ") Z") {
+			t.Fatalf("child %s still running", pid)
+		}
+	}
+}

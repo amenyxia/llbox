@@ -328,6 +328,7 @@ llbox init               first-time setup: name, address other computers use, we
 llbox status [--json]    this node, linked computers, loaded models, running tasks
 llbox link invite        make the one line to run on a new machine (--worker, --name N, --address A, --port P, --ui on|local|off)
 llbox join CODE          set this machine up from a code and link it: your own computer or a worker
+                         (--foreground, --user|--system, --run-as USER: needed with --system when logged in as root)
                          (--foreground to run it in this window, --yes, --data-dir DIR)
 llbox link replace C     make the line for a machine that replaces the offline computer C (--without-restore)
 llbox link join CODE     link a computer that is already running to the computers behind a code

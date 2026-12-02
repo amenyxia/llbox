@@ -45,6 +45,7 @@ type rnode struct {
 	plain    atomic.Int64
 	advert   atomic.Pointer[[]string]
 	fwdCalls atomic.Int64
+	fwdTLS   atomic.Int64  // forwarded requests that arrived over TLS (a tunnel's own)
 	release  chan struct{} // lets /mesh/gateway/stream finish
 	canceled chan string   // a hanging request was canceled
 }
@@ -96,7 +97,20 @@ func (n *rnode) id() string { return n.m.ID.ID }
 
 func (n *rnode) forward(w http.ResponseWriter, r *http.Request, c *Caller) {
 	n.fwdCalls.Add(1)
+	if r.TLS != nil {
+		n.fwdTLS.Add(1)
+	}
 	switch r.URL.Path {
+	case "/mesh/gateway/ws":
+		// An upgrade that says hello and then echoes what it is sent.
+		conn, brw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\nwelcome\n")
+		io.Copy(conn, brw)
+		return
 	case "/mesh/gateway/stream":
 		w.Write([]byte("one\n"))
 		w.(http.Flusher).Flush()

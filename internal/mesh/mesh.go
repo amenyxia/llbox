@@ -126,6 +126,10 @@ type Mesh struct {
 	relayPlainOnce sync.Once
 	relayPlainRT   http.RoundTripper
 
+	// Tunnels (tunnel.go).
+	tunnels   tunnelSet
+	tunnelRTs sync.Map // final node id|way -> *http.Transport: pooled tunnels
+
 	plain          *http.Client    // requests that aren't encrypted by the mesh
 	plainTransport *http.Transport // its transport (never connects to a public address unless told to)
 	tlsTransports  sync.Map        // peer key -> *http.Transport that pins it
@@ -244,6 +248,7 @@ func (m *Mesh) AddressesChanged(ctx context.Context) error {
 func (m *Mesh) Revoked() bool { return m.revoked.Load() }
 
 func (m *Mesh) markSelfRevoked() {
+	go m.closeTunnels()
 	if m.IsWorker() {
 		// A worker that was removed forgets the member list and goes back to
 		// being an unlinked node. This runs inside a merge, which holds the
@@ -281,6 +286,7 @@ func (m *Mesh) Handler() http.Handler {
 	mux.HandleFunc("GET /mesh/backup", m.signedWith(m.verify, false, true, 4<<10, m.serveBackup))
 	mux.HandleFunc("POST /mesh/reverse", m.signedWith(m.verify, false, true, 4<<10, m.serveReverse))
 	mux.HandleFunc(relayPrefix, m.serveRelay)
+	mux.HandleFunc("POST "+tunnelPath, m.signedWith(m.verify, false, false, streamBody, m.serveTunnel))
 	fwd := m.signedWith(m.verify, false, false, maxForwardBody, func(w http.ResponseWriter, r *http.Request, c *Caller) {
 		if m.d.Forward == nil {
 			writeErr(w, http.StatusNotFound, "not_found", "forwarding is not available on this node")
@@ -304,6 +310,10 @@ func CallerFrom(ctx context.Context) *Caller {
 	return c
 }
 
+// streamBody as maxBody means the request's body is a stream that the
+// handler takes over (a tunnel): only the head is verified.
+const streamBody = -1
+
 // signedWith verifies the request signature and who the caller is before
 // calling h. This is the one place that decides what a caller may do:
 //
@@ -318,7 +328,13 @@ func (m *Mesh) signedWith(v *Verifier, allowRevoked, workerOK bool, maxBody int6
 			writeErr(w, http.StatusForbidden, "revoked", "this node was removed from the mesh")
 			return
 		}
-		c, _, err := v.Verify(r, maxBody)
+		var c *Caller
+		var err error
+		if maxBody == streamBody {
+			c, _, err = v.VerifyHead(r)
+		} else {
+			c, _, err = v.Verify(r, maxBody)
+		}
 		if err != nil {
 			m.log.Warn("mesh request rejected", "from", r.Header.Get(HeaderFrom), "path", r.URL.Path, "err", err)
 			writeErr(w, http.StatusUnauthorized, "bad_signature", err.Error())
@@ -644,6 +660,7 @@ func (m *Mesh) syncPeer(ctx context.Context, p *Peer) {
 			}
 			m.log.Warn("mesh: some records could not be applied", "peer", p.Name, "err", err)
 		}
+		m.restateSelf(ctx, won)
 		m.notify(won)
 		for _, r := range won {
 			if r.Kind == "peer" {
@@ -660,6 +677,26 @@ func (m *Mesh) syncPeer(ctx context.Context, p *Peer) {
 			m.setPeerStatus(ctx, p.ID, resp.Descriptor, "")
 			m.noteReach(p, resp.Descriptor)
 			return
+		}
+	}
+}
+
+// restateSelf makes a worker say again what it is called and where it is
+// reached, after a member's copy of its entry replaced its own. A member
+// rewrites the whole entry when it changes the worker's prefix; if it hadn't
+// fetched the worker's own words yet, they would otherwise be lost for good.
+// It settles: a member that agrees (or won't take the name) writes nothing.
+func (m *Mesh) restateSelf(ctx context.Context, won []Record) {
+	if !m.IsWorker() || m.Revoked() {
+		return
+	}
+	for _, r := range won {
+		var pr peerRecord
+		if r.Kind != "peer" || r.ID != m.ID.ID || r.Deleted || json.Unmarshal(r.Data, &pr) != nil || pr.Revoked {
+			continue
+		}
+		if err := m.Records.Capture(ctx, "peer", m.ID.ID); err != nil {
+			m.log.Warn("mesh: couldn't restate this computer's own details", "err", err)
 		}
 	}
 }

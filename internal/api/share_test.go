@@ -618,11 +618,17 @@ func TestRemoteCatalogs(t *testing.T) {
 	if m := r.m(t); m["recipe_source"] != "catalog" || m["needs_confirm"] != true {
 		t.Fatalf("catalog preview: %s", r.Body)
 	}
+	reviewedHash, _ := r.m(t)["recipe_hash"].(string)
+	if len(reviewedHash) != 64 {
+		t.Fatalf("preview has no recipe_hash: %s", r.Body)
+	}
 	owner.expect(owner.post("/api/v2/recipes/preview", map[string]any{"catalog": cu}), 400, "invalid")
 	owner.expect(owner.post("/api/v2/recipes/preview", map[string]any{"catalog": cu, "recipe_id": "fakesvc", "source": "x"}), 400, "invalid")
 	owner.expect(owner.post("/api/v2/installs", map[string]any{"catalog": cu, "recipe_id": "fakesvc", "inputs": map[string]any{"exe": e.exe}}), 428, "needs_confirm")
 
-	r = owner.post("/api/v2/installs", map[string]any{"catalog": cu, "recipe_id": "fakesvc", "confirm": true, "inputs": map[string]any{"exe": e.exe}})
+	// What was reviewed is what gets installed, or nothing.
+	owner.expect(owner.post("/api/v2/installs", map[string]any{"catalog": cu, "recipe_id": "fakesvc", "confirm": true, "reviewed_hash": strings.Repeat("0", 64), "inputs": map[string]any{"exe": e.exe}}), 409, "recipe_changed")
+	r = owner.post("/api/v2/installs", map[string]any{"catalog": cu, "recipe_id": "fakesvc", "confirm": true, "reviewed_hash": reviewedHash, "inputs": map[string]any{"exe": e.exe}})
 	owner.expect(r, 202, "")
 	var inst struct {
 		Task struct{ ID string }
@@ -686,6 +692,10 @@ func TestRemoteCatalogs(t *testing.T) {
 		t.Fatalf("update plan: %s", r.Body)
 	}
 	owner.expect(owner.get("/api/v2/installs/fakesvc/update-plan?to=library"), 400, "invalid")
+	if h, _ := r.m(t)["recipe_hash"].(string); len(h) != 64 || h == reviewedHash {
+		t.Fatalf("update plan hash: %s", r.Body)
+	}
+	owner.expect(owner.post("/api/v2/installs/fakesvc/update", map[string]any{"to_catalog": true, "reviewed_hash": reviewedHash}), 409, "recipe_changed")
 	owner.expect(owner.get("/api/v2/installs/fakesvc/update-plan"), 400, "invalid")
 	owner.expect(owner.get("/api/v2/installs/nope/update-plan?to=catalog"), 404, "not_found")
 	owner.expect(owner.post("/api/v2/installs/fakesvc/update", map[string]any{"to_catalog": true, "to_library": true}), 400, "invalid")

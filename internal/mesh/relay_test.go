@@ -408,13 +408,14 @@ func TestRelayRefusesLoopsAndOddRequests(t *testing.T) {
 	if st, _, _ := send(t, plain); st != http.StatusUnauthorized {
 		t.Fatalf("unsigned: %d", st)
 	}
-	// An upgrade can't pass.
-	up := craftHop(t, a, a, b, c.id(), nil, "GET", "/mesh/gateway/ws", nil)
+	// A plain request can't be an upgrade, and what streams (forwarded API
+	// and gateway traffic, WebSockets) only goes through a tunnel.
+	up := craftHop(t, a, a, b, c.id(), nil, "POST", "/mesh/poke", poke)
 	up.Header.Set("Upgrade", "websocket")
 	up.Header.Set("Connection", "Upgrade")
-	if st, _, _ := send(t, up); st != http.StatusBadRequest {
-		t.Fatalf("upgrade: %d", st)
-	}
+	refused("upgrade", up, http.StatusBadRequest, "bad_request")
+	refused("gateway outside a tunnel", craftHop(t, a, a, b, c.id(), nil, "GET", "/mesh/gateway/ws", nil), http.StatusForbidden, "relay_refused")
+	refused("api outside a tunnel", craftHop(t, a, a, b, c.id(), nil, "POST", "/mesh/api/v2/x", poke), http.StatusForbidden, "relay_refused")
 }
 
 func TestRelayRefusesWorkersUnknownAndRemoved(t *testing.T) {

@@ -580,8 +580,11 @@ func (n *Node) restoreBackup(ctx context.Context, b *mesh.Backup, info *mesh.Rep
 	// Engines are reinstalled one at a time, in order: the first is started
 	// now (so a computer that can't run it hears so at once); each of the
 	// others starts when the one before it has ended, as its own visible task.
-	var firstTask string
-	var rest []func()
+	// What happens to each is kept (restore_state.go) so a failure later on
+	// is shown, and can be retried, not just logged.
+	var first *queuedInstall
+	var rest []*queuedInstall
+	specs := map[string]retrySpec{}
 	queued := 0
 	for _, id := range ids {
 		in := byID[id]
@@ -603,46 +606,28 @@ func (n *Node) restoreBackup(ctx context.Context, b *mesh.Backup, info *mesh.Rep
 			rep.Installs = append(rep.Installs, RestoredInstall{ID: id, State: "failed", Message: "a worker's own recipe isn't run from its backup; install it again by hand"})
 			continue
 		}
-		if queued == 0 {
+		q := &queuedInstall{id: id, spec: retrySpecOf(ref, in.Inputs)}
+		if first == nil {
 			t, err := n.startInstall(ctx, ref, in.Inputs, id)
 			if err != nil {
 				rep.Installs = append(rep.Installs, RestoredInstall{ID: id, State: "failed", Message: plainInstallError(err)})
+				specs[id] = q.spec
 				continue
 			}
 			if t != nil {
-				firstTask = t.ID
+				q.task = t.ID
 			}
+			first = q
 			rep.Installs = append(rep.Installs, RestoredInstall{ID: id, State: "queued", Message: "reinstalling; watch it in Activity"})
 		} else {
 			rep.Installs = append(rep.Installs, RestoredInstall{ID: id, State: "queued", Message: "reinstalls after the one before it; watch it in Activity"})
-			rest = append(rest, func() {
-				t, err := n.startInstall(n.bgContext(), ref, in.Inputs, id)
-				if err != nil {
-					n.Log.Warn("restore: couldn't reinstall an engine", "engine", id, "err", plainInstallError(err))
-					return
-				}
-				if t != nil {
-					n.tasks.Wait(t.ID)
-				}
-			})
+			rest = append(rest, q)
 		}
+		specs[id] = q.spec
 		queued++
 		for _, name := range in.SecretInputs {
 			rep.Attention = append(rep.Attention, fmt.Sprintf("Enter %q again for %s (it is a secret, so it wasn't backed up).", name, id))
 		}
-	}
-	if len(rest) > 0 {
-		go func() {
-			if firstTask != "" {
-				n.tasks.Wait(firstTask)
-			}
-			for _, f := range rest {
-				if n.bgContext().Err() != nil {
-					return
-				}
-				f()
-			}
-		}()
 	}
 	if queued > 0 {
 		rep.Restored = append(rep.Restored, plural(queued, "engine being reinstalled", "engines being reinstalled"))
@@ -663,6 +648,16 @@ func (n *Node) restoreBackup(ctx context.Context, b *mesh.Backup, info *mesh.Rep
 		rep.Restored = append(rep.Restored, "model files download again the first time each model is needed")
 	}
 	rep.Skipped = append(rep.Skipped, "accounts, keys and settings (they come from your other computers)", "downloaded files, logs and request history")
+
+	n.restoreBusy.Add(1) // before the report is saved, so it isn't taken for a leftover
+	if err := n.saveRestoreState(ctx, rep, specs); err != nil {
+		n.Log.Warn("restore: couldn't keep the report", "err", err)
+	}
+	if first != nil {
+		go n.runRestoreInstalls(first, rest)
+	} else {
+		n.restoreBusy.Add(-1)
+	}
 	n.events.Publish("models.changed", nil)
 	n.events.Publish("installs.changed", nil)
 	return rep, nil

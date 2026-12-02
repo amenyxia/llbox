@@ -285,6 +285,9 @@ func (k peerKind) Apply(ctx context.Context, id string, data json.RawMessage, de
 		id, pr.Name, u, string(addrJSON), pr.PublicKey, store.Now(), revoked, role, prefix)
 	if err == nil {
 		k.m.peersChanged()
+		if pr.Revoked {
+			k.m.dropTunnels(id) // and its tunnels, here and at the relays that hear of it
+		}
 	}
 	return err
 }
@@ -431,6 +434,7 @@ func (m *Mesh) Remove(ctx context.Context, id string) error {
 	}
 	m.peersChanged()
 	m.dropReverse(id)
+	m.dropTunnels(id)
 	return m.Records.Capture(ctx, "peer", id)
 }
 

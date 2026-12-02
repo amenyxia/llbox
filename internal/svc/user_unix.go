@@ -21,7 +21,7 @@ func invokingUser(runAs string) (string, error) {
 		runAs = os.Getenv("SUDO_USER")
 	}
 	if runAs == "" || runAs == "root" {
-		return "", errors.New("can't tell which account should run llbox: run `sudo llbox install --system` from that account, or pass --run-as <user>")
+		return "", errors.New("can't tell which account should run llbox: use `sudo` from that account, or add --run-as <user>")
 	}
 	if _, err := user.Lookup(runAs); err != nil {
 		return "", fmt.Errorf("unknown user %q: %w", runAs, err)

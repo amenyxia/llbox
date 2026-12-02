@@ -370,23 +370,44 @@ func (r *Remote) Fetch(ctx context.Context, catalogURL, id string) (*RemoteRecip
 	if err != nil {
 		return nil, err
 	}
-	res, err := r.f.Get(ctx, e.RecipeURL, http.Header{"Accept": {"application/yaml, text/plain, */*"}})
+	body, got, err := r.getRecipe(ctx, e)
 	if err != nil {
-		return nil, fmt.Errorf("fetch recipe: %w", err)
+		return nil, err
 	}
-	sum := sha256.Sum256(res.Body)
-	got := hex.EncodeToString(sum[:])
+	if e.SHA256 != "" && got != e.SHA256 {
+		// The catalog may have changed since its index was read (it is kept
+		// for an hour): read the index again and check once more. A recipe
+		// that doesn't match the current index is still refused.
+		if err := r.fetchOne(ctx, catalogURL); err != nil {
+			return nil, fmt.Errorf("fetch catalog: %w", err)
+		}
+		if e, err = r.Lookup(ctx, catalogURL, id); err != nil {
+			return nil, err
+		}
+		if body, got, err = r.getRecipe(ctx, e); err != nil {
+			return nil, err
+		}
+	}
 	if e.SHA256 != "" && got != e.SHA256 {
 		return nil, fmt.Errorf("recipe %s does not match its sha256 pin in the catalog (got %s…)", id, got[:12])
 	}
-	rec, err := recipe.Parse(res.Body)
+	rec, err := recipe.Parse(body)
 	if err != nil {
 		return nil, err
 	}
 	if rec.ID != e.ID {
 		return nil, fmt.Errorf("recipe id %q does not match catalog entry %q", rec.ID, e.ID)
 	}
-	return &RemoteRecipe{Entry: *e, YAML: res.Body, SHA256: got, Recipe: rec}, nil
+	return &RemoteRecipe{Entry: *e, YAML: body, SHA256: got, Recipe: rec}, nil
+}
+
+func (r *Remote) getRecipe(ctx context.Context, e *Entry) (body []byte, sum string, err error) {
+	res, err := r.f.Get(ctx, e.RecipeURL, http.Header{"Accept": {"application/yaml, text/plain, */*"}})
+	if err != nil {
+		return nil, "", fmt.Errorf("fetch recipe: %w", err)
+	}
+	h := sha256.Sum256(res.Body)
+	return res.Body, hex.EncodeToString(h[:]), nil
 }
 
 // Latest returns the cached entry for id in catalogURL without fetching.

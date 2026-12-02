@@ -9,21 +9,24 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/amenyxia/llbox/internal/params"
+	"github.com/amenyxia/llbox/internal/proc"
 	"github.com/amenyxia/llbox/internal/store"
 )
 
-const (
-	// discoverTimeout bounds one run of an engine's --help.
-	discoverTimeout = 30 * time.Second
-	// discoverMaxOutput caps what is read from it.
-	discoverMaxOutput = 2 << 20
-)
+// discoverTimeout bounds one run of an engine's --help (a variable so a test
+// can shorten it).
+var discoverTimeout = 30 * time.Second
+
+// discoverMaxOutput caps what is read from it.
+const discoverMaxOutput = 2 << 20
 
 // Discovery is what an install's engine reported about its own settings: the
 // result of running its --help, kept with the fingerprint of the program that
@@ -168,8 +171,28 @@ func (s *Service) Discover(ctx context.Context, id string, force bool) (*Discove
 
 // runHelp runs argv in dir with a plain environment (no proxy settings or
 // credentials from llbox's own, offline flags set) and returns what it
-// printed, up to a cap. It is killed if it takes too long.
+// printed, up to a cap. Where the system allows it the program runs with no
+// network at all; it is killed, with everything it started, if it takes too
+// long.
 func runHelp(ctx context.Context, dir string, argv []string, extra map[string]string) (string, error) {
+	out, err, refused := runHelpOnce(ctx, dir, argv, extra, true)
+	if refused {
+		// The sandbox itself couldn't start (the system refuses it). The
+		// engine is a program the owner installed and runs with network
+		// anyway, so asking it for its help the plain way is no new risk.
+		noSandboxOnce.Do(func() {
+			slog.Warn("can't run an engine's --help without network on this system; running it normally")
+		})
+		out, err, _ = runHelpOnce(ctx, dir, argv, extra, false)
+	}
+	return out, err
+}
+
+var noSandboxOnce sync.Once
+
+// runHelpOnce is one attempt. refused is true only when the sandbox could
+// not be set up, never when the program itself ran and failed.
+func runHelpOnce(ctx context.Context, dir string, argv []string, extra map[string]string, sandbox bool) (out string, err error, refused bool) {
 	ctx, cancel := context.WithTimeout(ctx, discoverTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
@@ -179,11 +202,21 @@ func runHelp(ctx context.Context, dir string, argv []string, extra map[string]st
 	var buf cappedBuffer
 	cmd.Stdout, cmd.Stderr = &buf, &buf
 	cmd.WaitDelay = 2 * time.Second
-	err := cmd.Run()
+	proc.Confine(cmd)
+	if sandbox {
+		sandbox = denyNetwork(cmd)
+	}
+	if err := cmd.Start(); err != nil {
+		return "", err, sandbox
+	}
+	err = cmd.Wait()
 	if ctx.Err() == context.DeadlineExceeded {
 		err = fmt.Errorf("it didn't answer within %s", discoverTimeout)
 	}
-	return buf.String(), err
+	if sandbox && err != nil && sandboxRefused(err, buf.String()) {
+		return "", err, true
+	}
+	return buf.String(), err, false
 }
 
 // helpEnv is the environment for running --help: the basics a program needs

@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/misc";
 
-type Plan = { from_version: string; to_version: string; changes: string[]; blocked?: string };
+type Plan = { from_version: string; to_version: string; changes: string[]; recipe_hash: string; no_rebuild?: boolean; blocked?: string };
 
 /** Where an engine's newer recipe comes from: your shared recipes, a catalog, or nowhere (just rebuild). */
 export type UpdateFrom = "library" | "catalog" | undefined;
@@ -47,7 +47,8 @@ function Body({ id, name, from, onClose }: { id: string; name: string; from: Upd
     retry: false,
   });
   const update = useMutation({
-    mutationFn: () => api.post(`/installs/${seg(id)}/update`, from === "library" ? { to_library: true } : from === "catalog" ? { to_catalog: true } : undefined),
+    mutationFn: () => api.post(`/installs/${seg(id)}/update`, from ? { [from === "library" ? "to_library" : "to_catalog"]: true, reviewed_hash: plan.data?.recipe_hash } : undefined),
+    onError: () => void (from && plan.refetch()), // it may have changed: show what it is now
     onSuccess: () => {
       toast.success("Updating. This can take a few minutes.");
       void qc.invalidateQueries({ queryKey: ["install", id] });
@@ -61,7 +62,7 @@ function Body({ id, name, from, onClose }: { id: string; name: string; from: Upd
       title={from ? `${updateLabel(from)}: ${name}` : `Update ${name}?`}
       description={
         from
-          ? `This engine was installed from ${WHAT[from].who}. llbox switches it to the newer recipe and rebuilds it. It can take several minutes. Models and settings are kept.`
+          ? `This engine was installed from ${WHAT[from].who}. llbox switches it to the newer recipe and runs its update steps. It can take several minutes. Models and settings are kept.`
           : "llbox fetches the newest version and rebuilds it if needed. It can take several minutes. Models and settings are kept."
       }
       footer={
@@ -82,6 +83,9 @@ function Body({ id, name, from, onClose }: { id: string; name: string; from: Upd
               Version <span className="tabular">{p.from_version}</span> <ArrowRight className="size-3.5 text-muted" aria-hidden /> <span className="tabular">{p.to_version}</span>
             </p>
             {p.blocked ? <p className="rounded-lg bg-bad-soft px-3 py-2 break-words text-bad">It can't be applied: {p.blocked}</p> : null}
+            {p.no_rebuild && !p.blocked ? (
+              <p className="rounded-lg bg-warn-soft px-3 py-2 text-warn">This recipe has no update steps, so nothing is built again: only how the engine starts and its options change. To rebuild it, remove the engine and install it again.</p>
+            ) : null}
             {p.changes.length ? (
               <div>
                 <p className="mb-1 text-muted">What's different in the recipe</p>

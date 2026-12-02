@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,6 +71,8 @@ func (a *API) writeEngineErr(w http.ResponseWriter, err error) {
 		httpx.WriteError(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, loader.ErrNoEngine):
 		httpx.WriteError(w, http.StatusConflict, "no_engine", err.Error())
+	case errors.Is(err, installer.ErrRecipeChanged):
+		httpx.WriteError(w, http.StatusConflict, "recipe_changed", err.Error())
 	case errors.Is(err, installer.ErrNeedsConfirm):
 		httpx.WriteError(w, http.StatusPreconditionRequired, "needs_confirm", err.Error())
 	case errors.Is(err, installer.ErrUnmet):
@@ -191,8 +195,9 @@ func (a *API) getInstall(w http.ResponseWriter, r *http.Request, _ *auth.Princip
 func (a *API) createInstall(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
 	var in struct {
 		recipeRefInput
-		ID      string `json:"id"`
-		Confirm bool   `json:"confirm"`
+		ID       string `json:"id"`
+		Confirm  bool   `json:"confirm"`
+		Reviewed string `json:"reviewed_hash"` // recipe_hash of the preview that was looked at
 	}
 	if httpx.DecodeJSON(w, r, &in, maxBody+maxBody) != nil {
 		return
@@ -202,6 +207,7 @@ func (a *API) createInstall(w http.ResponseWriter, r *http.Request, _ *auth.Prin
 		a.writeShareErr(w, err)
 		return
 	}
+	ref.Reviewed = in.Reviewed
 	inst, task, err := a.d.Installer.Start(r.Context(), ref, in.Inputs, in.ID, in.Confirm)
 	if err != nil {
 		a.writeEngineErr(w, err)
@@ -296,6 +302,8 @@ func (a *API) updateInstall(w http.ResponseWriter, r *http.Request, _ *auth.Prin
 	var in struct {
 		ToLibrary bool `json:"to_library"`
 		ToCatalog bool `json:"to_catalog"`
+		// Reviewed is recipe_hash of the update plan that was looked at.
+		Reviewed string `json:"reviewed_hash"`
 	}
 	if r.ContentLength != 0 {
 		if httpx.DecodeJSON(w, r, &in, maxBody) != nil {
@@ -319,6 +327,10 @@ func (a *API) updateInstall(w http.ResponseWriter, r *http.Request, _ *auth.Prin
 	}
 	if err != nil {
 		a.writeNewerErr(w, err)
+		return
+	}
+	if sum := sha256.Sum256(src); src != nil && in.Reviewed != "" && in.Reviewed != hex.EncodeToString(sum[:]) {
+		a.writeEngineErr(w, installer.ErrRecipeChanged)
 		return
 	}
 	var task *tasks.Task

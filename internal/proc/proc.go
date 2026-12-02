@@ -90,6 +90,14 @@ func Start(s Spec) (*Process, error) {
 	return p, nil
 }
 
+// Confine puts cmd in its own process group (job on Windows) and makes
+// cancelling its context kill the whole tree, not only the leader. Call it
+// before Start; it replaces cmd.SysProcAttr, so add other attributes after.
+func Confine(cmd *exec.Cmd) {
+	setProcAttr(cmd)
+	cmd.Cancel = func() error { return signalGroup(cmd, "KILL") }
+}
+
 func nameOr(s Spec) string {
 	if s.Name != "" {
 		return s.Name

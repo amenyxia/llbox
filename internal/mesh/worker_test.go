@@ -287,3 +287,34 @@ func TestRemovedWorkerToldByTwoMembersIsNotRevoked(t *testing.T) {
 		}
 	}
 }
+
+// A member that sets a worker's prefix before it has fetched the worker's own
+// entry rewrites that entry with what the pairing code said. The worker says
+// its own name again, and the two then agree and stop writing.
+func TestWorkerRestatesItsNameAfterAMemberRewroteIt(t *testing.T) {
+	ctx := context.Background()
+	a, w := newTestNode(t, "alpha"), newTestNode(t, "vps")
+	pairWorker(t, a, w)
+	wid := w.m.ID.ID
+	if _, err := a.m.SetPrefix(ctx, wid, "vv"); err != nil {
+		t.Fatal(err)
+	}
+	w.m.SyncAll(ctx) // the worker takes the member's copy first
+	a.m.SyncAll(ctx)
+	if p, err := a.m.Peer(ctx, wid); err != nil || p.Name != "vps" || p.Prefix != "vv" {
+		t.Fatalf("the member knows the worker as %+v (%v)", p, err)
+	}
+	for range 2 {
+		w.m.SyncAll(ctx)
+		a.m.SyncAll(ctx)
+	}
+	before, _ := a.m.Records.get(ctx, "peer", wid)
+	for range 3 {
+		w.m.SyncAll(ctx)
+		a.m.SyncAll(ctx)
+	}
+	after, _ := a.m.Records.get(ctx, "peer", wid)
+	if before.HLC != after.HLC {
+		t.Fatalf("they keep rewriting the entry: %s then %s", before.HLC, after.HLC)
+	}
+}

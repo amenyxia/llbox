@@ -34,11 +34,12 @@ import (
 
 // Errors.
 var (
-	ErrNotFound     = errors.New("install not found")
-	ErrExists       = errors.New("an install with this id already exists")
-	ErrBusy         = errors.New("install is busy (installing or updating)")
-	ErrUnmet        = errors.New("requirements not met")
-	ErrNeedsConfirm = errors.New("this recipe needs review: confirm the plan to continue")
+	ErrNotFound      = errors.New("install not found")
+	ErrExists        = errors.New("an install with this id already exists")
+	ErrBusy          = errors.New("install is busy (installing or updating)")
+	ErrUnmet         = errors.New("requirements not met")
+	ErrRecipeChanged = errors.New("this recipe changed while you were looking at it: check the new version, then try again")
+	ErrNeedsConfirm  = errors.New("this recipe needs review: confirm the plan to continue")
 )
 
 // Status values.
@@ -103,6 +104,11 @@ func (in *Install) Recipe() (*recipe.Recipe, error) { return recipe.Parse(in.rec
 
 // Ref selects a recipe: a catalog id, or imported YAML source.
 type Ref struct {
+	// Reviewed is the hash of the recipe text the person looked at (from the
+	// preview); "" skips the check. A catalog or the shared library can change
+	// between looking and installing, and then nothing is installed.
+	Reviewed string
+
 	RecipeID string
 	Source   []byte
 	// Catalog and CatalogSHA256 mark Source as fetched from a remote
@@ -189,6 +195,7 @@ type Preview struct {
 	Name         string             `json:"name"`
 	Version      string             `json:"version"`
 	Kind         string             `json:"kind"`
+	RecipeHash   string             `json:"recipe_hash"` // of the text shown; see Ref.Reviewed
 	RecipeSource string             `json:"recipe_source"`
 	Inputs       []recipe.InputView `json:"inputs"`
 	Plan         *recipe.Plan       `json:"plan"`
@@ -214,7 +221,7 @@ func (s *Service) PreviewInstall(ctx context.Context, ref Ref, given map[string]
 		return nil, err
 	}
 	return &Preview{
-		RecipeID: r.ID, Name: r.Name, Version: r.Version, Kind: r.Kind, RecipeSource: src,
+		RecipeID: r.ID, Name: r.Name, Version: r.Version, Kind: r.Kind, RecipeHash: r.Hash(), RecipeSource: src,
 		Inputs: views, Plan: plan, Facts: facts,
 		NeedsConfirm: src != "builtin" || len(plan.Warnings) > 0,
 	}, nil
@@ -228,6 +235,9 @@ func (s *Service) Start(ctx context.Context, ref Ref, given map[string]any, id s
 	r, src, err := s.resolveRef(ref)
 	if err != nil {
 		return nil, nil, err
+	}
+	if ref.Reviewed != "" && ref.Reviewed != r.Hash() {
+		return nil, nil, ErrRecipeChanged
 	}
 	if id == "" {
 		id = r.ID
@@ -378,8 +388,10 @@ func (s *Service) updateTo(ctx context.Context, id string, src []byte, relock fu
 type UpdatePlan struct {
 	FromVersion string   `json:"from_version"`
 	ToVersion   string   `json:"to_version"`
-	Changes     []string `json:"changes"`           // what differs, in plain words
-	Blocked     string   `json:"blocked,omitempty"` // why it can't be applied (it would be refused)
+	Changes     []string `json:"changes"`              // what differs, in plain words
+	RecipeHash  string   `json:"recipe_hash"`          // of the newer recipe shown
+	NoRebuild   bool     `json:"no_rebuild,omitempty"` // the new recipe has nothing to fetch or run on an update
+	Blocked     string   `json:"blocked,omitempty"`    // why it can't be applied (it would be refused)
 }
 
 // PreviewUpdateTo says what UpdateTo(id, src) would change, without changing
@@ -398,18 +410,21 @@ func (s *Service) PreviewUpdateTo(ctx context.Context, id string, src []byte) (*
 	if err != nil {
 		return nil, err
 	}
-	p := &UpdatePlan{FromVersion: cur.Version, ToVersion: next.Version, Changes: recipe.Diff(cur, next)}
+	p := &UpdatePlan{FromVersion: cur.Version, ToVersion: next.Version, Changes: recipe.Diff(cur, next), RecipeHash: next.Hash()}
 	if next.ID != in.RecipeID {
 		p.Blocked = fmt.Sprintf("that recipe is %q, this install is of %q", next.ID, in.RecipeID)
 		return p, nil
 	}
 	facts := s.d.Facts.Get(ctx)
 	inputs, _, err := next.ResolveInputs(facts.Env(), in.Inputs)
+	var plan *recipe.Plan
 	if err == nil {
-		_, err = next.Plan(facts.Env(), inputs, in.Dir)
+		plan, err = next.Plan(facts.Env(), inputs, in.Dir)
 	}
 	if err != nil {
 		p.Blocked = err.Error()
+	} else {
+		p.NoRebuild = len(plan.Update) == 0 && !plan.Pull
 	}
 	return p, nil
 }

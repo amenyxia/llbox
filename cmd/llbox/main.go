@@ -183,6 +183,11 @@ func pickScope(user, system bool) (paths.Scope, error) {
 	}
 }
 
+// lingerNote: a Linux per-user service lives only while its user is logged in.
+const lingerNote = "To keep it running when you're logged out, and to start it when the computer starts, run this once:\n  loginctl enable-linger $USER"
+
+func needsLinger(scope paths.Scope) bool { return runtime.GOOS == "linux" && scope == paths.User }
+
 func cmdInstall(args []string, stdout, stderr io.Writer) int {
 	fs := newFlags("install", stderr)
 	user, system := scopeFlags(fs)
@@ -210,8 +215,8 @@ func cmdInstall(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "Installed %s (%s)\n  binary: %s\n  data:   %s\n", res.ServiceName, res.Manager, res.BinaryPath, res.DataDir)
 	fmt.Fprintln(stdout, "\nThe service is starting. Open the UI at http://127.0.0.1:8470 (or your configured llbox port).")
 	fmt.Fprintf(stdout, "If no owner account exists yet, get the setup code with:\n  llbox setup-code --data-dir %q\n", res.DataDir)
-	if runtime.GOOS == "linux" && scope == paths.User {
-		fmt.Fprintln(stdout, "\nNote: user services start at boot only with lingering enabled:\n  loginctl enable-linger $USER")
+	if needsLinger(scope) {
+		fmt.Fprintln(stdout, "\n"+lingerNote)
 	}
 	return 0
 }

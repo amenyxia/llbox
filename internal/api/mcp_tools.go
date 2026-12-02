@@ -367,11 +367,12 @@ func mcpTools() []mcpTool {
 			desc: "Install a recipe (starts a background task; check it with tasks). Imported YAML needs confirm: true after the user reviewed it.",
 			props: map[string]any{"recipe_id": str("catalog recipe id"), "source": str("recipe YAML"), "inputs": object("install inputs"),
 				"id": str("install id (default: the recipe id)"), "confirm": boolean("the user reviewed an imported recipe"),
-				"catalog": str("remote catalog URL; with recipe_id, installs that catalog's recipe")},
+				"catalog":       str("remote catalog URL; with recipe_id, installs that catalog's recipe"),
+				"reviewed_hash": str("recipe_hash from the preview the user reviewed; refused if the recipe changed since")},
 			run: func(s *mcpSession, a args) (any, error) {
 				var out any
 				return out, s.call(http.MethodPost, "/api/v2/installs", map[string]any{"recipe_id": a.str("recipe_id"),
-					"source": a["source"], "inputs": a.obj("inputs"), "id": a.str("id"), "confirm": a.boolean("confirm"), "catalog": a.str("catalog")}, &out)
+					"source": a["source"], "inputs": a.obj("inputs"), "id": a.str("id"), "confirm": a.boolean("confirm"), "catalog": a.str("catalog"), "reviewed_hash": a.str("reviewed_hash")}, &out)
 			}},
 
 		// ---- mesh ----

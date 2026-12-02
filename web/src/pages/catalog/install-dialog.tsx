@@ -36,6 +36,7 @@ type Preview = {
   name: string;
   version: string;
   kind: "runner" | "service";
+  recipe_hash: string;
   recipe_source: string;
   inputs: InputView[];
   plan: {
@@ -75,7 +76,8 @@ function Flow({ recipe, onClose }: { recipe: RecipeRef; onClose: () => void }) {
   const installs = useInstalls().data ?? [];
   const [given, setGiven] = useState<Record<string, unknown>>({});
   const [name, setName] = useState<string | null>(null);
-  const [reviewed, setReviewed] = useState(false);
+  // The exact text that was reviewed: if the recipe changes, the tick goes away.
+  const [reviewedHash, setReviewedHash] = useState("");
   const [showAdv, setShowAdv] = useState(false);
   const [started, setStarted] = useState<{ id: string; task?: string } | null>(null);
   const debounced = useDebounced(given, 350);
@@ -87,6 +89,8 @@ function Flow({ recipe, onClose }: { recipe: RecipeRef; onClose: () => void }) {
     retry: false,
   });
   const p = q.data;
+  const reviewed = !!p && reviewedHash === p.recipe_hash;
+  const setReviewed = (on: boolean) => setReviewedHash(on && p ? p.recipe_hash : "");
   const recipeId = p?.recipe_id ?? recipe.recipeId ?? "";
   const suggested = useMemo(() => {
     if (!recipeId) return "";
@@ -110,13 +114,17 @@ function Flow({ recipe, onClose }: { recipe: RecipeRef; onClose: () => void }) {
         inputs: given,
         id,
         confirm: reviewed,
+        reviewed_hash: p?.recipe_hash,
       }),
     onSuccess: (r) => {
       setStarted({ id: r.install.id, task: r.task?.id });
       void qc.invalidateQueries({ queryKey: ["installs"] });
       void qc.invalidateQueries({ queryKey: ["tasks"] });
     },
-    onError: (e) => toast.error(errorMessage(e)),
+    onError: (e) => {
+      toast.error(errorMessage(e));
+      void q.refetch(); // the recipe may have changed: show what it is now
+    },
   });
 
   if (started) return <Progress started={started} title={p?.name ?? recipeId} bundle={recipe.bundle} onClose={onClose} />;

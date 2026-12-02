@@ -153,6 +153,15 @@ panels:                                       # install page layout (§6)
   install, tagged with the program's sha256, so it is only redone when the
   program changes. Flags the curated catalog doesn't cover are merged in as
   advanced ones ("from the engine"), shown with the raw engine flags feature.
+  The run has no network: on Linux the program starts in a new network
+  namespace (plus a user namespace mapping the current user to itself, unless
+  llbox runs as root); on macOS it runs under `sandbox-exec` with
+  `(deny network*)`; on Windows there is no simple way, so only the offline
+  environment settings apply. If the system refuses to start the sandbox (not
+  when the program itself fails), llbox logs it once and runs the program the
+  plain way: the engine is something the owner installed and runs with network
+  anyway. A run that hits the time limit is killed together with everything it
+  started (process group, or `taskkill /T` on Windows).
 
 ### 3.3 Hardware detection (`detect` facts, available in every expression)
 
@@ -759,6 +768,11 @@ for an exposed host.
 - **Outbound allowlists:** `http` actions may only target their install's
   upstream (or hosts the recipe declares, shown in review); custom widgets
   can only reach their own install; catalog/recipe/share imports are HTTPS-only.
+- **Reviewed text only:** the install and update dialogs send back the hash of
+  the recipe they showed (`reviewed_hash`); if the catalog or the shared
+  library changed in between, nothing is installed (409 `recipe_changed`) and
+  the new text is shown for review. On a pin mismatch the index is read again
+  once (it is cached for an hour) before the recipe is refused.
 - **Catalog integrity:** sha256 pins in the index. Release binaries ship with
   checksums; `llbox update` verifies before replacing itself.
 - Parsers (recipe YAML, expressions, INI, protocol adapters, share bundles)
@@ -860,7 +874,9 @@ setting:
 - *always*: encrypt even on the LAN or VPN.
 - *off*: never encrypt. Choosing it for a link that crosses the internet
   needs an explicit confirmation ("anyone between these computers can read
-  prompts and replies"). The exposure report lists every such link.
+  prompts and replies"). The exposure report lists every such link. A direct
+  plain link keeps unsigned, unencrypted streams (relays and reverse links
+  protect theirs with a tunnel, which is always encrypted).
 By default encryption is **required** on unprotected paths. A node refuses
 plain mesh requests that arrive from a public address. A reverse proxy that
 ends HTTPS on the same machine counts as protected. A node never sends a
@@ -910,6 +926,8 @@ Two kinds of node, chosen when the pairing code is made:
 | Accepted from it | sync, API forwarding, gateway forwarding | its own descriptor, and answers to requests members send it |
 | Managed by | itself and other members | members, through the mesh; its console |
 
+- A worker states its own name and addresses; when a member's copy of its
+  entry (rewritten for a prefix change) replaces its own, it states them again.
 - A worker trusts members (it acts on their signed, on-behalf requests and
   the capabilities they carry); members never trust a worker: its records
   are ignored, it can't call their APIs, and nothing secret is sent to it.
@@ -1016,6 +1034,20 @@ Two kinds of node, chosen when the pairing code is made:
   your Hugging Face token again"; elevated-command approvals; a restart for a
   changed name or folder) and what was skipped. A replacement worker gets
   its predecessor's bundle onto itself and nothing else.
+  **After the restore returns**, the report is kept on the computer (the local
+  setting `restore.report`, never replicated, with what it takes to retry each
+  engine: its recipe and the non-secret choices) and each engine's state is
+  updated as its install finishes or fails: queued, installing, done, failed
+  (with the install's own plain reason). The Home page shows a notice while
+  anything is left: the engines that failed, each with its reason and "Try
+  again", the "needs attention" list, and "Dismiss"
+  (`GET /api/v2/restore`, `POST /api/v2/restore/retry {id}`,
+  `DELETE /api/v2/restore`; reading needs `installs.read`, the others
+  `installs.manage`; not recorded as mesh data). An engine still queued when
+  llbox restarted is shown as "Not reinstalled" with Try again. These routes
+  follow the computer switcher, so a member sees a worker's notice by viewing
+  that worker (workers have no page of their own); a worker's own custom
+  recipes are never run from a backup, so those have no Try again.
 
 ### Addresses and routing
 
@@ -1048,16 +1080,56 @@ Two kinds of node, chosen when the pairing code is made:
   itself) are known, non-removed *members*, and the final node is a known,
   non-removed peer; refuses if it is already on the list, the origin is, the
   previous hop isn't the last relay named, or it would be a third relay;
-  only sync, poke, `/mesh/api/` and `/mesh/gateway/` can pass. It then
+  only sync, poke and a tunnel (below) can pass. It then
   forwards the original request unchanged (method, path, signature
   headers) by its own `hops()` for the final node, avoiding nodes already
   visited, and streams the answer back untouched: the origin checks the
   final node's response signature, so a relay can't alter it. Bodies stream
-  (a small one is kept so another way can be tried), cancellation reaches
-  the final node, WebSocket upgrades can't pass. A relay rate-limits each
+  (a small one is kept so another way can be tried) and cancellation reaches
+  the final node. A relay rate-limits each
   origin (40 requests/s, burst 80, 128 at once). The final node verifies as
   for any request, by the origin's role. Peers show `via: "relay"` and
   `relay: "<name>"`.
+- **Tunnels (end to end through relays and reverse links).** Everything that
+  streams (forwarded `/mesh/api/` and `/mesh/gateway/` traffic, WebSocket
+  upgrades) goes through one mechanism: a byte pipe between the origin and
+  the final node, with pinned TLS inside. The origin sends a signed
+  `POST /mesh/tunnel` for the final node: an upgrade (`Upgrade: llbox-tunnel`,
+  answered 101) on an HTTP/1.1 hop, one full-duplex stream on an HTTP/2 hop (a
+  reverse link). A relay takes it through the same hop wrapper as any relayed
+  request (inner signature, via list, loop/role/length checks, rate limits),
+  opens the next leg itself (trying its ways in order) and then only copies
+  bytes both ways; its target is only ever a known, non-removed peer, reached
+  at that peer's own addresses or connection. The final node answers signed
+  for the request's nonce. Then the origin is the TLS client and the final
+  node the TLS server over the pipe, using the node-key certificate of §15
+  *Encryption* (the origin accepts only a certificate made from the final
+  node's pinned key; TLS 1.3, always on, whatever the outer links' setting).
+  So a relay can't read the traffic, can't answer in the final node's place,
+  and a changed or truncated stream is an error at the origin, never altered
+  data. Inside the pipe the origin sends ordinary signed HTTP/1.1 requests,
+  served by the normal mesh handler chain (every signature, role and
+  revocation check applies) but only requests signed by the tunnel's origin and
+  only for `/mesh/api/` and `/mesh/gateway/`: no other path, no other signer, no
+  nested tunnel. Only members open tunnels as origin (a worker never; the
+  target may be a worker). The ends frame the pipe (data and keepalive frames,
+  16 KB at most; a relay never looks at them): each end pings when quiet and gives up
+  after 70 seconds without any frame, and a relay closes a pipe that moved no
+  byte for 90 seconds, so a quiet but open WebSocket stays open while a dead
+  path is noticed end to end. A relay half-closes the other leg when one ends
+  cleanly. Each node serves at most 64 tunnels per origin and 256 in all (as
+  relay or final node), a leg and the TLS handshake have 15 seconds, and an
+  origin keeps at most 64 connections to one node through one way. Removing a
+  peer closes every tunnel it is part of at once, at the relay and at both
+  ends (a once-per-two-seconds sweep catches anything that raced).
+  *How the origin uses it:* a forwarded request that goes by a relay always
+  uses a tunnel; over a reverse link, upgrades do, and so does everything
+  while the link isn't encrypted (an encrypted link carries ordinary requests
+  as before). Tunnels are pooled per final node and way (`http.Transport`), so
+  a request doesn't pay a handshake; each request is signed afresh; a way that
+  fails before the request was answered falls through to the next (another
+  relay, another address). Plain direct links (the owner chose encryption
+  *off*) keep unsigned streams, as they always did.
 - **Reverse links:** when A reaches B but B can't reach A (A is behind a
   home router, B is a server), A keeps one connection open to B, and B sends
   its requests to A back through it. The requests are still signed end to
@@ -1083,9 +1155,15 @@ Two kinds of node, chosen when the pairing code is made:
   addresses failed, or it has none); it drops the link two minutes after B
   stops saying so. B uses A's addresses first, except while its last try
   failed: then the link comes first and the addresses are retried quietly
-  every minute. WebSocket upgrades can't pass through a link (HTTP/2).
-- Relays are members, so they see what they pass on. That's the same trust
-  as any member. Encryption is per hop.
+  every minute. HTTP/2 has no protocol upgrades, so WebSocket upgrades (and,
+  on a link that isn't encrypted, every forwarded request) go through a tunnel
+  over the link.
+- Relays are members, so they see what they pass on whole: sync and poke
+  (replicated data every member holds anyway). They do *not* see forwarded
+  prompts, replies, API calls or WebSocket traffic: that goes through a tunnel,
+  encrypted end to end with the final node's pinned key, so a relay only sees
+  who talks to whom and how many bytes. The outer hops keep their own
+  encryption setting (§15 *Encryption*); the tunnel's inner TLS is always on.
 - **Public address:** one net-wide setting (Settings → Network, replicated),
   used for share links and the addresses shown to people; any member can
   serve any share link, so it's usually the one internet-facing node.
@@ -1168,6 +1246,14 @@ actions & panel editing, raw engine flags.
   that jumps to the line. Problems come back as `{line, column, severity,
   message}`; a problem about the whole text has no line and shows in the list
   only. Recipe and policy Save is held back while the text has errors.
+  A recipe that is written correctly also gets **warnings** from planning it on
+  this computer: a requirement that isn't met, nothing under `source` that fits,
+  an expression that can't be worked out, and `inputs.name` where no input has
+  that name (`recipe.CheckPlan`). Warnings show with a triangle and a wavy
+  underline (errors: red circle) and never hold back Save. The check only
+  evaluates expressions: nothing is downloaded, written or run, and it uses
+  the hardware facts already detected (until the first detection it adds no
+  warnings rather than probing the machine).
 - **Removing an engine** (`DELETE /api/v2/installs/{id}`) says first what
   goes (`GET .../removal`): it stops a running engine, deletes its folder (only
   a direct child of the installs folder, never through a link), its panel

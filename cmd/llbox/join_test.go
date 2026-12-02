@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -266,11 +267,14 @@ func TestJoinWorkerInstallsAService(t *testing.T) {
 		}
 	})
 	var out lockedBuf
-	err := runJoin(context.Background(), &out, &out, joinOptions{Code: workerCode(t, member, "--port", freePort(t)), DataDir: dir, Yes: true, WaitFor: 30 * time.Second})
+	err := runJoin(context.Background(), &out, &out, joinOptions{Code: workerCode(t, member, "--port", freePort(t)), DataDir: dir, Yes: true, RunAs: "someone", WaitFor: 30 * time.Second})
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
-	if got.DataDir != dir {
+	if runtime.GOOS == "linux" && !strings.Contains(out.String(), "enable-linger") {
+		t.Fatalf("no word about logging out:\n%s", out.String())
+	}
+	if got.DataDir != dir || got.RunAs != "someone" {
 		t.Fatalf("install options: %+v", got)
 	}
 	if !strings.Contains(out.String(), "Installed llbox as a background service") || !strings.Contains(out.String(), "worker for alpha") {

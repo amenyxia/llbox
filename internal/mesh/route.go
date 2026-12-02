@@ -563,80 +563,112 @@ func (t *routeTransport) RoundTrip(in *http.Request) (*http.Response, error) {
 	if len(hs) == 0 {
 		return nil, fmt.Errorf("node %s has no address", t.peer.Name)
 	}
-	var lastErr error
+	upgrade := in.Header.Get("Upgrade") != ""
+	var lastErr, lastNoted error
 	for i, h := range hs {
-		if (h.rev != nil || h.relay != nil) && in.Header.Get("Upgrade") != "" {
-			// HTTP/2 has no protocol upgrades (WebSockets), so a reverse
-			// link can't carry them, and nor can a relay.
-			lastErr = errors.New("a connection upgrade can't go through " + t.peer.Name + "'s own connection or a relay")
-			continue
-		}
-		via, mode := &t.peer, r.mode // the node whose connection carries it
-		if h.relay != nil {
-			via, mode = h.relay, h.relayMode
-		}
-		w, err := t.m.wireForHop(ctx, mode, h, via)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		u, err := url.Parse(w.base)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		req := in.Clone(w.ctx)
-		req.URL.Scheme, req.URL.Host = u.Scheme, u.Host
-		req.URL.Path = strings.TrimRight(u.Path, "/") + in.URL.Path
-		req.URL.RawPath = ""
-		req.Host = u.Host
-		for k := range req.Header {
-			if strings.HasPrefix(k, "Llbox-") {
-				req.Header.Del(k)
-			}
-		}
-		var b []byte
-		if len(t.body) > 0 {
-			b = t.body
-		}
-		if err := t.m.ID.Sign(req, t.peer.ID, t.onBehalf, b); err != nil {
-			return nil, err
-		}
-		if b == nil {
-			req.Body, req.ContentLength = http.NoBody, 0
+		// Through a relay, and over a reverse link when the request is an
+		// upgrade (HTTP/2 has none) or the link isn't encrypted, the request
+		// goes through a tunnel to the final node: end to end, pinned TLS
+		// (tunnel.go). Everything else goes straight to an address, or over
+		// the connection the peer holds open.
+		tunnel := h.relay != nil || (h.rev != nil && (upgrade || !h.rev.secure))
+		var resp *http.Response
+		var err error
+		var td *tunnelDial
+		secure := true // a tunnel is always encrypted
+		if tunnel {
+			resp, td, err = t.viaTunnel(in, h, r.mode)
 		} else {
-			req.Body = io.NopCloser(bytes.NewReader(b))
-		}
-		if h.relay != nil {
-			if err := t.m.wrapForRelay(req, h.relay, t.peer.ID); err != nil {
-				lastErr = err
-				continue
-			}
-		}
-		rt := w.rt
-		if rt == nil {
-			rt = t.rt
-		}
-		resp, err := rt.RoundTrip(req)
-		if err == nil && h.relay != nil && resp.Header.Get(HeaderRelay) != "" && resp.StatusCode >= 400 && i < len(hs)-1 {
-			// The relay couldn't or wouldn't pass it on: another way may.
-			resp.Body.Close()
-			err = &RemoteError{Status: resp.StatusCode, Message: h.relay.Name + " couldn't pass the request on"}
+			resp, secure, err = t.direct(in, h, r.mode)
 		}
 		if err == nil {
-			t.m.noteReachedHop(ctx, &t.peer, h, w.secure)
+			t.m.noteReachedHop(ctx, &t.peer, h, secure)
 			return resp, nil
 		}
-		lastErr = err
+		lastErr, lastNoted = err, err
+		if td != nil && h.relay != nil && !td.netFail.Load() {
+			// The relay answered (or the tunnel came apart further on): it
+			// isn't a relay nobody can reach.
+			lastNoted = &RemoteError{Status: http.StatusBadGateway, Message: err.Error()}
+		}
 		if ctx.Err() != nil || i == len(hs)-1 {
 			break
 		}
-		t.m.noteFailedHop(ctx, &t.peer, h, err)
+		t.m.noteFailedHop(ctx, &t.peer, h, lastNoted)
 	}
 	if lastErr != nil && ctx.Err() == nil {
-		t.m.noteFailedHop(ctx, &t.peer, hs[len(hs)-1], lastErr)
+		t.m.noteFailedHop(ctx, &t.peer, hs[len(hs)-1], lastNoted)
 	}
 	return nil, lastErr
+}
+
+// signedCopy is a copy of in for sending to url u (scheme and host), signed
+// freshly for the peer: a nonce is only good once.
+func (t *routeTransport) signedCopy(ctx context.Context, in *http.Request, u *url.URL, path string) (*http.Request, error) {
+	req := in.Clone(ctx)
+	req.URL.Scheme, req.URL.Host = u.Scheme, u.Host
+	req.URL.Path = path
+	req.URL.RawPath = ""
+	req.Host = u.Host
+	for k := range req.Header {
+		if strings.HasPrefix(k, "Llbox-") {
+			req.Header.Del(k)
+		}
+	}
+	var b []byte
+	if len(t.body) > 0 {
+		b = t.body
+	}
+	if err := t.m.ID.Sign(req, t.peer.ID, t.onBehalf, b); err != nil {
+		return nil, err
+	}
+	if b == nil {
+		req.Body, req.ContentLength, req.GetBody = http.NoBody, 0, nil
+	} else {
+		req.Body = io.NopCloser(bytes.NewReader(b))
+	}
+	return req, nil
+}
+
+// direct sends in to the peer at one of its addresses, or over the
+// connection it holds open.
+func (t *routeTransport) direct(in *http.Request, h hop, mode string) (*http.Response, bool, error) {
+	w, err := t.m.wireForHop(in.Context(), mode, h, &t.peer)
+	if err != nil {
+		return nil, false, err
+	}
+	u, err := url.Parse(w.base)
+	if err != nil {
+		return nil, false, err
+	}
+	req, err := t.signedCopy(w.ctx, in, u, strings.TrimRight(u.Path, "/")+in.URL.Path)
+	if err != nil {
+		return nil, false, err
+	}
+	rt := w.rt
+	if rt == nil {
+		rt = t.rt
+	}
+	resp, err := rt.RoundTrip(req)
+	return resp, w.secure, err
+}
+
+// viaTunnel sends in to the peer through a tunnel (tunnel.go): over a pooled
+// connection, opening one if none is free.
+func (t *routeTransport) viaTunnel(in *http.Request, h hop, mode string) (*http.Response, *tunnelDial, error) {
+	td := &tunnelDial{final: t.peer, h: h, mode: mode}
+	ctx := context.WithValue(in.Context(), tunnelDialKey{}, td)
+	req, err := t.signedCopy(ctx, in, &url.URL{Scheme: "https", Host: "mesh.invalid"}, in.URL.Path)
+	if err != nil {
+		return nil, td, err
+	}
+	req.URL.RawQuery = in.URL.RawQuery
+	if len(t.body) > 0 {
+		b := t.body
+		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(b)), nil }
+	}
+	resp, err := t.m.tunnelTransport(&t.peer, h).RoundTrip(req)
+	return resp, td, err
 }
 
 // idleTimeout is how long a sync or backup transfer may go without a byte

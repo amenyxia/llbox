@@ -7,7 +7,8 @@ import { apiUrl } from "./api";
 // Type prefix → query key prefixes to refresh.
 const invalidates: Record<string, string[][]> = {
   "task.": [["tasks"], ["task"]],
-  "install.": [["installs"], ["install"]],
+  "install.": [["installs"], ["install"], ["restore"]],
+  "restore.": [["restore"]],
   "instance.": [["instances"], ["scheduler"], ["status"]],
   "sched.": [["scheduler"], ["instances"]],
   "account.": [["accounts"]],

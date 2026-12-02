@@ -219,6 +219,7 @@ func (m *Mesh) runReverse(ctx context.Context) {
 	t := time.NewTicker(reverseEvery)
 	defer t.Stop()
 	defer m.closeReverse()
+	defer m.closeTunnels()
 	for {
 		m.reverseTick(ctx)
 		select {
@@ -232,6 +233,7 @@ func (m *Mesh) runReverse(ctx context.Context) {
 // reverseTick starts the links this node needs, stops the ones it doesn't,
 // and closes the links of peers that were removed.
 func (m *Mesh) reverseTick(ctx context.Context) {
+	m.sweepTunnels()
 	peers, err := m.Peers(ctx)
 	if err != nil {
 		return

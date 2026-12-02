@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Confirm } from "@/components/ui/dialog";
 import { Empty, PageHeader, Progress, Skeleton, Stat as StatBox } from "@/components/ui/misc";
+import { RestoreNotice } from "@/components/restore-notice";
 import { PanelView, type PanelDef } from "@/pages/engines/panels";
 
 function greeting(): string {
@@ -416,6 +417,8 @@ export function HomePage() {
           </>
         }
       />
+
+      <RestoreNotice />
 
       {loading ? (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">

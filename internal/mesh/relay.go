@@ -46,8 +46,12 @@ import (
 // so nobody on the way can shorten it to start a loop; Llbox-Via repeats it
 // for the final node, which ignores it for authorization.
 //
-// Relays stream: the body goes on without being read whole (the final node
-// hashes it and checks the signature), and so does the answer.
+// What a relay passes on whole is sync and poke: bodies go on without being
+// read whole (the final node hashes them and checks the signature) and the
+// answer is the final node's, signed. Everything that streams (forwarded API
+// and gateway traffic, WebSockets) goes through a tunnel instead (tunnel.go):
+// the relay only copies the bytes of a TLS connection between the origin and
+// the final node.
 
 const (
 	relayPrefix = "/mesh/relay/"
@@ -408,13 +412,15 @@ func splitRelayURI(uri string) (final, inner string, ok bool) {
 }
 
 // relayable are the requests that may pass through a relay: what members
-// send each other. Joining, probing and reverse links are about one hop.
+// send each other whole (sync, poke, whose answers the origin checks) and a
+// tunnel (tunnel.go), which carries everything that streams: forwarded API
+// and gateway traffic never passes a relay in the clear. Joining, probing and
+// reverse links are about one hop.
 func relayable(p string) bool {
 	if path.Clean(p) != p {
 		return false
 	}
-	return p == "/mesh/sync" || p == "/mesh/poke" ||
-		strings.HasPrefix(p, "/mesh/api/") || strings.HasPrefix(p, "/mesh/gateway/")
+	return p == "/mesh/sync" || p == "/mesh/poke" || p == tunnelPath
 }
 
 func parseVia(onBehalf string) ([]string, bool) {
@@ -471,7 +477,14 @@ func (m *Mesh) serveRelay(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusForbidden, "relay_refused", "that request can't go through a relay")
 		return
 	}
-	if r.Header.Get("Upgrade") != "" {
+	tunnel := iu.Path == tunnelPath
+	switch {
+	case tunnel:
+		if r.Method != http.MethodPost || r.ProtoMajor != 2 && !strings.EqualFold(r.Header.Get("Upgrade"), tunnelProto) {
+			refuse(http.StatusBadRequest, "bad_request", "a tunnel is a connection upgrade")
+			return
+		}
+	case r.Header.Get("Upgrade") != "":
 		refuse(http.StatusBadRequest, "bad_request", "connection upgrades can't go through a relay")
 		return
 	}
@@ -535,6 +548,11 @@ func (m *Mesh) serveRelay(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 
+	if tunnel && bh != bodyHash(nil) {
+		refuse(http.StatusBadRequest, "bad_request", "a tunnel request has no body")
+		return
+	}
+
 	newVia := append(append([]string{}, via...), m.ID.ID)
 	excl := map[string]bool{m.ID.ID: true, origin.ID: true}
 	for _, v := range via {
@@ -543,6 +561,11 @@ func (m *Mesh) serveRelay(w http.ResponseWriter, r *http.Request) {
 	hs, rt := m.hopsFor(ctx, target, excl, maxRelayEdges-len(newVia))
 	if len(hs) == 0 {
 		refuse(http.StatusBadGateway, "node_unavailable", "no way to reach "+target.Name+" from here")
+		return
+	}
+	if tunnel {
+		m.relayTunnel(w, r, relayTunnelArgs{origin: origin, prev: prev, target: target, hs: hs, mode: rt.mode,
+			innerURI: innerURI, inner: inner, via: newVia})
 		return
 	}
 	rr := &relayTransport{m: m, final: target, hops: hs, mode: rt.mode, innerURI: innerURI, inner: inner, via: newVia, bh: bh}

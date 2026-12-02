@@ -3,6 +3,8 @@ package api
 import (
 	"strings"
 	"testing"
+
+	"github.com/amenyxia/llbox/internal/detect"
 )
 
 type checkReply struct {
@@ -87,4 +89,52 @@ func TestCheckEndpoints(t *testing.T) {
 	// Anyone who can read may check; nobody unauthenticated.
 	viewer.expect(viewer.post("/api/v2/check/ini", map[string]any{"text": ini}), 200, "")
 	h.anon().expect(h.anon().post("/api/v2/check/ini", map[string]any{"text": ini}), 401, "")
+}
+
+// A recipe that is written correctly but wouldn't install here gets warnings
+// from planning it, at the line they come from; warnings never make the
+// check fail. Nothing is detected, fetched or run to find them.
+func TestCheckRecipeWarnsAboutPlanning(t *testing.T) {
+	facts := detect.NewCache(detect.Options{DataDir: t.TempDir()})
+	h := newHarnessWith(t, func(d *Deps) { d.Facts = facts })
+	owner := h.seedLogin("alice", "owner")
+	text := "recipe: 1\nid: demo\nname: Demo\nversion: \"1\"\nkind: service\nbinary: x\n" +
+		"requires:\n  - check: ${{ tools.no_such_tool_here }}\n    fix: Install the tool.\n" +
+		"source:\n  - when: \"false\"\n    git: { repo: \"https://github.com/example/x\", ref: main }\n" +
+		"install:\n  - name: b\n    run: [make, \"${{ inputs.jobs }}\"]\n" +
+		"launch:\n  run: [\"${{ binary }}\"]\n"
+
+	// Nothing has been detected on this computer yet: the check doesn't
+	// start a detection, so it has nothing to add.
+	if cr := owner.check(t, "recipe", map[string]any{"text": text}); !cr.OK || len(cr.Problems) != 0 {
+		t.Fatalf("before detection: %+v", cr)
+	}
+	if facts.Cached() != nil {
+		t.Fatal("checking a recipe ran a detection")
+	}
+
+	facts.Get(t.Context())
+	cr := owner.check(t, "recipe", map[string]any{"text": text})
+	if !cr.OK {
+		t.Fatalf("warnings must not fail the check: %+v", cr)
+	}
+	if !cr.at(8, "Install the tool") || !cr.at(10, "nothing to download") || !cr.at(15, `"jobs"`) {
+		t.Fatalf("planning warnings: %+v", cr)
+	}
+	for _, p := range cr.Problems {
+		if p.Severity != "warning" {
+			t.Errorf("not a warning: %+v", p)
+		}
+	}
+	// Errors in how it is written come first and alone.
+	bad := strings.Replace(text, "kind: service\n", "kind: service\nbogus: 1\n", 1)
+	cr = owner.check(t, "recipe", map[string]any{"text": bad})
+	if cr.OK {
+		t.Fatalf("an error should fail it: %+v", cr)
+	}
+	for _, p := range cr.Problems {
+		if p.Severity == "warning" {
+			t.Errorf("planning warnings shown beside an error: %+v", p)
+		}
+	}
 }

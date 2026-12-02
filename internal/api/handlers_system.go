@@ -188,6 +188,7 @@ var eventCapability = map[string]auth.Capability{
 	"system.":   auth.SystemRead,
 	"task.":     auth.InstallsRead,
 	"install.":  auth.InstallsRead,
+	"restore.":  auth.InstallsRead,
 	"instance.": auth.ModelsRead,
 	"sched.":    auth.ModelsRead,
 }
