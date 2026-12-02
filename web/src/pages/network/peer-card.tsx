@@ -13,7 +13,7 @@ import { Skeleton } from "@/components/ui/misc";
 import { Tooltip } from "@/components/ui/tooltip";
 import { AddressesDialog } from "./addresses-dialog";
 import { AddressList } from "./address-list";
-import { EncryptionSetting, EncryptionState } from "./encryption-setting";
+import { EncryptionSetting, EncryptionState, ReceiverEncryptionSetting } from "./encryption-setting";
 import { PrefixSetting } from "./prefix-setting";
 import { useSystem } from "@/lib/queries";
 import { hostOf, isOnline, type Descriptor, type MeshStatus, type Peer } from "./types";
@@ -67,6 +67,9 @@ export function SelfCard({ st, canManage }: { st: MeshStatus; canManage: boolean
           <dt className="text-xs text-muted">Fingerprint</dt>
           <dd className="mt-0.5 font-mono text-[12.5px] break-all">{st.fingerprint}</dd>
           <p className="mt-0.5 text-xs text-muted">When you link computers, check that this matches on both screens.</p>
+        </div>
+        <div className="min-w-0 sm:col-span-2">
+          <ReceiverEncryptionSetting canManage={canManage} />
         </div>
       </dl>
       <AddressesDialog open={editing} onOpenChange={setEditing} current={addresses} />

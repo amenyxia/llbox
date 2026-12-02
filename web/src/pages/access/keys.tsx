@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Copy, Gauge, KeyRound, Plus, Trash2 } from "lucide-react";
+import { Check, Copy, Gauge, KeyRound, Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
 import { useCan, useMe } from "@/lib/auth";
@@ -10,7 +10,7 @@ import { copyText, formatDate, timeAgo } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Confirm, Dialog, DialogClose, DialogContent, DialogTrigger } from "@/components/ui/dialog";
+import { Confirm, Dialog, DialogClose, DialogContent } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/input";
 import { Code, Empty, Skeleton, Table } from "@/components/ui/misc";
 import { Switch } from "@/components/ui/switch";
@@ -65,6 +65,7 @@ function ModelPreview({ models, protocols, choose }: { models: string[]; protoco
   );
 }
 
+const KEEP = "keep";
 const EXPIRY = [
   { v: "30", label: "30 days" },
   { v: "90", label: "90 days" },
@@ -99,6 +100,7 @@ export function KeysPanel() {
   const admin = useCan("keys.admin");
   const [all, setAll] = useState(false);
   const [detail, setDetail] = useState<ApiKey | null>(null);
+  const [editing, setEditing] = useState<ApiKey | null>(null);
   const [created, setCreated] = useState<{ key: ApiKey; secret: string } | null>(null);
   const qc = useQueryClient();
   const q = useQuery({
@@ -189,6 +191,9 @@ export function KeysPanel() {
                           <Button size="sm" variant="ghost" aria-label={`Usage and limits for ${k.name}`} onClick={() => setDetail(k)}>
                             <Gauge /> <span className="hidden sm:inline">Usage & limits</span>
                           </Button>
+                          <Button size="sm" variant="ghost" aria-label={`Edit ${k.name}`} onClick={() => setEditing(k)}>
+                            <Pencil /> <span className="hidden sm:inline">Edit</span>
+                          </Button>
                           <Confirm
                             trigger={
                               <Button size="icon-sm" variant="ghost" aria-label={`Revoke ${k.name}`}>
@@ -214,6 +219,7 @@ export function KeysPanel() {
       <Dialog open={!!detail} onOpenChange={(o) => !o && setDetail(null)}>
         {detail ? <KeyDetailDialog apiKey={detail} /> : null}
       </Dialog>
+      {editing ? <KeyDialog key={editing.id} open onOpenChange={(o) => !o && setEditing(null)} existing={editing} /> : null}
       <Dialog open={!!created} onOpenChange={(o) => !o && setCreated(null)}>
         {created ? <SecretBody apiKey={created.key} secret={created.secret} /> : null}
       </Dialog>
@@ -273,20 +279,43 @@ function SecretBody({ apiKey, secret }: { apiKey: ApiKey; secret: string }) {
 }
 
 function CreateKeyDialog({ onCreated }: { onCreated: (r: { key: ApiKey; secret: string }) => void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Button variant="primary" onClick={() => setOpen(true)}>
+        <Plus /> New key
+      </Button>
+      {open ? <KeyDialog open onOpenChange={setOpen} onCreated={onCreated} /> : null}
+    </>
+  );
+}
+
+/** Create a key, or (with `existing`) change what one can do. A key's secret is never shown again. */
+function KeyDialog({
+  open,
+  onOpenChange,
+  existing,
+  onCreated,
+}: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  existing?: ApiKey;
+  onCreated?: (r: { key: ApiKey; secret: string }) => void;
+}) {
   const { me } = useMe();
   const canModels = useCan("models.read");
-  const [open, setOpen] = useState(false);
   const qc = useQueryClient();
+  const g = existing?.grants;
 
-  const [name, setName] = useState("");
-  const [models, setModels] = useState<string[]>(["*"]);
-  const [mounts, setMounts] = useState<string[]>([]);
-  const [protocols, setProtocols] = useState<string[]>([]);
-  const [choose, setChoose] = useState(true);
-  const [caps, setCaps] = useState<string[]>([]);
-  const [manage, setManage] = useState(false);
-  const [expiry, setExpiry] = useState("90");
-  const [cidrs, setCidrs] = useState("");
+  const [name, setName] = useState(existing?.name ?? "");
+  const [models, setModels] = useState<string[]>(g ? g.models : ["*"]);
+  const [mounts, setMounts] = useState<string[]>(g?.mounts ?? []);
+  const [protocols, setProtocols] = useState<string[]>(g?.protocols ?? []);
+  const [choose, setChoose] = useState(g?.choose_computer ?? true);
+  const [caps, setCaps] = useState<string[]>(g?.capabilities ?? []);
+  const [manage, setManage] = useState((g?.capabilities.length ?? 0) > 0);
+  const [expiry, setExpiry] = useState(existing ? KEEP : "90");
+  const [cidrs, setCidrs] = useState((existing?.allow_cidrs ?? []).join(", "));
 
   const routes = useQuery({ queryKey: ["status", "routes"], queryFn: () => api.get<Routes>("/routes"), enabled: open && canModels });
   const capList = useQuery({
@@ -297,34 +326,28 @@ function CreateKeyDialog({ onCreated }: { onCreated: (r: { key: ApiKey; secret: 
   });
   const mine = useMemo(() => (capList.data ?? []).filter((c) => me.capabilities.includes(c.name)), [capList.data, me.capabilities]);
 
-  const reset = () => {
-    setName("");
-    setModels(["*"]);
-    setMounts([]);
-    setProtocols([]);
-    setChoose(true);
-    setCaps([]);
-    setManage(false);
-    setExpiry("90");
-    setCidrs("");
-  };
-
   const create = useMutation({
-    mutationFn: () =>
-      api.post<{ key: ApiKey; secret: string }>("/keys", {
+    mutationFn: async () => {
+      const body = {
         name: name.trim(),
-        grants: { models, protocols, mounts, nodes: [], choose_computer: choose, capabilities: manage ? caps : [] },
+        grants: { models, protocols, mounts, nodes: g?.nodes ?? [], choose_computer: choose, capabilities: manage ? caps : [] },
         allow_cidrs: cidrs
           .split(/[\s,]+/)
           .filter(Boolean)
           .map((a) => (a.includes("/") ? a : `${a}/${a.includes(":") ? 128 : 32}`)),
-        expires_at: expiry === "never" ? null : new Date(Date.now() + Number(expiry) * 86400e3).toISOString(),
-      }),
+        ...(expiry === KEEP ? {} : { expires_at: expiry === "never" ? null : new Date(Date.now() + Number(expiry) * 86400e3).toISOString() }),
+      };
+      if (existing) {
+        await api.patch(`/keys/${seg(existing.id)}`, body);
+        return null;
+      }
+      return api.post<{ key: ApiKey; secret: string }>("/keys", body);
+    },
     onSuccess: (r) => {
       qc.invalidateQueries({ queryKey: ["keys"] });
-      setOpen(false);
-      reset();
-      onCreated(r);
+      onOpenChange(false);
+      if (r) onCreated?.(r);
+      else toast.success("Key updated. The change applies right away.");
     },
     onError: (e) => {
       const m = errorMessage(e);
@@ -336,23 +359,18 @@ function CreateKeyDialog({ onCreated }: { onCreated: (r: { key: ApiKey; secret: 
   const toggle = <T,>(list: T[], v: T) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button variant="primary">
-          <Plus /> New key
-        </Button>
-      </DialogTrigger>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         wide
-        title="Create an API key"
-        description="Choose what this key may use. You can always revoke it later."
+        title={existing ? `Edit “${existing.name}”` : "Create an API key"}
+        description={existing ? "Change what this key may use. The secret stays the same and isn't shown again." : "Choose what this key may use. You can always revoke it later."}
         footer={
           <>
-            <Button variant="ghost" onClick={() => setOpen(false)}>
+            <Button variant="ghost" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
             <Button variant="primary" loading={create.isPending} disabled={!name.trim() || nothing} onClick={() => create.mutate()}>
-              Create key
+              {existing ? "Save changes" : "Create key"}
             </Button>
           </>
         }
@@ -409,7 +427,7 @@ function CreateKeyDialog({ onCreated }: { onCreated: (r: { key: ApiKey; secret: 
 
           <Field label="Expires">
             <div className="flex flex-wrap gap-2">
-              {EXPIRY.map((e) => (
+              {(existing ? [{ v: KEEP, label: existing.expires_at ? `Keep (${formatDate(existing.expires_at).split(",")[0]})` : "Keep (never)" }, ...EXPIRY] : EXPIRY).map((e) => (
                 <Button key={e.v} type="button" size="sm" variant={expiry === e.v ? "primary" : "outline"} onClick={() => setExpiry(e.v)}>
                   {e.label}
                 </Button>

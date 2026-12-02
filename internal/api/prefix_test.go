@@ -81,3 +81,23 @@ func TestKeyGrantsModelPatternsAndChooseComputer(t *testing.T) {
 		t.Fatalf("choose_computer false: %d %s", r.Status, r.Body)
 	}
 }
+
+// Editing a key's grants through PATCH uses the same checks as creating one.
+func TestKeyPatchGrantsModelPatterns(t *testing.T) {
+	h := newHarness(t)
+	owner := h.seedLogin("alice", "owner")
+	r := owner.post("/api/v2/keys", map[string]any{"name": "k", "grants": map[string]any{"models": []string{"*"}}})
+	if r.Status != 201 {
+		t.Fatalf("create: %d %s", r.Status, r.Body)
+	}
+	var made struct{ Key struct{ ID string } }
+	r.decode(t, &made)
+	path := "/api/v2/keys/" + made.Key.ID
+	if r := owner.patch(path, map[string]any{"grants": map[string]any{"models": []string{"re:(unclosed"}}}); r.Status != 400 {
+		t.Fatalf("bad regex on edit: %d %s", r.Status, r.Body)
+	}
+	r = owner.patch(path, map[string]any{"grants": map[string]any{"models": []string{"d:qwen*"}, "choose_computer": false}})
+	if r.Status != 200 || !strings.Contains(string(r.Body), `"choose_computer":false`) || !strings.Contains(string(r.Body), "d:qwen*") {
+		t.Fatalf("edit: %d %s", r.Status, r.Body)
+	}
+}
