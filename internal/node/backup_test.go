@@ -357,7 +357,28 @@ func goOffline(t *testing.T, a, b *meshNode, id string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	b.n.Shutdown(ctx)
-	a.n.db.ExecContext(context.Background(), "UPDATE mesh_peers SET last_seen = ? WHERE id = ?", time.Now().Add(-time.Hour).UnixMilli(), id)
+	backdate(t, a, id)
+}
+
+// backdate marks a peer as last seen an hour ago. A sync that was already
+// in flight when the peer stopped can finish afterwards and stamp it as seen
+// again, so it repeats until the old time sticks.
+func backdate(t *testing.T, a *meshNode, id string) {
+	t.Helper()
+	old := time.Now().Add(-time.Hour).UnixMilli()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		a.n.db.ExecContext(context.Background(), "UPDATE mesh_peers SET last_seen = ? WHERE id = ?", old, id)
+		time.Sleep(150 * time.Millisecond)
+		var seen int64
+		a.n.db.QueryRowContext(context.Background(), "SELECT last_seen FROM mesh_peers WHERE id = ?", id).Scan(&seen)
+		if seen == old {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("peer %s keeps being seen", id)
+		}
+	}
 }
 
 type joined struct {
@@ -588,11 +609,16 @@ func TestReplaceRestoresAWorker(t *testing.T) {
 		t.Fatalf("the worker holds %d backups of other computers", others)
 	}
 
+	// The member has taken the worker's own name before it dies.
+	eventually(t, "the member to know the worker's name", func() bool {
+		p, err := a.n.mesh.Peer(ctx, wid)
+		return err == nil && p.Name == "vps"
+	})
 	// The worker dies; its replacement is a worker too.
 	ctx2, cancel := context.WithTimeout(ctx, 10*time.Second)
 	w.n.Shutdown(ctx2)
 	cancel()
-	a.n.db.ExecContext(ctx, "UPDATE mesh_peers SET last_seen = ? WHERE id = ?", time.Now().Add(-time.Hour).UnixMilli(), wid)
+	backdate(t, a, wid)
 	st, out = a.do(t, "POST", "/api/v2/mesh/peers/"+wid+"/replace", `{}`)
 	if st != 200 {
 		t.Fatalf("replace: %d %s", st, out)
