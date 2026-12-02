@@ -471,6 +471,21 @@ session. So:
   `tokens_in`.
 - Route table = model routes + mounts → node + install, advertised across
   the mesh (§15). `/api/v2/routes` lists everything.
+- **Computer prefixes.** Every computer has a short prefix, e.g. `d` for the
+  desktop, `m` for the Mac, `s` for the server. The default is the first
+  letter(s) of its name, made unique across the mesh; you can change it in
+  Network or with `llbox link prefix`. It lives in the peer record, and
+  members set it for workers. `d:qwen3:8b` always goes to the desktop: no
+  fallback and no load balancing, and an error if the desktop is offline. A
+  prefix is recognised only when the part before the first `:` is a known
+  prefix, so Ollama-style `name:tag` names keep working. A plain name
+  (`qwen3:8b`) means "any computer that has it": loaded first, then least
+  busy, members before workers.
+- **Model list** (`/v1/models` etc.): requests always accept both forms.
+  The listing shows plain names when only one computer has models, and
+  prefixed names once more than one does. `gateway.model_names: auto |
+  prefixed | plain | both` overrides this. Keys with a nodes grant only see
+  their computers' names.
 
 ## 9. Model files & downloads (keep the `hf` CLI)
 
@@ -761,11 +776,17 @@ setting:
   LAN range or a VPN range (e.g. 100.64/10). `https://` addresses (behind a
   proxy) are already encrypted.
 - *always*: encrypt even on the LAN or VPN.
-Encryption is **mandatory** on unprotected paths. A node refuses plain mesh
-requests that arrive from a public address. A reverse proxy that ends HTTPS
-on the same machine counts as protected. A node never sends a signed
-request in plain text to a public address. Workers on rented servers are
-therefore encrypted with no setup. Mesh endpoints live under `/mesh/…` on the llbox port;
+- *off*: never encrypt. Choosing it for a link that crosses the internet
+  needs an explicit confirmation ("anyone between these computers can read
+  prompts and replies"). The exposure report lists every such link.
+By default encryption is **required** on unprotected paths. A node refuses
+plain mesh requests that arrive from a public address. A reverse proxy that
+ends HTTPS on the same machine counts as protected. A node never sends a
+signed request in plain text to a public address. A node's own
+`mesh.encryption: required | optional` turns the refusal off. It's set
+locally only (config/console/UI with the same confirmation), never by
+another node. Turning a link *off* therefore needs both ends to agree.
+Workers on rented servers are encrypted with no setup. Mesh endpoints live under `/mesh/…` on the llbox port;
 cross-node gateway traffic is forwarded through them too.
 
 ### What is shared, and how
@@ -823,9 +844,10 @@ Two kinds of node, chosen when the pairing code is made:
   joins. The member then checks it can reach the worker back. If it can't,
   it says so in plain words ("open port 8470 in your provider's
   firewall"). Nothing is asked on the worker.
-- **A worker can't pull traffic away.** A model name that a member serves
-  is never routed to a worker. Workers get traffic only for models no member
-  has. Unknown roles count as worker (fail closed). Members don't send their
+- **A worker can't pull traffic away.** A plain model name that a member
+  serves is never routed to a worker. A worker gets plain-name traffic only
+  for models no member has, and always gets traffic for its own prefix
+  (§8). Unknown roles count as worker (fail closed). Members don't send their
   own descriptor to workers.
 - **Worker mounts need their own origin.** A worker's web app (mount) is
   served only with subdomain routing. A path mount would share the gateway
@@ -924,7 +946,7 @@ Generic importers only:
     worker management through the mesh.
     14c. **Worker setup & mesh encryption:** `llbox worker <code>` set up by
     the member, workers own their name/addresses, rejoin after removal,
-    built-in TLS with pinned keys (auto/always, mandatory on public paths).
+    built-in TLS with pinned keys (auto/always/off, required on public paths unless a node opts out), computer prefixes for model names.
 15. **Indirect links:** reachability in descriptors, relaying over members.
 16. **Shared state:** mesh-wide usage from replicated counters (per
     computer, "as of"), transitive counter gossip, replicated hourly request
