@@ -109,3 +109,36 @@ func TestWorkerSkipsKeyLimitsForMemberRequests(t *testing.T) {
 		t.Fatalf("model the worker doesn't serve: %d", w.Code)
 	}
 }
+
+// A path mount that lives on a worker would share this gateway's origin (and
+// cookies) with the owner's other apps: it is only served on its own
+// subdomain, and a path request gets a plain explanation.
+func TestWorkerMountsNeedTheirOwnAddress(t *testing.T) {
+	f := &workerRemote{fakeRemote: fakeRemote{mounts: map[string]string{"workerapp": "nW", "memberapp": "nB"}}}
+	e := newEnv(t)
+	e.gw.d.Remote = f
+	k := e.key(auth.Grants{Mounts: []string{"*"}})
+
+	// By path: refused with words, nothing reaches the worker.
+	res, body := e.do("GET", "/workerapp/page", k, "", "Accept", "text/html")
+	if res.StatusCode != 404 || !strings.Contains(body, "Web apps on workers need their own address. Set a base domain in Settings") ||
+		!strings.HasPrefix(res.Header.Get("Content-Type"), "text/plain") {
+		t.Fatalf("path mount on a worker: %d %q %v", res.StatusCode, body, res.Header)
+	}
+	res, body = e.do("GET", "/workerapp/api", k, "")
+	if res.StatusCode != 404 || !strings.Contains(body, "worker_mount_needs_domain") {
+		t.Fatalf("path mount on a worker, as an API: %d %q", res.StatusCode, body)
+	}
+	if f.reached != 0 {
+		t.Fatalf("the worker was asked %d times", f.reached)
+	}
+	// By its own subdomain: forwarded (and counted here).
+	res, _ = e.do("GET", "/page", k, "", "Host", "workerapp.llm.test")
+	if res.StatusCode != 200 || f.reached != 1 {
+		t.Fatalf("subdomain mount on a worker: %d, reached %d", res.StatusCode, f.reached)
+	}
+	// A member's mount is unaffected.
+	if res, body := e.do("GET", "/memberapp/page", k, ""); res.StatusCode != 200 || body != "remote" {
+		t.Fatalf("path mount on a member: %d %q", res.StatusCode, body)
+	}
+}

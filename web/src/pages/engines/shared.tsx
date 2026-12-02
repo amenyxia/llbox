@@ -152,7 +152,7 @@ export function TaskLog({ taskId, height = "max-h-72" }: { taskId: string; heigh
 }
 
 /** Where the gateway can be reached from this browser. */
-export function useGateway(): { origin: string; localOnly: boolean; host: string; baseDomain?: string } {
+export function useGateway(): { origin: string; localOnly: boolean; host: string; baseDomain?: string; bound: boolean } {
   const sys = useSystem().data as SystemInfo | undefined;
   const addr = sys?.listen.gateway ?? "";
   const i = addr.lastIndexOf(":");
@@ -161,10 +161,12 @@ export function useGateway(): { origin: string; localOnly: boolean; host: string
   const localOnly = host === "127.0.0.1" || host === "localhost" || host === "::1";
   if (host === "" || host === "0.0.0.0" || host === "::") host = window.location.hostname;
   const h = host.includes(":") ? `[${host}]` : host;
-  return { origin: `http://${h}${port ? `:${port}` : ""}`, localOnly, host, baseDomain: sys?.base_domain };
+  // A worker has no gateway: its apps are opened through your own computers.
+  return { origin: `http://${h}${port ? `:${port}` : ""}`, localOnly, host, baseDomain: sys?.base_domain, bound: addr !== "" || !sys };
 }
 
-export function mountUrl(m: MountRoute, gw: { origin: string; baseDomain?: string }): string | null {
+export function mountUrl(m: MountRoute, gw: { origin: string; baseDomain?: string; bound?: boolean }): string | null {
+  if (gw.bound === false) return null;
   if (m.ui === "prefix") return `${gw.origin}/${m.name}/`;
   if (m.ui === "subdomain" && gw.baseDomain) {
     const u = new URL(gw.origin);

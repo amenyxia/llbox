@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,8 +17,8 @@ import (
 // Mesh is the mesh as the management API sees it.
 type Mesh interface {
 	Status(ctx context.Context) (any, error)
-	// Invite makes a pairing code for a member (worker false) or a worker.
-	Invite(ctx context.Context, accountID string, worker bool) (code string, expires time.Time, err error)
+	// Invite makes a pairing code for a member or a worker (see InviteOpts).
+	Invite(ctx context.Context, accountID string, o mesh.InviteOpts) (code string, expires time.Time, err error)
 	Join(ctx context.Context, code string) (any, error)
 	Remove(ctx context.Context, id string) error
 	// Addresses are the addresses other computers use for this one.
@@ -65,11 +66,33 @@ func (a *API) meshStatus(w http.ResponseWriter, r *http.Request, _ *auth.Princip
 func (a *API) meshInvite(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
 	var in struct {
 		Worker bool `json:"worker"`
+		// For a worker: what to call it, the address your computers use to
+		// reach it ("" = the address it connects from) and its llbox port.
+		Name    string `json:"name"`
+		Address string `json:"address"`
+		Port    int    `json:"port"`
 	}
 	if r.ContentLength != 0 && httpx.DecodeJSON(w, r, &in, 4<<10) != nil {
 		return
 	}
-	code, exp, err := a.d.Mesh.Invite(r.Context(), p.AccountID, in.Worker)
+	o := mesh.InviteOpts{Worker: in.Worker, Name: in.Name, Port: in.Port}
+	if !in.Worker && (in.Name != "" || in.Address != "" || in.Port != 0) {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid", "a name, address and port only apply to a worker")
+		return
+	}
+	if in.Worker && strings.TrimSpace(in.Address) != "" {
+		port := in.Port
+		if port == 0 {
+			port = mesh.DefaultWorkerPort
+		}
+		addr, err := netaddr.Normalize(strings.TrimSpace(in.Address), strconv.Itoa(port))
+		if err != nil {
+			httpx.WriteError(w, http.StatusBadRequest, "invalid", err.Error())
+			return
+		}
+		o.Address = addr
+	}
+	code, exp, err := a.d.Mesh.Invite(r.Context(), p.AccountID, o)
 	if err != nil {
 		httpx.WriteError(w, http.StatusConflict, "not_ready", err.Error())
 		return
@@ -79,7 +102,14 @@ func (a *API) meshInvite(w http.ResponseWriter, r *http.Request, p *auth.Princip
 	} else {
 		httpx.SetSummary(r, "created a pairing code")
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"code": code, "expires_at": exp, "worker": in.Worker})
+	out := map[string]any{"code": code, "expires_at": exp, "worker": in.Worker}
+	if in.Worker {
+		if ws, ok := mesh.CodeWorkerSetup(code); ok {
+			out["name"], out["port"], out["address"] = ws.Name, ws.Port, ws.Address
+		}
+		out["command"] = "llbox worker " + code
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
 func (a *API) meshJoin(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
@@ -93,7 +123,7 @@ func (a *API) meshJoin(w http.ResponseWriter, r *http.Request, p *auth.Principal
 	if httpx.DecodeJSON(w, r, &in, 8<<10) != nil {
 		return
 	}
-	peer, err := a.d.Mesh.Join(r.Context(), in.Code)
+	res, err := a.d.Mesh.Join(r.Context(), in.Code)
 	if err != nil {
 		var re *mesh.RemoteError
 		if errors.As(err, &re) {
@@ -104,7 +134,7 @@ func (a *API) meshJoin(w http.ResponseWriter, r *http.Request, p *auth.Principal
 		return
 	}
 	httpx.SetSummary(r, "joined a mesh")
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"peer": peer})
+	httpx.WriteJSON(w, http.StatusOK, res)
 }
 
 func (a *API) meshRemove(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {

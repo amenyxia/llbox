@@ -64,11 +64,21 @@ reaching A.
 
 A **worker** is a machine you don't fully trust, such as a rented VPS or GPU
 box. It runs recipes and models for you without ever getting access to your
-things in return. Make its code with `llbox link invite --worker` (or
-**Network → Link a computer → A worker**) and enter it on the worker with
-`llbox link join <code>`. On a fresh machine `llbox init` asks first whether
-it is one of your computers or a worker, and never prints a setup code for a
-worker.
+things in return.
+
+Add one from **Network → Link a computer → A worker**: give it a name and,
+if you know it, the address your computers use to reach it (leave that empty
+to use the address it connects from). You get one line to paste on the worker:
+
+    llbox worker <code>
+
+That is all. The worker sets itself up (no web interface, link port open,
+that name), installs llbox as a background service, starts it and links. If
+your computers can't reach it afterwards, you're told in plain words what to
+open ("open port 8470 in your provider's firewall"). Add `--foreground` to run
+llbox in that window instead of installing a service (Ctrl-C stops it). The
+same line comes from `llbox link invite --worker [--name N] [--address A]`.
+`llbox init` also offers a worker setup by hand (then `llbox link join <code>`).
 
 - A worker learns only the list of your computers (names, keys, addresses).
   No accounts, keys, limits, shares or settings are copied to it, and its own
@@ -76,8 +86,12 @@ worker.
 - It runs only the link port: no web interface, no management API, no MCP, no
   model gateway. `llbox ui on` is refused on it. Its local console still
   works, and `llbox status` shows it is a worker and for whom.
-- Your computers ignore everything a worker sends except that it is alive, and
-  refuse its API and gateway calls. Workers never forward to anyone.
+- Your computers ignore everything a worker sends except that it is alive and
+  what it calls itself and where it can be reached (`llbox addresses set` on
+  the worker reaches them), and refuse its API and gateway calls. Workers never
+  forward to anyone. A model or app your own computers serve is never sent to a
+  worker; workers get only what none of them has. A worker's web app is served
+  only on its own subdomain (set a base domain in Settings).
 - You manage it from any of your computers (Network, or
   `/api/v2/nodes/<worker>/...`) with your own capabilities; its history shows
   `<computer>/<user>`. Clients use its models through your computers, which
@@ -85,8 +99,8 @@ worker.
 - Removing a worker (`llbox link remove`) revokes it; it notices, forgets the
   member list and is an ordinary unlinked computer again (web interface still
   off; `llbox ui on` turns it back on). Its installs and models stay. A
-  removed machine can't rejoin with the same identity; delete its `node.key`
-  to start over.
+  fresh code lifts the removal: a removed computer or worker joins again with
+  a new code (for a worker, `llbox worker <new code>`).
 
 If a computer's own addresses don't work from where you are (say, a VPN
 address only your computer can use), choose others for just that computer:
@@ -130,7 +144,8 @@ llbox doctor [--fix]     check data dir, config, ports, database, service, expos
 llbox init               first-time setup: name, address other computers use, web access
                          (asks questions on a terminal; flags for scripts)
 llbox status [--json]    this node, linked computers, loaded models, running tasks
-llbox link invite        make a one-time code for another computer (--worker: for a worker)
+llbox link invite        make a one-time code for another computer (--worker [--name N] [--address A]: the line for a worker)
+llbox worker CODE        set this machine up as a worker and link it (--foreground to run it in this window)
 llbox link join CODE     join the computers behind a code
 llbox link list|remove   see or remove linked computers
 llbox link pin C ADDR... choose the addresses to reach computer C at (--clear to undo)

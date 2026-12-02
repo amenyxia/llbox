@@ -13,7 +13,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,9 +64,12 @@ type Deps struct {
 	// RoleChanged is called when this node's own role changes: it joined a
 	// mesh as a worker, or (RoleMember) it left one.
 	RoleChanged func(role string)
-	Client      *http.Client
-	Log         *slog.Logger
-	Now         func() time.Time
+	// ClientIP is the real address a request came from (trusted proxies
+	// respected). Nil = the connection's own address.
+	ClientIP func(r *http.Request) string
+	Client   *http.Client
+	Log      *slog.Logger
+	Now      func() time.Time
 }
 
 // Mesh is this node's view of its mesh.
@@ -82,6 +87,8 @@ type Mesh struct {
 	revoked     atomic.Bool // this node was removed from the mesh
 	role        atomic.Pointer[string]
 	verifyAny   *Verifier // like verify, but also knows removed nodes (see serveSync)
+	verifyProbe *Verifier // like verify, but also knows the node this one is joining
+	joining     atomic.Pointer[pendingJoin]
 	peerGen     atomic.Int64
 	syncMu      sync.Map // peer id -> *sync.Mutex
 	recheckBusy sync.Map // peer id -> true while its addresses are being rechecked
@@ -113,6 +120,12 @@ func New(d Deps) *Mesh {
 	m.Records.OnChange = func(r Record) { m.schedulePush() }
 	m.verify = &Verifier{Self: d.Identity.ID, Lookup: m.lookupKey, Now: d.Now}
 	m.verifyAny = &Verifier{Self: d.Identity.ID, Lookup: m.lookupKeyAny, Now: d.Now}
+	m.verifyProbe = &Verifier{Self: d.Identity.ID, Now: d.Now, Lookup: func(id string) (ed25519.PublicKey, error) {
+		if pj := m.joining.Load(); pj != nil && pj.node == id {
+			return pj.pub, nil
+		}
+		return m.lookupKey(id)
+	}}
 	role := RoleMember
 	if v, _ := d.DB.Setting(context.Background(), roleSetting); v == RoleWorker {
 		role = RoleWorker
@@ -222,6 +235,7 @@ func (m *Mesh) Handler() http.Handler {
 	mux.HandleFunc("POST /mesh/join", m.serveJoin)
 	mux.HandleFunc("GET /mesh/sync", m.signedWith(m.verifyAny, true, true, maxControlBody, m.serveSync))
 	mux.HandleFunc("POST /mesh/poke", m.signedWith(m.verify, false, true, maxControlBody, m.servePoke))
+	mux.HandleFunc("POST /mesh/probe", m.serveProbe)
 	fwd := m.signedWith(m.verify, false, false, maxForwardBody, func(w http.ResponseWriter, r *http.Request, c *Caller) {
 		if m.d.Forward == nil {
 			writeErr(w, http.StatusNotFound, "not_found", "forwarding is not available on this node")
@@ -332,8 +346,18 @@ func (m *Mesh) serveSync(w http.ResponseWriter, r *http.Request, c *Caller) {
 		m.writeSigned(w, r, http.StatusOK, resp)
 		return
 	case m.IsWorker():
-		// A worker holds nothing to replicate: only the member list, which
-		// the members already have.
+		// A worker holds nothing to replicate. The only thing it tells its
+		// members is its own entry in the member list: its name and where
+		// to reach it. (Another worker is told nothing.)
+		if c.Role != RoleWorker {
+			recs, next, err := m.Records.Since(ctx, since, syncBatch)
+			if err != nil {
+				writeErr(w, http.StatusInternalServerError, "internal", "sync failed")
+				return
+			}
+			resp.Next, resp.More = next, len(recs) == syncBatch
+			resp.Records = ownPeerRecord(recs, m.ID.ID)
+		}
 	default:
 		recs, next, err := m.Records.Since(ctx, since, syncBatch)
 		if err != nil {
@@ -351,7 +375,8 @@ func (m *Mesh) serveSync(w http.ResponseWriter, r *http.Request, c *Caller) {
 		}
 	}
 	if r.URL.Query().Get("full") == "1" || !resp.More {
-		if m.d.Describe != nil {
+		// Members don't tell a worker about themselves beyond who they are.
+		if m.d.Describe != nil && !(c.Role == RoleWorker && !m.IsWorker()) {
 			resp.Descriptor = m.d.Describe(ctx)
 		}
 		if m.d.LocalCounters != nil && c.Role != RoleWorker && !m.IsWorker() {
@@ -359,6 +384,17 @@ func (m *Mesh) serveSync(w http.ResponseWriter, r *http.Request, c *Caller) {
 		}
 	}
 	m.writeSigned(w, r, http.StatusOK, resp)
+}
+
+// ownPeerRecord keeps the record a node wrote about itself, if any.
+func ownPeerRecord(recs []Record, self string) []Record {
+	var out []Record
+	for _, r := range recs {
+		if r.Kind == "peer" && r.ID == self && r.Origin == self && !r.Deleted {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // onlyPeers keeps the membership records.
@@ -523,8 +559,11 @@ func (m *Mesh) syncPeer(ctx context.Context, p *Peer) {
 		switch {
 		case p.Role == RoleWorker:
 			// Members never take data from a worker, only the news that it
-			// is alive (its descriptor).
+			// is alive (its descriptor) and what it calls itself and where it
+			// can be reached (its own entry in the member list).
+			own := ownPeerRecord(resp.Records, p.ID)
 			resp.Records, resp.Counters, resp.More = nil, nil, false
+			m.takeWorkerSelf(ctx, p, own)
 		case m.IsWorker():
 			resp.Records, resp.Counters = onlyPeers(resp.Records), nil
 		}
@@ -613,6 +652,54 @@ type pairCode struct {
 	Node      string   `json:"n"`
 	Secret    string   `json:"s"`
 	Worker    bool     `json:"w,omitempty"` // the code adds a worker, not a member
+	// Key is the inviter's public key, so the joiner can check it is talking
+	// to the right node (the node id is a hash of it).
+	Key string `json:"k,omitempty"`
+	// For a worker code: what the worker is called, the port its llbox
+	// listens on, and the address the members reach it at ("" = the address
+	// it connects from).
+	Label         string `json:"l,omitempty"`
+	Port          int    `json:"p,omitempty"`
+	WorkerAddress string `json:"wa,omitempty"`
+}
+
+// DefaultWorkerPort is the llbox port a worker listens on unless the code
+// says otherwise.
+const DefaultWorkerPort = 8470
+
+// Worker is what a worker code tells the worker to be.
+type WorkerSetup struct {
+	Name    string // what to call this computer
+	Port    int    // the port its llbox listens on
+	Address string // the address the members reach it at; "" = the one it connects from
+}
+
+// CodeWorkerSetup reads the worker details out of a pairing code. ok is
+// false when the code is damaged or isn't for a worker.
+func CodeWorkerSetup(code string) (ws WorkerSetup, ok bool) {
+	pc, err := parsePairCode(code)
+	if err != nil || !pc.Worker {
+		return ws, false
+	}
+	ws = WorkerSetup{Name: pc.Label, Port: pc.Port, Address: pc.WorkerAddress}
+	if ws.Port == 0 {
+		ws.Port = DefaultWorkerPort
+	}
+	return ws, true
+}
+
+// CodeInviter is the node id and public key of the node that made a code.
+func CodeInviter(code string) (id, key string, err error) {
+	pc, err := parsePairCode(code)
+	if err != nil {
+		return "", "", err
+	}
+	return pc.Node, pc.Key, nil
+}
+
+type pendingJoin struct {
+	node string
+	pub  ed25519.PublicKey
 }
 
 // CodeIsWorker reports whether a pairing code adds a worker.
@@ -632,19 +719,55 @@ func (pc *pairCode) addrs() []string {
 // Invite creates a one-time pairing code (valid 15 minutes) another node
 // enters to join this mesh.
 func (m *Mesh) Invite(ctx context.Context, accountID string) (code string, expires time.Time, err error) {
-	return m.InviteAs(ctx, accountID, false)
+	return m.InviteWith(ctx, accountID, InviteOpts{})
 }
 
-// InviteAs is Invite for a member (worker false) or a worker (true). The role
-// is fixed here: the code carries it, and this node records it when the
-// code is used.
+// InviteAs is Invite for a member (worker false) or a worker (true).
 func (m *Mesh) InviteAs(ctx context.Context, accountID string, worker bool) (code string, expires time.Time, err error) {
+	return m.InviteWith(ctx, accountID, InviteOpts{Worker: worker})
+}
+
+// InviteOpts describes the code to make. The role is fixed here: the code
+// carries it, and this node records it when the code is used.
+type InviteOpts struct {
+	Worker bool
+	// For a worker: its name ("" = "worker", "worker 2", ... whichever is
+	// free), the address the members reach it at ("" = the address it
+	// connects from) and the port its llbox listens on (0 = 8470).
+	Name    string
+	Address string
+	Port    int
+}
+
+// InviteWith creates a pairing code as described by o.
+func (m *Mesh) InviteWith(ctx context.Context, accountID string, o InviteOpts) (code string, expires time.Time, err error) {
 	if m.IsWorker() {
 		return "", time.Time{}, errors.New("a worker can't add computers to the mesh; make the code on one of your own computers")
 	}
 	addrs := m.SelfAddresses()
 	if len(addrs) == 0 {
 		return "", time.Time{}, errors.New("set this computer's address first (`llbox addresses set <address>`, or Network in the web interface), so the new computer can reach it")
+	}
+	name, address, port := "", "", 0
+	if o.Worker {
+		if name = strings.TrimSpace(o.Name); name == "" {
+			name = m.freeName(ctx, "worker")
+		} else if !validNodeName(name) {
+			return "", time.Time{}, errors.New("a computer's name may use letters, digits, dashes and underscores (no spaces)")
+		} else if m.nameTaken(ctx, name, "") {
+			return "", time.Time{}, fmt.Errorf("a computer called %q is already linked; choose another name", name)
+		}
+		if strings.TrimSpace(o.Address) != "" {
+			if address, err = CheckURL(o.Address); err != nil {
+				return "", time.Time{}, err
+			}
+		}
+		if port = o.Port; port == 0 {
+			port = DefaultWorkerPort
+		}
+		if port < 1 || port > 65535 {
+			return "", time.Time{}, errors.New("the port must be between 1 and 65535")
+		}
 	}
 	secret := make([]byte, 16)
 	if _, err := rand.Read(secret); err != nil {
@@ -655,15 +778,42 @@ func (m *Mesh) InviteAs(ctx context.Context, accountID string, worker bool) (cod
 	expires = now.Add(pairingTTL)
 	m.db.ExecContext(ctx, "DELETE FROM mesh_pairing WHERE expires_at < ?", now.UnixMilli())
 	w := 0
-	if worker {
+	if o.Worker {
 		w = 1
 	}
-	if _, err := m.db.ExecContext(ctx, "INSERT INTO mesh_pairing (secret_hash, created_by, created_at, expires_at, worker) VALUES (?,?,?,?,?)",
-		hashSecret(s), accountID, now.UnixMilli(), expires.UnixMilli(), w); err != nil {
+	if _, err := m.db.ExecContext(ctx, "INSERT INTO mesh_pairing (secret_hash, created_by, created_at, expires_at, worker, name, address, port) VALUES (?,?,?,?,?,?,?,?)",
+		hashSecret(s), accountID, now.UnixMilli(), expires.UnixMilli(), w, name, address, port); err != nil {
 		return "", time.Time{}, err
 	}
-	b, _ := json.Marshal(pairCode{URL: addrs[0], Addresses: addrs, Node: m.ID.ID, Secret: s, Worker: worker})
+	pc := pairCode{URL: addrs[0], Addresses: addrs, Node: m.ID.ID, Secret: s, Worker: o.Worker, Key: m.ID.PublicKey()}
+	if o.Worker {
+		pc.Label, pc.Port, pc.WorkerAddress = name, port, address
+	}
+	b, _ := json.Marshal(pc)
 	return pairPrefix + base64.RawURLEncoding.EncodeToString(b), expires, nil
+}
+
+// freeName is base, or "base-2", "base-3", ... whichever no computer has.
+// (A computer's name can't hold spaces: it is also its name in config.yaml.)
+func (m *Mesh) freeName(ctx context.Context, base string) string {
+	name := base
+	for i := 2; m.nameTaken(ctx, name, ""); i++ {
+		name = fmt.Sprintf("%s-%d", base, i)
+	}
+	return name
+}
+
+// validNodeName matches what config.yaml accepts as node.name.
+func validNodeName(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for _, r := range s {
+		if !(r == '-' || r == '_' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
+			return false
+		}
+	}
+	return true
 }
 
 func hashSecret(s string) string {
@@ -693,6 +843,21 @@ func parsePairCode(code string) (*pairCode, error) {
 		return nil, errors.New("the pairing code is damaged; copy it again")
 	}
 	pc.URL, pc.Addresses = list[0], list
+	if pc.Key != "" {
+		if pub, err := ParsePublicKey(pc.Key); err != nil || NodeID(pub) != pc.Node {
+			return nil, errors.New("the pairing code is damaged; copy it again")
+		}
+	}
+	if pc.WorkerAddress != "" {
+		if a, err := CheckURL(pc.WorkerAddress); err != nil {
+			return nil, errors.New("the pairing code is damaged; copy it again")
+		} else {
+			pc.WorkerAddress = a
+		}
+	}
+	if pc.Port < 0 || pc.Port > 65535 {
+		return nil, errors.New("the pairing code is damaged; copy it again")
+	}
 	return &pc, nil
 }
 
@@ -718,6 +883,11 @@ type joinResponse struct {
 	// member); the inviter decides, not the joiner.
 	Role    string   `json:"role,omitempty"`
 	Records []Record `json:"records"`
+	// For a worker: whether the inviter could reach it back at Address, and
+	// if not, what to tell the person in plain words.
+	Reachable  *bool  `json:"reachable,omitempty"`
+	ReachError string `json:"reach_error,omitempty"`
+	Address    string `json:"address,omitempty"`
 }
 
 // HeaderPublicKey carries the joining node's key on /mesh/join.
@@ -771,23 +941,24 @@ func (m *Mesh) serveJoin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ctx := r.Context()
-	if p, err := m.Peer(ctx, c.Node); err == nil && p.RevokedAt != nil {
-		writeErr(w, http.StatusForbidden, "revoked", "this node was removed from the mesh before; it can't rejoin with the same key")
-		return
-	} else if err == nil && p.Role == RoleWorker {
-		// A worker's role is fixed: it can't join again, as anything.
-		writeErr(w, http.StatusForbidden, "worker_refused", "this worker is already in the mesh; remove it first")
-		return
-	}
-	// The code decides the role. Consume the secret atomically: exactly one
-	// join per code.
-	var worker int
-	err = m.db.QueryRowContext(ctx, "SELECT worker FROM mesh_pairing WHERE secret_hash = ? AND expires_at >= ?", hashSecret(in.Secret), m.now().UnixMilli()).Scan(&worker)
+	// The code decides the role (and, for a worker, its name and address).
+	// Consume the secret atomically: exactly one join per code. A fresh code
+	// is the owner's consent, so it also lifts an earlier removal of this
+	// node.
+	var worker, port int
+	var codeName, codeAddr string
+	err = m.db.QueryRowContext(ctx, "SELECT worker, name, address, port FROM mesh_pairing WHERE secret_hash = ? AND expires_at >= ?",
+		hashSecret(in.Secret), m.now().UnixMilli()).Scan(&worker, &codeName, &codeAddr, &port)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeErr(w, http.StatusForbidden, "bad_code", "the pairing code is wrong, used or expired; make a new one")
 		return
 	} else if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", "join failed")
+		return
+	}
+	if p, err := m.Peer(ctx, c.Node); err == nil && p.RevokedAt == nil && p.Role == RoleWorker {
+		// A worker's role is fixed: it can't join again, as anything.
+		writeErr(w, http.StatusForbidden, "worker_refused", "this worker is already in the mesh; remove it first")
 		return
 	}
 	role := RoleMember
@@ -804,6 +975,26 @@ func (m *Mesh) serveJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := sanitizeName(in.Name, c.Node)
+	if role == RoleWorker {
+		if codeName != "" {
+			name = codeName // the owner named it when making the code
+		}
+		if len(addrs) == 0 {
+			// It gave no address: use the one it connected from, with the
+			// port the code says.
+			switch {
+			case codeAddr != "":
+				addrs = []string{codeAddr}
+			default:
+				if ip := m.clientIP(r); ip != "" {
+					if port == 0 {
+						port = DefaultWorkerPort
+					}
+					addrs = []string{"http://" + net.JoinHostPort(ip, strconv.Itoa(port))}
+				}
+			}
+		}
+	}
 	if err := m.addPeer(ctx, c.Node, name, addrs, in.PublicKey, role); err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", "join failed")
 		return
@@ -821,8 +1012,75 @@ func (m *Mesh) serveJoin(w http.ResponseWriter, r *http.Request) {
 		resp.Role, recs = RoleWorker, onlyPeers(recs)
 	}
 	resp.Records = recs
+	if role == RoleWorker {
+		reachable, msg := m.probeWorker(ctx, c.Node, name)
+		resp.Reachable, resp.ReachError = &reachable, msg
+		if len(addrs) > 0 {
+			resp.Address = addrs[0]
+		}
+	}
 	m.log.Info("mesh: node joined", "node", c.Node, "name", name, "role", role)
 	m.writeSigned(w, r, http.StatusOK, resp)
+}
+
+// clientIP is the address a request really came from.
+func (m *Mesh) clientIP(r *http.Request) string {
+	if m.d.ClientIP != nil {
+		return m.d.ClientIP(r)
+	}
+	h, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return ""
+	}
+	return h
+}
+
+const workerProbeTimeout = 6 * time.Second
+
+// probeWorker asks a worker that just joined to answer a signed request at
+// the address(es) it will be reached at, and says in plain words what is
+// wrong when it can't.
+func (m *Mesh) probeWorker(ctx context.Context, id, name string) (bool, string) {
+	p, err := m.Peer(ctx, id)
+	if err != nil || !p.Reachable() {
+		return false, "This computer doesn't know an address for the worker. Set one from " + m.Name() + "'s Network page."
+	}
+	cctx, cancel := context.WithTimeout(ctx, workerProbeTimeout)
+	defer cancel()
+	_, err = m.Call(cctx, p, http.MethodPost, "/mesh/probe", "", []byte("{}"))
+	if err == nil {
+		return true, ""
+	}
+	at := p.Candidates()[0]
+	var re *RemoteError
+	switch {
+	case errors.As(err, &re) && re.Status != http.StatusBadGateway && re.Status != http.StatusServiceUnavailable && re.Status != http.StatusGatewayTimeout:
+		return false, fmt.Sprintf("Something answered at %s, but it isn't this worker. Check the address from %s's Network page.", at, m.Name())
+	case strings.Contains(err.Error(), "answered, but not as"):
+		return false, fmt.Sprintf("Something answered at %s, but it isn't this worker. Check the address from %s's Network page.", at, m.Name())
+	}
+	port := ""
+	if u, perr := url.Parse(at); perr == nil && u.Port() != "" {
+		port = u.Port()
+	} else if u != nil && u.Scheme == "https" {
+		port = "443"
+	}
+	open := "Open the port in your provider's firewall"
+	if port != "" {
+		open = "Open port " + port + " in your provider's firewall"
+	}
+	return false, fmt.Sprintf("Your computers can't reach this worker at %s. %s, or set the address from %s's Network page.", at, open, m.Name())
+}
+
+// serveProbe answers a signed "are you there?" from a node that is a member
+// of this mesh, or from the one this node is joining (which this node
+// doesn't know as a member yet).
+func (m *Mesh) serveProbe(w http.ResponseWriter, r *http.Request) {
+	if _, _, err := m.verifyProbe.Verify(r, 4<<10); err != nil {
+		writeErr(w, http.StatusUnauthorized, "bad_signature", err.Error())
+		return
+	}
+	m.writeSigned(w, r, http.StatusOK, map[string]string{"node": m.ID.ID})
 }
 
 func sanitizeName(s, fallback string) string {
@@ -842,10 +1100,31 @@ func sanitizeName(s, fallback string) string {
 	return b.String()
 }
 
+// JoinResult is what joining told this node.
+type JoinResult struct {
+	Peer *Peer `json:"peer"` // the node that made the code
+	// Worker: this node joined as a worker. Reachable says whether the
+	// inviter could reach it back (nil: not asked); Problem is the plain
+	// words for why not; Address is where the members will try.
+	Worker    bool   `json:"worker"`
+	Reachable *bool  `json:"reachable,omitempty"`
+	Problem   string `json:"problem,omitempty"`
+	Address   string `json:"address,omitempty"`
+}
+
 // Join enters the mesh behind code. This node's own replicated data
 // (accounts, roles, keys, shares, catalogs) is replaced by the mesh's: a
 // node joins one owner's mesh, it doesn't merge two.
 func (m *Mesh) Join(ctx context.Context, code string) (*Peer, error) {
+	jr, err := m.JoinMesh(ctx, code)
+	if err != nil {
+		return nil, err
+	}
+	return jr.Peer, nil
+}
+
+// JoinMesh is Join with the details of how it went.
+func (m *Mesh) JoinMesh(ctx context.Context, code string) (*JoinResult, error) {
 	pc, err := parsePairCode(code)
 	if err != nil {
 		return nil, err
@@ -855,11 +1134,20 @@ func (m *Mesh) Join(ctx context.Context, code string) (*Peer, error) {
 	}
 	if peers, err := m.Peers(ctx); err != nil {
 		return nil, err
-	} else {
+	} else if !m.Revoked() { // a removed node has nothing left to leave
 		for _, p := range peers {
 			if p.RevokedAt == nil {
 				return nil, errors.New("this node is already in a mesh; remove it there first")
 			}
+		}
+	}
+	// While joining, the inviter may check that this node answers (a worker
+	// is probed from the inviter): it isn't a member here yet, but its key is
+	// in the code.
+	if pc.Key != "" {
+		if pub, err := ParsePublicKey(pc.Key); err == nil {
+			m.joining.Store(&pendingJoin{node: pc.Node, pub: pub})
+			defer m.joining.Store(nil)
 		}
 	}
 	body, _ := json.Marshal(joinRequest{Secret: pc.Secret, Name: m.Name(), URL: m.SelfURL(), Addresses: m.SelfAddresses(), PublicKey: m.ID.PublicKey()})
@@ -904,6 +1192,11 @@ func (m *Mesh) Join(ctx context.Context, code string) (*Peer, error) {
 	if (jr.Role == RoleWorker) != pc.Worker {
 		return nil, errors.New("the other computer didn't give this one the role the code was made for; make a new code")
 	}
+	if m.Revoked() {
+		// Removed from a mesh before: what it knew of that one is gone, and
+		// the new code is the owner saying it may come back.
+		m.forgetMesh(ctx)
+	}
 	if jr.Role == RoleWorker {
 		// A worker keeps its own data and takes only the member list.
 		if _, err := m.Records.Merge(ctx, onlyPeers(jr.Records)); err != nil {
@@ -931,7 +1224,11 @@ func (m *Mesh) Join(ctx context.Context, code string) (*Peer, error) {
 	case m.poke <- "":
 	default:
 	}
-	return m.Peer(ctx, pc.Node)
+	peer, err := m.Peer(ctx, pc.Node)
+	if err != nil {
+		return nil, err
+	}
+	return &JoinResult{Peer: peer, Worker: jr.Role == RoleWorker, Reachable: jr.Reachable, Problem: jr.ReachError, Address: jr.Address}, nil
 }
 
 // unlinkWorker is what a worker does when it finds it was removed: it drops
@@ -954,6 +1251,17 @@ func (m *Mesh) unlinkWorker() {
 			mu.Unlock()
 		}
 	}()
+	m.forgetMesh(ctx)
+	if err := m.setRole(ctx, RoleMember); err != nil {
+		m.log.Warn("mesh: leaving the mesh", "err", err)
+	}
+	m.log.Warn("this worker was removed from its mesh; it is an unlinked computer again")
+	m.notify([]Record{{Kind: "peer"}})
+}
+
+// forgetMesh drops the member list, the ways of reaching them and the
+// "removed" mark. The node's own data stays.
+func (m *Mesh) forgetMesh(ctx context.Context) {
 	m.Records.mu.Lock()
 	for _, q := range []string{
 		"DELETE FROM mesh_routes",
@@ -970,11 +1278,6 @@ func (m *Mesh) unlinkWorker() {
 	m.cursors.Range(func(k, _ any) bool { m.cursors.Delete(k); return true })
 	m.revoked.Store(false)
 	m.peersChanged()
-	if err := m.setRole(ctx, RoleMember); err != nil {
-		m.log.Warn("mesh: leaving the mesh", "err", err)
-	}
-	m.log.Warn("this worker was removed from its mesh; it is an unlinked computer again")
-	m.notify([]Record{{Kind: "peer"}})
 }
 
 // joinAt sends the join request to one address.
@@ -1008,7 +1311,7 @@ func (m *Mesh) joinAt(ctx context.Context, base string, pc *pairCode, body []byt
 	pub, err := ParsePublicKey(jr.PublicKey)
 	// The code pins the inviter's id (a hash of its key): a stand-in can't
 	// answer for it.
-	if err != nil || NodeID(pub) != pc.Node || jr.Node != pc.Node {
+	if err != nil || NodeID(pub) != pc.Node || jr.Node != pc.Node || (pc.Key != "" && jr.PublicKey != pc.Key) {
 		return jr, errors.New("the node that answered is not the one that made the code")
 	}
 	if err := VerifyResponse(pub, pc.Node, req.Header.Get(HeaderNonce), resp.StatusCode, data, resp.Header.Get(HeaderResponseSignature)); err != nil {

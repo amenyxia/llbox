@@ -13,6 +13,7 @@ import { Skeleton } from "@/components/ui/misc";
 import { Tooltip } from "@/components/ui/tooltip";
 import { AddressesDialog } from "./addresses-dialog";
 import { AddressList } from "./address-list";
+import { useSystem } from "@/lib/queries";
 import { hostOf, isOnline, type Descriptor, type MeshStatus, type Peer } from "./types";
 
 /** The descriptor can list the processor as a card with no video memory; skip those. */
@@ -83,6 +84,7 @@ export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: 
     },
     onError: (e) => toast.error(errorMessage(e)),
   });
+  const baseDomain = (useSystem().data as { base_domain?: string } | undefined)?.base_domain;
   const models = d?.models ?? [];
   const mounts = d?.mounts ?? [];
   const gpus = d ? realGpus(d) : [];
@@ -122,7 +124,7 @@ export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: 
         </div>
         {!removed ? (
           <div className="flex flex-wrap items-center gap-2">
-            {peer.url ? (
+            {peer.url && peer.role !== "worker" ? ( // a worker has no web interface
               <a href={peer.url} target="_blank" rel="noopener noreferrer">
                 <Button size="sm" variant="outline" tabIndex={-1}>
                   Open its llbox <ExternalLink />
@@ -181,6 +183,9 @@ export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: 
                   </Badge>
                 ))}
               </div>
+              {peer.role === "worker" && !baseDomain && mounts.some((m) => m.ui === "prefix") ? (
+                <p className="text-xs text-muted">Web apps on workers need their own address. Set a base domain in Settings → Gateway.</p>
+              ) : null}
             </div>
           ) : null}
           {d.in_flight ? <p className="text-xs text-muted tabular">{d.in_flight} requests running right now</p> : null}

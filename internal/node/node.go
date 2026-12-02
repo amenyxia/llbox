@@ -478,7 +478,11 @@ func (n *Node) systemInfo() api.SystemInfo {
 	}
 	info.Schema, _ = n.db.SchemaVersion(context.Background())
 	info.Listen.Llbox = n.Config.Listen.Llbox
-	info.Listen.Gateway = n.Config.Listen.Gateway
+	n.gwMu.Lock()
+	if n.gatewaySrv != nil { // a worker (or a computer that was one) has no gateway bound
+		info.Listen.Gateway = n.Config.Listen.Gateway
+	}
+	n.gwMu.Unlock()
 	return info
 }
 

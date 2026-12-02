@@ -379,11 +379,32 @@ func TestMeshEndToEnd(t *testing.T) {
 			t.Fatalf("revoked: %v", err)
 		}
 	}
-	// A revoked node can't rejoin with the same key.
-	code, _, _ := a.m.Invite(ctx, "acct")
+	// A removed node isn't locked out for good: a fresh code from its owner
+	// lets it come back, with the same key, and that replicates. An old (used
+	// or made-up) code doesn't.
+	used, _, _ := a.m.Invite(ctx, "acct")
 	c.m.db.ExecContext(ctx, "UPDATE mesh_peers SET revoked_at = 1") // c thinks it's free
-	if _, err := c.m.Join(ctx, code); err == nil {
-		t.Fatal("revoked node rejoined")
+	if _, err := c.m.Join(ctx, "llbox-pair:garbage"); err == nil {
+		t.Fatal("garbage code accepted")
+	}
+	if _, err := c.m.Join(ctx, used); err != nil {
+		t.Fatalf("rejoin with a fresh code: %v", err)
+	}
+	if _, err := newTestNode(t, "intruder").m.Join(ctx, used); err == nil || !strings.Contains(err.Error(), "wrong, used or expired") {
+		t.Fatalf("a used code worked again: %v", err)
+	}
+	syncAll(a, b, c)
+	for _, n := range []*testNode{a, b} {
+		pc, _ := n.m.Peer(ctx, c.m.ID.ID)
+		if pc == nil || pc.RevokedAt != nil {
+			t.Fatalf("%s still has c removed: %+v", n.m.Name(), pc)
+		}
+	}
+	if c.m.Revoked() {
+		t.Fatal("c still thinks it was removed")
+	}
+	if _, err := c.m.Call(ctx, pa, "POST", "/mesh/poke", "", []byte("{}")); err != nil {
+		t.Fatalf("c can't reach a after rejoining: %v", err)
 	}
 }
 

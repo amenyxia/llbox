@@ -95,6 +95,13 @@ func (g *Gateway) serveMountName(w http.ResponseWriter, r *http.Request, name, r
 		if node := g.d.Remote.PickMount(ctx, p, name, ok); node != "" {
 			fwdPath := ForwardMountPath(name, rest, subdomain, r.URL.Path)
 			if wr, isWorker := g.workerNode(node); isWorker {
+				if !subdomain {
+					// A path mount shares this gateway's origin, cookies
+					// included, with the owner's other apps; a worker's app
+					// only gets an origin of its own.
+					g.writeWorkerMountNeedsDomain(w, r)
+					return
+				}
 				// The worker can't count: limits and usage are this node's.
 				adm, ok := g.admit(w, r, "", p.KeyID, "mount:"+name)
 				if !ok {
@@ -177,6 +184,21 @@ func (g *Gateway) serveMountName(w http.ResponseWriter, r *http.Request, name, r
 		},
 	}
 	rp.ServeHTTP(w, r)
+}
+
+// WorkerMountNeedsDomain is what a path mount that lives on a worker is told.
+const WorkerMountNeedsDomain = "Web apps on workers need their own address. Set a base domain in Settings → Gateway."
+
+func (g *Gateway) writeWorkerMountNeedsDomain(w http.ResponseWriter, r *http.Request) {
+	httpx.SetOp(r, "gateway.worker_mount", "")
+	if wantsHTML(r) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(WorkerMountNeedsDomain + "\n"))
+		return
+	}
+	httpx.WriteError(w, http.StatusNotFound, "worker_mount_needs_domain", WorkerMountNeedsDomain)
 }
 
 func singleJoin(a, b string) string {

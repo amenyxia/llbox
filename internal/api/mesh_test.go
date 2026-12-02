@@ -18,17 +18,18 @@ import (
 // request on a second API instance as the forwarded principal, the way
 // node.forwardAPI does for requests to this very node.
 type fakeMesh struct {
-	mu        sync.Mutex
-	inviteErr error
-	joinErr   error
-	removeErr error
-	joined    string
-	removed   string
-	invitedBy string
-	forwards  []string // node + "|" + rest
-	target    *API
-	pinned    map[string][]string
-	pinErr    error
+	mu          sync.Mutex
+	inviteErr   error
+	joinErr     error
+	removeErr   error
+	joined      string
+	removed     string
+	invitedBy   string
+	invitedOpts mesh.InviteOpts
+	forwards    []string // node + "|" + rest
+	target      *API
+	pinned      map[string][]string
+	pinErr      error
 }
 
 func (f *fakeMesh) Addresses() []string { return []string{"http://10.0.0.5:8470"} }
@@ -43,10 +44,10 @@ func (f *fakeMesh) SetPinned(_ context.Context, id string, a []string) ([]string
 }
 
 func (f *fakeMesh) Status(context.Context) (any, error) { return map[string]string{"id": "nself"}, nil }
-func (f *fakeMesh) Invite(_ context.Context, acct string, _ bool) (string, time.Time, error) {
+func (f *fakeMesh) Invite(_ context.Context, acct string, o mesh.InviteOpts) (string, time.Time, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.invitedBy = acct
+	f.invitedBy, f.invitedOpts = acct, o
 	return "llbox-pair:abc", time.Unix(100, 0), f.inviteErr
 }
 func (f *fakeMesh) Join(_ context.Context, code string) (any, error) {
@@ -401,5 +402,34 @@ func TestPublicURLRoutesAbsentWithoutHooks(t *testing.T) {
 	owner := h.seedLogin("owner1", "owner")
 	if r := owner.get("/api/v2/network/public-url"); r.Status != 404 {
 		t.Errorf("%d", r.Status)
+	}
+}
+
+func TestMeshInviteWorkerOptions(t *testing.T) {
+	h, fm := meshHarness(t)
+	owner := h.seedLogin("owner1", "owner")
+	r := owner.post("/api/v2/mesh/invite", `{"worker":true,"name":"vps","address":"203.0.113.5","port":9000}`)
+	if r.Status != 200 {
+		t.Fatalf("%d %s", r.Status, r.Body)
+	}
+	o := fm.invitedOpts
+	if !o.Worker || o.Name != "vps" || o.Port != 9000 || o.Address != "http://203.0.113.5:9000" {
+		t.Errorf("options: %+v", o)
+	}
+	// A bare address gets the default port; a URL is kept.
+	owner.post("/api/v2/mesh/invite", `{"worker":true,"address":"vps.example.com"}`)
+	if fm.invitedOpts.Address != "http://vps.example.com:8470" {
+		t.Errorf("default port: %+v", fm.invitedOpts)
+	}
+	owner.post("/api/v2/mesh/invite", `{"worker":true,"address":"https://vps.example.com"}`)
+	if fm.invitedOpts.Address != "https://vps.example.com" {
+		t.Errorf("url: %+v", fm.invitedOpts)
+	}
+	// Worker-only fields on a member code are an error.
+	if r := owner.post("/api/v2/mesh/invite", `{"name":"x"}`); r.Status != 400 {
+		t.Errorf("member code with a name: %d %s", r.Status, r.Body)
+	}
+	if r := owner.post("/api/v2/mesh/invite", `{"worker":true,"address":"bad address/"}`); r.Status != 400 {
+		t.Errorf("bad address: %d %s", r.Status, r.Body)
 	}
 }

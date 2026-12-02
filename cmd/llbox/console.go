@@ -228,7 +228,7 @@ func (c *console) status() (*statusReport, error) {
 	if ui.Mode != "off" {
 		r.UI.URL = "http://" + info.Listen.Llbox
 	}
-	if m.Role != "worker" {
+	if m.Role != "worker" && info.Listen.Gateway != "" { // a worker doesn't bind the gateway
 		r.GatewayURL = "http://" + info.Listen.Gateway
 	}
 	now := time.Now()
@@ -281,10 +281,14 @@ func printStatus(w io.Writer, r *statusReport) {
 		row("Web interface:", "none; manage this worker from one of your computers, or from this console")
 	} else {
 		row("Web interface:", web)
-		row("Model address:", r.GatewayURL+" (apps connect here with an API key)")
+		if r.GatewayURL != "" {
+			row("Model address:", r.GatewayURL+" (apps connect here with an API key)")
+		}
 	}
 	if len(r.Addresses) > 0 {
 		row("Other computers use:", strings.Join(r.Addresses, ", "))
+	} else if r.Role == "worker" {
+		row("Other computers use:", "the address they linked it at (see their Network page; `llbox addresses set` changes it)")
 	} else if r.MeshURL != "" {
 		row("Other computers use:", r.MeshURL)
 	} else {
@@ -357,7 +361,7 @@ func ago(t time.Time) string {
 
 func cmdLink(args []string, stdout, stderr io.Writer) int {
 	usage := func() int {
-		fmt.Fprintln(stderr, "usage: llbox link invite [--worker] | join <code> | list | remove <computer> | pin <computer> <address>... | pin <computer> --clear")
+		fmt.Fprintln(stderr, "usage: llbox link invite [--worker [--name N] [--address A]] | join <code> | list | remove <computer> | pin <computer> <address>... | pin <computer> --clear")
 		return 2
 	}
 	if len(args) == 0 {
@@ -368,21 +372,33 @@ func cmdLink(args []string, stdout, stderr io.Writer) int {
 	case "invite":
 		return runConsole("link invite", rest, stderr, func(fs *flag.FlagSet) func(*console) error {
 			worker := fs.Bool("worker", false, "add a worker (a machine you don't fully trust, like a rented server) instead of one of your own computers")
+			name := fs.String("name", "", "worker only: what to call it (default: worker, worker-2, ...)")
+			address := fs.String("address", "", "worker only: the address your computers use to reach it (default: the address it connects from)")
+			port := fs.Int("port", 0, "worker only: the port its llbox listens on (default 8470)")
 			return func(c *console) error {
+				if !*worker && (*name != "" || *address != "" || *port != 0) {
+					return errors.New("--name, --address and --port only apply to a worker (add --worker)")
+				}
 				var out struct {
 					Code    string    `json:"code"`
 					Expires time.Time `json:"expires_at"`
+					Command string    `json:"command"`
+					Name    string    `json:"name"`
 				}
-				if err := c.do("POST", "/mesh/invite", map[string]bool{"worker": *worker}, &out); err != nil {
+				req := map[string]any{"worker": *worker}
+				if *worker {
+					req["name"], req["address"], req["port"] = *name, *address, *port
+				}
+				if err := c.do("POST", "/mesh/invite", req, &out); err != nil {
 					return err
 				}
-				what := "the other computer"
 				if *worker {
-					what = "the worker"
 					fmt.Fprintln(stdout, "A worker gets the list of your computers and nothing else: no accounts, keys, settings or data. It can't call your computers, and it has no web interface or gateway.")
+					fmt.Fprintf(stdout, "\nOn the worker (%s), run this one line (valid until %s, works once):\n\n    %s\n", orDefault(out.Name, "a new computer"), out.Expires.Local().Format("15:04"), orDefault(out.Command, "llbox worker "+out.Code))
+					return nil
 				}
-				fmt.Fprintf(stdout, "One-time code (valid until %s):\n\n    %s\n\nOn %s, run:\n\n    llbox link join %s\n",
-					out.Expires.Local().Format("15:04"), out.Code, what, out.Code)
+				fmt.Fprintf(stdout, "One-time code (valid until %s):\n\n    %s\n\nOn the other computer, run:\n\n    llbox link join %s\n",
+					out.Expires.Local().Format("15:04"), out.Code, out.Code)
 				return nil
 			}
 		})

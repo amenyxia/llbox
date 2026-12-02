@@ -42,6 +42,7 @@ func (n *Node) openMesh() error {
 		Forward:       n.serveMeshForward,
 		Changed:       n.meshChanged,
 		RoleChanged:   n.roleChanged,
+		ClientIP:      func(r *http.Request) string { return clientIPOf(r) },
 	})
 	for _, k := range n.meshKinds() {
 		n.mesh.Records.Register(k)
@@ -325,14 +326,24 @@ func (m *meshRemote) PickModel(ctx context.Context, p *auth.Principal, model, pr
 		loaded bool
 		busy   int
 	}
-	var cands []cand
+	var cands, workers []cand
 	for _, rp := range m.reachable(ctx, p) {
 		for _, dm := range rp.desc.Models {
 			if dm.Model != model || !speaks(dm.Protocols, proto) {
 				continue
 			}
-			cands = append(cands, cand{rp.peer.ID, rp.peer.Name, dm.Loaded, rp.desc.InFlight})
+			c := cand{rp.peer.ID, rp.peer.Name, dm.Loaded, rp.desc.InFlight}
+			if rp.peer.Role == mesh.RoleWorker {
+				workers = append(workers, c)
+			} else {
+				cands = append(cands, c)
+			}
 		}
+	}
+	// A worker is only asked for a model none of your own computers serve:
+	// it can't pull traffic away from them by claiming the same name.
+	if len(cands) == 0 && !local {
+		cands = workers
 	}
 	if len(cands) == 0 {
 		return ""
@@ -371,15 +382,24 @@ func (m *meshRemote) PickMount(ctx context.Context, p *auth.Principal, name stri
 	if local || m.n.mesh.Revoked() || m.n.mesh.IsWorker() {
 		return ""
 	}
-	best, bestRunning := "", false
-	for _, rp := range m.reachable(ctx, p) {
-		for _, dm := range rp.desc.Mounts {
-			if dm.Name == name && (best == "" || dm.Running && !bestRunning) {
-				best, bestRunning = rp.peer.ID, dm.Running
+	// Workers only when no member has the mount (same rule as models).
+	for _, workers := range []bool{false, true} {
+		best, bestRunning := "", false
+		for _, rp := range m.reachable(ctx, p) {
+			if (rp.peer.Role == mesh.RoleWorker) != workers {
+				continue
+			}
+			for _, dm := range rp.desc.Mounts {
+				if dm.Name == name && (best == "" || dm.Running && !bestRunning) {
+					best, bestRunning = rp.peer.ID, dm.Running
+				}
 			}
 		}
+		if best != "" {
+			return best
+		}
 	}
-	return best
+	return ""
 }
 
 // Models lists other nodes' model routes.
@@ -388,8 +408,25 @@ func (m *meshRemote) Models(ctx context.Context, p *auth.Principal) []gateway.Mo
 	if m.n.mesh.IsWorker() {
 		return nil
 	}
-	for _, rp := range m.reachable(ctx, p) {
+	// Names a member serves (here or elsewhere) are never listed from a
+	// worker: that is where the requests for them go.
+	member := map[string]bool{}
+	for _, mr := range m.n.gw.Routes(ctx).Models {
+		member[mr.Model] = true
+	}
+	reach := m.reachable(ctx, p)
+	for _, rp := range reach {
+		if rp.peer.Role != mesh.RoleWorker {
+			for _, dm := range rp.desc.Models {
+				member[dm.Model] = true
+			}
+		}
+	}
+	for _, rp := range reach {
 		for _, dm := range rp.desc.Models {
+			if rp.peer.Role == mesh.RoleWorker && member[dm.Model] {
+				continue
+			}
 			out = append(out, gateway.ModelRoute{Model: dm.Model, Name: dm.Model, Install: dm.Install, Protocols: dm.Protocols})
 		}
 	}
@@ -616,11 +653,13 @@ func (m meshAPI) Status(ctx context.Context) (any, error) {
 	}, nil
 }
 
-func (m meshAPI) Invite(ctx context.Context, accountID string, worker bool) (string, time.Time, error) {
-	return m.n.mesh.InviteAs(ctx, accountID, worker)
+func (m meshAPI) Invite(ctx context.Context, accountID string, o mesh.InviteOpts) (string, time.Time, error) {
+	return m.n.mesh.InviteWith(ctx, accountID, o)
 }
 
-func (m meshAPI) Join(ctx context.Context, code string) (any, error) { return m.n.mesh.Join(ctx, code) }
+func (m meshAPI) Join(ctx context.Context, code string) (any, error) {
+	return m.n.mesh.JoinMesh(ctx, code)
+}
 
 func (m meshAPI) Addresses() []string { return m.n.MeshAddresses() }
 
@@ -632,4 +671,13 @@ func (m meshAPI) Remove(ctx context.Context, id string) error { return m.n.mesh.
 
 func (m meshAPI) Forward(w http.ResponseWriter, r *http.Request, node, rest string, p *auth.Principal) {
 	m.n.forwardAPI(w, r, node, rest, p)
+}
+
+// clientIPOf is the address a request really came from, as the web server
+// worked it out (trusted proxies respected).
+func clientIPOf(r *http.Request) string {
+	if a := httpx.Info(r).ClientIP; a.IsValid() {
+		return a.Unmap().String()
+	}
+	return ""
 }

@@ -148,8 +148,8 @@ func TestMembersTakeNothingFromAWorker(t *testing.T) {
 		t.Fatalf("a member took a membership record from a worker: %+v", p)
 	}
 	pw, _ := a.m.Peer(ctx, w.m.ID.ID)
-	if pw.Role != RoleWorker || pw.URL == "http://x" {
-		t.Fatalf("a worker changed its own record: %+v", pw)
+	if pw.Role != RoleWorker || pw.RevokedAt != nil {
+		t.Fatalf("a worker changed its role or removal: %+v", pw)
 	}
 	var counters int
 	a.m.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM mesh_counters").Scan(&counters)

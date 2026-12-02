@@ -310,7 +310,10 @@ CREATE TABLE mesh_pairing (
     created_by  TEXT NOT NULL,
     created_at  INTEGER NOT NULL,
     expires_at  INTEGER NOT NULL,
-    worker      INTEGER NOT NULL DEFAULT 0   -- 1: the code adds a worker, not a member
+    worker      INTEGER NOT NULL DEFAULT 0,  -- 1: the code adds a worker, not a member
+    name        TEXT NOT NULL DEFAULT '',    -- the name the owner chose for the worker
+    address     TEXT NOT NULL DEFAULT '',    -- where the members reach the worker ('' = the address it joins from)
+    port        INTEGER NOT NULL DEFAULT 0   -- the worker's llbox port, used with the address it joins from
 );
 
 -- How this node reaches each peer. Node-local: never replicated (links are

@@ -227,8 +227,11 @@ func (k peerKind) Apply(ctx context.Context, id string, data json.RawMessage, de
 		u = addrs[0]
 	}
 	addrJSON, _ := json.Marshal(addrs)
+	// Fail closed: anything but "member" (or nothing, for entries from
+	// before roles existed) is treated as a worker, which is trusted with
+	// less.
 	role := RoleMember
-	if pr.Role == RoleWorker {
+	if pr.Role != "" && pr.Role != RoleMember {
 		role = RoleWorker
 	}
 	var revoked any
@@ -376,4 +379,67 @@ func (m *Mesh) setPeerStatus(ctx context.Context, id string, desc json.RawMessag
 		d = string(desc)
 	}
 	m.db.ExecContext(ctx, "UPDATE mesh_peers SET last_seen = ?, last_error = '', descriptor = ? WHERE id = ?", store.Now(), d, id)
+}
+
+// takeWorkerSelf applies what a worker says about itself: what it is called
+// and where it can be reached. Nothing else of what it sends is believed: not
+// its role, not whether it was removed, not its clock (the change is stamped
+// here), and not what it says about any other node.
+func (m *Mesh) takeWorkerSelf(ctx context.Context, p *Peer, recs []Record) {
+	for _, r := range recs {
+		var pr peerRecord
+		if r.ID != p.ID || json.Unmarshal(r.Data, &pr) != nil || pr.PublicKey != p.PublicKey {
+			continue
+		}
+		name := sanitizeName(pr.Name, p.Name)
+		if name != p.Name && m.nameTaken(ctx, name, p.ID) {
+			name = p.Name // a worker can't pass for one of your own computers
+		}
+		addrs := pr.addresses()
+		if len(addrs) == 0 {
+			addrs = p.Addresses // it can't clear the address its members reach it at
+		}
+		if name == p.Name && slicesEqual(addrs, p.Addresses) {
+			continue
+		}
+		data, _ := json.Marshal(recordFor(name, addrs, "", p.PublicKey, p.RevokedAt != nil, p.Role))
+		if err := (peerKind{m}).Apply(ctx, p.ID, data, false); err != nil {
+			m.log.Warn("mesh: a worker's own details could not be applied", "peer", p.Name, "err", err)
+			continue
+		}
+		if err := m.Records.Capture(ctx, "peer", p.ID); err != nil {
+			m.log.Warn("mesh: a worker's own details could not be shared", "peer", p.Name, "err", err)
+		}
+		m.notify([]Record{{Kind: "peer"}})
+	}
+}
+
+// nameTaken reports whether name belongs to this node or to a peer other
+// than except.
+func (m *Mesh) nameTaken(ctx context.Context, name, except string) bool {
+	if strings.EqualFold(name, m.Name()) {
+		return true
+	}
+	peers, err := m.Peers(ctx)
+	if err != nil {
+		return true
+	}
+	for _, q := range peers {
+		if q.ID != except && q.RevokedAt == nil && strings.EqualFold(q.Name, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func slicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
