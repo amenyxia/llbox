@@ -120,6 +120,15 @@ computer at home (but is reachable itself) gets a connection opened to it by
 your computer, so it still learns about changes and removal. The computer's card says "It connects to
 this computer" while this is in use.
 
+**Two computers that can't reach each other can still use a third.** If your
+laptop and your server at work both link to your home computer, the laptop
+reaches the server through it, with no setup: your computers pass each
+other's requests along (at most two computers in between; a worker is never
+one of them). Each request is still signed by the computer that made it and
+checked by the one it is for, so the one in the middle can't read or change
+more than any linked computer already could. The card says "Reached through
+home" while this is in use.
+
 **Encryption.** Links across the internet are encrypted for you, with
 nothing to set up: llbox makes its own certificate from the computer's key,
 and the other computer checks it against the key it learned when you linked

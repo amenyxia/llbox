@@ -110,6 +110,14 @@ type Mesh struct {
 	wantRev    sync.Map // peer id -> time.Time: keep a link to it until then
 	probing    sync.Map // peer id -> true while its addresses are being tried again
 
+	// Relaying (relay.go).
+	reachTab       sync.Map // member id -> *reachRec: what it said it reaches
+	relayGood      sync.Map // peer id -> relay id: the relay that last worked for it
+	relayUsed      sync.Map // peer id -> relay name, for display
+	relayLim       relayLimiter
+	relayPlainOnce sync.Once
+	relayPlainRT   http.RoundTripper
+
 	plain          *http.Client    // requests that aren't encrypted by the mesh
 	plainTransport *http.Transport // its transport (never connects to a public address unless told to)
 	tlsTransports  sync.Map        // peer key -> *http.Transport that pins it
@@ -262,6 +270,7 @@ func (m *Mesh) Handler() http.Handler {
 	mux.HandleFunc("POST /mesh/poke", m.signedWith(m.verify, false, true, maxControlBody, m.servePoke))
 	mux.HandleFunc("POST /mesh/probe", m.serveProbe)
 	mux.HandleFunc("POST /mesh/reverse", m.signedWith(m.verify, false, true, 4<<10, m.serveReverse))
+	mux.HandleFunc(relayPrefix, m.serveRelay)
 	fwd := m.signedWith(m.verify, false, false, maxForwardBody, func(w http.ResponseWriter, r *http.Request, c *Caller) {
 		if m.d.Forward == nil {
 			writeErr(w, http.StatusNotFound, "not_found", "forwarding is not available on this node")
@@ -403,8 +412,16 @@ func (m *Mesh) serveSync(w http.ResponseWriter, r *http.Request, c *Caller) {
 	}
 	if r.URL.Query().Get("full") == "1" || !resp.More {
 		// Members don't tell a worker about themselves beyond who they are.
-		if m.d.Describe != nil && !(c.Role == RoleWorker && !m.IsWorker()) {
-			resp.Descriptor = m.d.Describe(ctx)
+		if !(c.Role == RoleWorker && !m.IsWorker()) {
+			var d json.RawMessage
+			if m.d.Describe != nil {
+				d = m.d.Describe(ctx)
+			}
+			if m.IsWorker() { // workers don't relay: no reach list
+				resp.Descriptor = d
+			} else {
+				resp.Descriptor = m.withReach(ctx, d)
+			}
 		}
 		if m.d.LocalCounters != nil && c.Role != RoleWorker && !m.IsWorker() {
 			resp.Counters, _ = m.d.LocalCounters(ctx, monthStart(m.now()))
@@ -620,6 +637,7 @@ func (m *Mesh) syncPeer(ctx context.Context, p *Peer) {
 		}
 		if !resp.More {
 			m.setPeerStatus(ctx, p.ID, resp.Descriptor, "")
+			m.noteReach(p, resp.Descriptor)
 			return
 		}
 	}

@@ -34,8 +34,10 @@ export type Peer = {
   reverse_in?: boolean;
   /** This computer keeps a connection open to it (it can't reach this one directly). */
   reverse_out?: boolean;
-  /** How it was last reached: at one of its addresses, or through its own connection. */
-  via?: "direct" | "reverse";
+  /** How it was last reached: at one of its addresses, through its own connection, or through another computer. */
+  via?: "direct" | "reverse" | "relay";
+  /** The computer its requests go through, when this one has no link to it of its own. */
+  relay?: string;
   /** What apps put before a model name to use this computer ("d" for d:qwen3); empty until it is linked. */
   prefix?: string;
   /** "worker" for a machine that isn't fully trusted (a rented server); absent or "member" otherwise. */

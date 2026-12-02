@@ -58,6 +58,21 @@ func bodyHash(body []byte) string {
 // Sign adds signature headers to req for recipient `to`. body must be the
 // exact request body (nil for none); req.Body is set from it.
 func (id *Identity) Sign(req *http.Request, to, onBehalf string, body []byte) error {
+	if err := id.SignHash(req, to, onBehalf, bodyHash(body)); err != nil {
+		return err
+	}
+	if body != nil {
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		req.ContentLength = int64(len(body))
+		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
+	}
+	return nil
+}
+
+// SignHash is Sign for a body that isn't at hand (a relay passing one on):
+// bh is the hex sha256 of the body that will be sent. The body itself is
+// left alone.
+func (id *Identity) SignHash(req *http.Request, to, onBehalf, bh string) error {
 	p, err := signedPath(req.URL.RequestURI())
 	if err != nil {
 		return err
@@ -72,7 +87,6 @@ func (id *Identity) Sign(req *http.Request, to, onBehalf string, body []byte) er
 	}
 	ts := strconv.FormatInt(now().UnixMilli(), 10)
 	ns := base64.RawURLEncoding.EncodeToString(nonce)
-	bh := bodyHash(body)
 	sig := ed25519.Sign(id.priv, canonical(req.Method, p, id.ID, to, ts, ns, onBehalf, bh))
 	req.Header.Set(HeaderBodyHash, bh)
 	req.Header.Set(HeaderFrom, id.ID)
@@ -85,11 +99,6 @@ func (id *Identity) Sign(req *http.Request, to, onBehalf string, body []byte) er
 		req.Header.Del(HeaderOnBehalf)
 	}
 	req.Header.Set(HeaderSignature, base64.StdEncoding.EncodeToString(sig))
-	if body != nil {
-		req.Body = io.NopCloser(bytes.NewReader(body))
-		req.ContentLength = int64(len(body))
-		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
-	}
 	return nil
 }
 
@@ -123,50 +132,9 @@ var ErrUnsigned = errors.New("request is not signed")
 // Verify authenticates req, reading at most maxBody bytes of its body. On
 // success req.Body is replaced by the verified bytes, which are returned.
 func (v *Verifier) Verify(req *http.Request, maxBody int64) (*Caller, []byte, error) {
-	from := req.Header.Get(HeaderFrom)
-	sigB64 := req.Header.Get(HeaderSignature)
-	if from == "" || sigB64 == "" {
-		return nil, nil, ErrUnsigned
-	}
-	if req.Header.Get(HeaderTo) != v.Self {
-		return nil, nil, errors.New("request was signed for another node")
-	}
-	now := time.Now
-	if v.Now != nil {
-		now = v.Now
-	}
-	tsStr := req.Header.Get(HeaderTime)
-	ms, err := strconv.ParseInt(tsStr, 10, 64)
-	if err != nil {
-		return nil, nil, errors.New("bad timestamp")
-	}
-	if d := now().Sub(time.UnixMilli(ms)); d > replayWindow || d < -replayWindow {
-		return nil, nil, fmt.Errorf("timestamp outside the %s window (check the clocks)", replayWindow)
-	}
-	nonce := req.Header.Get(HeaderNonce)
-	if n, err := base64.RawURLEncoding.DecodeString(nonce); err != nil || len(n) != 16 {
-		return nil, nil, errors.New("bad nonce")
-	}
-	sig, err := base64.StdEncoding.DecodeString(sigB64)
-	if err != nil || len(sig) != ed25519.SignatureSize {
-		return nil, nil, errors.New("bad signature encoding")
-	}
-	pub, err := v.Lookup(from)
+	c, bh, err := v.VerifyHead(req)
 	if err != nil {
 		return nil, nil, err
-	}
-	p, err := signedPath(req.URL.RequestURI())
-	if err != nil {
-		return nil, nil, err
-	}
-	bh := req.Header.Get(HeaderBodyHash)
-	onBehalf := req.Header.Get(HeaderOnBehalf)
-	if len(bh) != 64 || !ed25519.Verify(pub, canonical(req.Method, p, from, v.Self, tsStr, nonce, onBehalf, bh), sig) {
-		return nil, nil, errors.New("signature does not verify")
-	}
-	// Only after the signature holds, so junk can't fill the nonce cache.
-	if !v.remember(from+"/"+nonce, now()) {
-		return nil, nil, errors.New("replayed request")
 	}
 	var body []byte
 	if req.Body != nil {
@@ -184,7 +152,60 @@ func (v *Verifier) Verify(req *http.Request, maxBody int64) (*Caller, []byte, er
 	}
 	req.Body = io.NopCloser(bytes.NewReader(body))
 	req.ContentLength = int64(len(body))
-	return &Caller{Node: from, OnBehalf: onBehalf}, body, nil
+	return c, body, nil
+}
+
+// VerifyHead checks everything about a signed request except its body (the
+// signature covers the body's hash, returned here): who signed, for whom,
+// when, and that the nonce wasn't used before. A relay that streams bodies
+// on checks the head only: the node the request is for hashes the body.
+func (v *Verifier) VerifyHead(req *http.Request) (*Caller, string, error) {
+	from := req.Header.Get(HeaderFrom)
+	sigB64 := req.Header.Get(HeaderSignature)
+	if from == "" || sigB64 == "" {
+		return nil, "", ErrUnsigned
+	}
+	if req.Header.Get(HeaderTo) != v.Self {
+		return nil, "", errors.New("request was signed for another node")
+	}
+	now := time.Now
+	if v.Now != nil {
+		now = v.Now
+	}
+	tsStr := req.Header.Get(HeaderTime)
+	ms, err := strconv.ParseInt(tsStr, 10, 64)
+	if err != nil {
+		return nil, "", errors.New("bad timestamp")
+	}
+	if d := now().Sub(time.UnixMilli(ms)); d > replayWindow || d < -replayWindow {
+		return nil, "", fmt.Errorf("timestamp outside the %s window (check the clocks)", replayWindow)
+	}
+	nonce := req.Header.Get(HeaderNonce)
+	if n, err := base64.RawURLEncoding.DecodeString(nonce); err != nil || len(n) != 16 {
+		return nil, "", errors.New("bad nonce")
+	}
+	sig, err := base64.StdEncoding.DecodeString(sigB64)
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return nil, "", errors.New("bad signature encoding")
+	}
+	pub, err := v.Lookup(from)
+	if err != nil {
+		return nil, "", err
+	}
+	p, err := signedPath(req.URL.RequestURI())
+	if err != nil {
+		return nil, "", err
+	}
+	bh := req.Header.Get(HeaderBodyHash)
+	onBehalf := req.Header.Get(HeaderOnBehalf)
+	if len(bh) != 64 || !ed25519.Verify(pub, canonical(req.Method, p, from, v.Self, tsStr, nonce, onBehalf, bh), sig) {
+		return nil, "", errors.New("signature does not verify")
+	}
+	// Only after the signature holds, so junk can't fill the nonce cache.
+	if !v.remember(from+"/"+nonce, now()) {
+		return nil, "", errors.New("replayed request")
+	}
+	return &Caller{Node: from, OnBehalf: onBehalf}, bh, nil
 }
 
 // remember records a nonce; false if it was already seen in the window.

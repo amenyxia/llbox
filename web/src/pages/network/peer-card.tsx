@@ -117,7 +117,9 @@ export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: 
                   ? `Last seen ${timeAgo(new Date(peer.last_seen).toISOString())}`
                   : "Not reached yet"}
           </p>
-          {!removed && peer.via === "reverse" && peer.reverse_in ? (
+          {!removed && peer.relay && (peer.via === "relay" || (!peer.in_use && !peer.reverse_in)) ? (
+            <p className="mt-0.5 text-xs text-muted">Reached through {peer.relay}</p>
+          ) : !removed && peer.via === "reverse" && peer.reverse_in ? (
             <p className="mt-0.5 text-xs text-muted">It connects to this computer</p>
           ) : !removed && peer.in_use ? (
             <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">

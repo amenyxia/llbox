@@ -190,6 +190,11 @@ func (m *Mesh) noteReached(ctx context.Context, name, id, base string, secure bo
 type hop struct {
 	base string
 	rev  *revConn
+	// relay: the request goes to this member (at base, or through its
+	// connection), which passes it on to the peer (relay.go). relayMode is
+	// this node's encryption setting for the relay.
+	relay     *Peer
+	relayMode string
 }
 
 // reverseBase is the placeholder origin of requests sent over a reverse
@@ -200,8 +205,21 @@ const reverseBase = "http://mesh.invalid"
 // addresses in order (the one that last worked first), then the connection p
 // holds open to this node. While p's addresses are known not to work (or p
 // has none) that connection comes first, and the addresses are tried again
-// quietly now and then. A way to relay over members slots in here too.
+// quietly now and then. After those come the members that can pass the
+// request on (relay.go): fewer hops first, then the one that worked last.
 func (m *Mesh) hops(ctx context.Context, p *Peer) ([]hop, route) {
+	return m.hopsFor(ctx, p, nil, maxRelayEdges)
+}
+
+// hopsFor is hops for a request that may still go through maxEdges links in
+// all (this one included), avoiding the nodes in exclude as relays.
+func (m *Mesh) hopsFor(ctx context.Context, p *Peer, exclude map[string]bool, maxEdges int) ([]hop, route) {
+	hs, r := m.directHops(ctx, p)
+	return append(hs, m.relayHops(ctx, p, exclude, maxEdges)...), r
+}
+
+// directHops are the ways to reach p with a link of this node's own.
+func (m *Mesh) directHops(ctx context.Context, p *Peer) ([]hop, route) {
 	bases, r := m.plan(ctx, p)
 	rev := m.reverseTo(p.ID)
 	hs := make([]hop, 0, len(bases)+1)
@@ -255,6 +273,13 @@ func (m *Mesh) probeDirect(ctx context.Context, p *Peer, r route) {
 
 // noteReachedHop records that h answered as the peer.
 func (m *Mesh) noteReachedHop(ctx context.Context, p *Peer, h hop, secure bool) {
+	if h.relay != nil {
+		m.noteRelayed(p, h.relay)
+		if h.rev == nil {
+			m.directOK(h.relay.ID) // the relay answered at its own address
+		}
+		return
+	}
 	if h.rev != nil {
 		m.via.Store(p.ID, ViaReverse)
 		return
@@ -266,6 +291,15 @@ func (m *Mesh) noteReachedHop(ctx context.Context, p *Peer, h hop, secure bool) 
 
 // noteFailedHop records why h didn't work.
 func (m *Mesh) noteFailedHop(ctx context.Context, p *Peer, h hop, err error) {
+	if h.relay != nil {
+		m.log.Debug("mesh: a relay failed a request", "peer", p.Name, "relay", h.relay.Name, "err", err)
+		m.noteRelayFailed(p, h.relay)
+		var remote *RemoteError
+		if h.rev == nil && !errors.As(err, &remote) {
+			m.directFail(h.relay.ID) // nobody answered at the relay's address
+		}
+		return
+	}
 	if h.rev != nil {
 		m.log.Debug("mesh: a reverse link failed a request", "peer", p.Name, "err", err)
 		return
@@ -291,19 +325,29 @@ func (m *Mesh) wireForHop(ctx context.Context, mode string, h hop, p *Peer) (wir
 // retry reports whether another way is worth trying: the address didn't
 // answer, answered like a broken proxy, or answered as someone else.
 func (m *Mesh) callAt(ctx context.Context, h hop, mode string, p *Peer, method, path, onBehalf string, body []byte) (data []byte, secure, retry bool, err error) {
-	w, err := m.wireForHop(ctx, mode, h, p)
+	via := p // the node whose connection carries the request
+	if h.relay != nil {
+		via, mode = h.relay, h.relayMode
+	}
+	w, err := m.wireForHop(ctx, mode, h, via)
 	if err != nil {
 		return nil, false, true, err
 	}
 	secure = w.secure
-	data, retry, err = m.callWire(w, p, method, path, onBehalf, body)
+	data, retry, err = m.callWire(w, p, h.relay, method, path, onBehalf, body)
 	return data, secure, retry, err
 }
 
-func (m *Mesh) callWire(w wire, p *Peer, method, path, onBehalf string, body []byte) (data []byte, retry bool, err error) {
+func (m *Mesh) callWire(w wire, p, relay *Peer, method, path, onBehalf string, body []byte) (data []byte, retry bool, err error) {
 	req, err := m.requestAt(w.ctx, w.base, p, method, path, onBehalf, body)
 	if err != nil {
 		return nil, true, err
+	}
+	nonce := req.Header.Get(HeaderNonce) // what p signs its answer for
+	if relay != nil {
+		if err := m.wrapForRelay(req, relay, p.ID); err != nil {
+			return nil, true, err
+		}
 	}
 	resp, err := w.client.Do(req)
 	if err != nil {
@@ -318,6 +362,11 @@ func (m *Mesh) callWire(w wire, p *Peer, method, path, onBehalf string, body []b
 		return nil, true, errors.New("peer response too large")
 	}
 	if resp.StatusCode/100 != 2 {
+		if resp.Header.Get(HeaderRelay) != "" {
+			// The relay's own answer: it couldn't or wouldn't pass the request
+			// on. Another way may.
+			return nil, true, remoteError(resp.StatusCode, data)
+		}
 		switch resp.StatusCode {
 		// A proxy with nothing behind it, a web server that has no /mesh/,
 		// or another llbox node that finds the request isn't meant for it:
@@ -335,7 +384,7 @@ func (m *Mesh) callWire(w wire, p *Peer, method, path, onBehalf string, body []b
 	if resp.Header.Get(HeaderFrom) != p.ID {
 		return nil, true, errors.New("answered, but not as " + p.Name + " (a different computer is at this address)")
 	}
-	if err := VerifyResponse(pub, p.ID, req.Header.Get(HeaderNonce), resp.StatusCode, data, resp.Header.Get(HeaderResponseSignature)); err != nil {
+	if err := VerifyResponse(pub, p.ID, nonce, resp.StatusCode, data, resp.Header.Get(HeaderResponseSignature)); err != nil {
 		return nil, true, fmt.Errorf("answered, but not as %s: %w", p.Name, err)
 	}
 	m.noteTheirReach(p.ID, resp.Header.Get(HeaderReach))
@@ -364,7 +413,7 @@ func (m *Mesh) Call(ctx context.Context, p *Peer, method, path, onBehalf string,
 			return data, nil
 		}
 		if !retry {
-			if h.rev == nil {
+			if h.rev == nil && h.relay == nil {
 				m.directOK(p.ID) // it answered, just not with what was asked for
 			}
 			return nil, err
@@ -491,13 +540,17 @@ func (t *routeTransport) RoundTrip(in *http.Request) (*http.Response, error) {
 	}
 	var lastErr error
 	for i, h := range hs {
-		if h.rev != nil && in.Header.Get("Upgrade") != "" {
+		if (h.rev != nil || h.relay != nil) && in.Header.Get("Upgrade") != "" {
 			// HTTP/2 has no protocol upgrades (WebSockets), so a reverse
-			// link can't carry them.
-			lastErr = errors.New("a connection upgrade can't go through " + t.peer.Name + "'s own connection")
+			// link can't carry them, and nor can a relay.
+			lastErr = errors.New("a connection upgrade can't go through " + t.peer.Name + "'s own connection or a relay")
 			continue
 		}
-		w, err := t.m.wireForHop(ctx, r.mode, h, &t.peer)
+		via, mode := &t.peer, r.mode // the node whose connection carries it
+		if h.relay != nil {
+			via, mode = h.relay, h.relayMode
+		}
+		w, err := t.m.wireForHop(ctx, mode, h, via)
 		if err != nil {
 			lastErr = err
 			continue
@@ -529,11 +582,22 @@ func (t *routeTransport) RoundTrip(in *http.Request) (*http.Response, error) {
 		} else {
 			req.Body = io.NopCloser(bytes.NewReader(b))
 		}
+		if h.relay != nil {
+			if err := t.m.wrapForRelay(req, h.relay, t.peer.ID); err != nil {
+				lastErr = err
+				continue
+			}
+		}
 		rt := w.rt
 		if rt == nil {
 			rt = t.rt
 		}
 		resp, err := rt.RoundTrip(req)
+		if err == nil && h.relay != nil && resp.Header.Get(HeaderRelay) != "" && resp.StatusCode >= 400 && i < len(hs)-1 {
+			// The relay couldn't or wouldn't pass it on: another way may.
+			resp.Body.Close()
+			err = &RemoteError{Status: resp.StatusCode, Message: h.relay.Name + " couldn't pass the request on"}
+		}
 		if err == nil {
 			t.m.noteReachedHop(ctx, &t.peer, h, w.secure)
 			return resp, nil

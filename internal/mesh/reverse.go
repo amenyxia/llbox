@@ -69,6 +69,7 @@ var (
 const (
 	ViaDirect  = "direct"
 	ViaReverse = "reverse"
+	ViaRelay   = "relay"
 )
 
 // ---- connections -----------------------------------------------------------
@@ -346,6 +347,11 @@ func (m *Mesh) annotate(p *Peer) {
 		if via != ViaReverse || p.ReverseIn {
 			p.Via = via
 		}
+		if via == ViaRelay {
+			if r, ok := m.relayUsed.Load(p.ID); ok {
+				p.Relay = r.(string)
+			}
+		}
 	}
 }
 
@@ -512,14 +518,30 @@ func (m *Mesh) upgrade(w wire, p *Peer) (net.Conn, *bufio.Reader, error) {
 	return conn, br, nil
 }
 
+// linkCarries reports whether a request may arrive over the link of peer
+// from: one signed by that peer, or (when it is a member, which can relay) one
+// it passes on for another member, which says so in Llbox-Via. Who signed it,
+// and what that node may do, is decided as for any request.
+func (m *Mesh) linkCarries(r *http.Request, from string) bool {
+	signer := r.Header.Get(HeaderFrom)
+	if signer == from {
+		return true
+	}
+	if r.Header.Get(HeaderVia) == "" {
+		return false
+	}
+	p, err := m.Peer(r.Context(), from)
+	return err == nil && p.RevokedAt == nil && p.Role == RoleMember
+}
+
 // reverseServer serves what peer from sends over a link this node opened. It
 // is the ordinary mesh handler, but only for that peer and only for paths a
 // peer's requests use: not another reverse link, not joining.
 func (m *Mesh) reverseServer(from string, secure bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
-		if r.Header.Get(HeaderFrom) != from || !strings.HasPrefix(p, "/mesh/") || path.Clean(p) != p ||
-			p == reversePath || p == "/mesh/join" {
+		if !m.linkCarries(r, from) || !strings.HasPrefix(p, "/mesh/") || path.Clean(p) != p ||
+			p == reversePath || p == "/mesh/join" || strings.HasPrefix(p, relayPrefix) && r.Header.Get(HeaderFrom) != from {
 			writeErr(w, http.StatusForbidden, "bad_signature", "this connection carries only that computer's requests")
 			return
 		}

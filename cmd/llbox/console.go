@@ -164,6 +164,10 @@ type linkedPeer struct {
 	// off); Encrypted says whether the address in use is reached encrypted.
 	Encryption string `json:"encryption,omitempty"`
 	Encrypted  bool   `json:"encrypted,omitempty"`
+	// Via is how it was last reached (direct, reverse, relay); Relay is the
+	// computer it is reached through when it has no link of its own.
+	Via   string `json:"via,omitempty"`
+	Relay string `json:"relay,omitempty"`
 }
 
 type runningTask struct {
@@ -224,6 +228,8 @@ func (c *console) status() (*statusReport, error) {
 			InUseEncrypted bool     `json:"in_use_encrypted"`
 			RevokedAt      *int64   `json:"revoked_at"`
 			LastSeen       *int64   `json:"last_seen"`
+			Via            string   `json:"via"`
+			Relay          string   `json:"relay"`
 		} `json:"peers"`
 		Self struct {
 			Models []struct {
@@ -255,7 +261,7 @@ func (c *console) status() (*statusReport, error) {
 		if p.RevokedAt != nil {
 			continue
 		}
-		lp := linkedPeer{ID: p.ID, Name: p.Name, URL: p.URL, InUse: p.InUse, Pinned: p.Pinned, Worker: p.Role == "worker", Prefix: p.Prefix, Encryption: p.Encryption, Encrypted: p.InUseEncrypted}
+		lp := linkedPeer{ID: p.ID, Name: p.Name, URL: p.URL, InUse: p.InUse, Pinned: p.Pinned, Worker: p.Role == "worker", Prefix: p.Prefix, Encryption: p.Encryption, Encrypted: p.InUseEncrypted, Via: p.Via, Relay: p.Relay}
 		if p.LastSeen != nil {
 			t := time.UnixMilli(*p.LastSeen)
 			lp.LastSeen = &t
@@ -339,6 +345,9 @@ func printStatus(w io.Writer, r *statusReport) {
 		name := p.Name
 		if p.Worker {
 			name += " (worker)"
+		}
+		if p.Relay != "" && (p.Via == "relay" || p.InUse == "") {
+			state += ", through " + p.Relay
 		}
 		fmt.Fprintf(tw, "  %s\t%s\n", name, state)
 	}
@@ -452,6 +461,9 @@ func cmdLink(args []string, stdout, stderr io.Writer) int {
 						state += ", last seen " + ago(*p.LastSeen)
 					}
 					at := orDefault(p.InUse, p.URL)
+					if p.Relay != "" && (p.Via == "relay" || p.InUse == "") {
+						at = "through " + p.Relay
+					}
 					if len(p.Pinned) > 0 {
 						at += " (chosen: " + strings.Join(p.Pinned, ", ") + ")"
 					}

@@ -55,6 +55,9 @@ type Peer struct {
 	ReverseIn  bool   `json:"reverse_in"`
 	ReverseOut bool   `json:"reverse_out"`
 	Via        string `json:"via,omitempty"`
+	// Relay is the member this node reaches it through when it has no link
+	// of its own to it (or reached it through last): "relay" is then its Via.
+	Relay string `json:"relay,omitempty"`
 }
 
 // Candidates are the addresses to try for the peer, in order: the pinned
@@ -63,7 +66,7 @@ func (p *Peer) Candidates() []string { return candidates(p.Addresses, p.URL, p.P
 
 // Reachable reports whether this node has a way to the peer: an address, or
 // a connection the peer holds open to this node.
-func (p *Peer) Reachable() bool { return len(p.Candidates()) > 0 || p.ReverseIn }
+func (p *Peer) Reachable() bool { return len(p.Candidates()) > 0 || p.ReverseIn || p.Relay != "" }
 
 func candidates(advertised []string, legacyURL string, pinned []string) []string {
 	if len(pinned) > 0 {
@@ -295,7 +298,11 @@ func (m *Mesh) Peers(ctx context.Context) ([]Peer, error) {
 		m.annotate(p)
 		out = append(out, *p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	m.annotateRelays(out)
+	return out, nil
 }
 
 // Peer returns one peer (revoked or not); ErrUnknownPeer if absent.
@@ -307,6 +314,16 @@ func (m *Mesh) Peer(ctx context.Context, id string) (*Peer, error) {
 	}
 	if err == nil {
 		m.annotate(p)
+		if !p.Reachable() && p.RevokedAt == nil && !m.IsWorker() {
+			// No link of its own: is there a member to go through?
+			if all, perr := m.Peers(ctx); perr == nil {
+				for i := range all {
+					if all[i].ID == p.ID {
+						p.Relay = all[i].Relay
+					}
+				}
+			}
+		}
 	}
 	return p, err
 }
