@@ -900,6 +900,24 @@ Two kinds of node, chosen when the pairing code is made:
   open a reverse link to members, so a worker behind a router needs no open
   port. Its members still call it only with signed member requests, and the
   worker still can't call them.
+  *How:* A sends `POST /mesh/reverse` (signed, `Upgrade: llbox-reverse`); B
+  answers 101 (response-signed) and the same socket then carries HTTP/2 with
+  A as the *server* and B the *client*, so only B can send requests and A has
+  no client side on it. A serves them with its normal mesh handler (the full
+  llbox middleware chain), restricted to B's own signed `/mesh/` requests. B
+  accepts one link per known, non-removed peer (the newest replaces the old
+  one; at most 64). A worker takes links only from members. A member also
+  opens one to a worker, but only when the worker's answers say it can't reach
+  the member (a worker never dials a worker); the worker's requests over it
+  face the same role rules as direct ones (sync of peer records, poke; the
+  rest 403). That link stays up a while after the worker is removed, so the
+  worker still learns it was removed. Removing a peer closes its link at
+  once. A opens a link when it has no addresses (to every member it reaches),
+  or when B's signed answers carry `Llbox-Reach: no` (B's last try at A's
+  addresses failed, or it has none); it drops the link two minutes after B
+  stops saying so. B uses A's addresses first, except while its last try
+  failed: then the link comes first and the addresses are retried quietly
+  every minute. WebSocket upgrades can't pass through a link (HTTP/2).
 - Relays are members, so they see what they pass on. That's the same trust
   as any member. Encryption is per hop.
 - **Public address:** one net-wide setting (Settings → Network, replicated),

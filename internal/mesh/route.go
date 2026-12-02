@@ -185,11 +185,113 @@ func (m *Mesh) noteReached(ctx context.Context, name, id, base string, secure bo
 	m.peersChanged()
 }
 
-// callAt makes one signed request to base and verifies the signed answer.
-// retry reports whether another address is worth trying: the address didn't
+// hop is one way of reaching a peer: one of its addresses, or the
+// connection it holds open to this node (DESIGN §15, reverse links).
+type hop struct {
+	base string
+	rev  *revConn
+}
+
+// reverseBase is the placeholder origin of requests sent over a reverse
+// link: the link already knows where they go.
+const reverseBase = "http://mesh.invalid"
+
+// hops is the one place that decides how this node reaches peer p: its own
+// addresses in order (the one that last worked first), then the connection p
+// holds open to this node. While p's addresses are known not to work (or p
+// has none) that connection comes first, and the addresses are tried again
+// quietly now and then. A way to relay over members slots in here too.
+func (m *Mesh) hops(ctx context.Context, p *Peer) ([]hop, route) {
+	bases, r := m.plan(ctx, p)
+	rev := m.reverseTo(p.ID)
+	hs := make([]hop, 0, len(bases)+1)
+	if rev != nil && (len(bases) == 0 || m.directBad(p.ID)) {
+		hs = append(hs, hop{rev: rev})
+		if len(bases) > 0 {
+			m.probeDirect(ctx, p, r)
+		}
+		rev = nil
+	}
+	for _, b := range bases {
+		hs = append(hs, hop{base: b})
+	}
+	if rev != nil {
+		hs = append(hs, hop{rev: rev})
+	}
+	return hs, r
+}
+
+// probeDirect tries p's own addresses again in the background (at most once
+// every directRetry), so a peer that can be reached directly again is.
+func (m *Mesh) probeDirect(ctx context.Context, p *Peer, r route) {
+	d := m.directOf(p.ID)
+	d.mu.Lock()
+	due := time.Since(d.probe) >= directRetry
+	if due {
+		d.probe = time.Now()
+	}
+	d.mu.Unlock()
+	if !due {
+		return
+	}
+	if _, busy := m.probing.LoadOrStore(p.ID, true); busy {
+		return
+	}
+	peer := *p
+	go func() {
+		defer m.probing.Delete(peer.ID)
+		for _, base := range order(candidates(peer.Addresses, peer.URL, r.pinned), r.inUse) {
+			pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeTimeout)
+			_, secure, retry, err := m.callAt(pctx, hop{base: base}, r.mode, &peer, http.MethodPost, "/mesh/poke", "", []byte("{}"))
+			cancel()
+			if err == nil || !retry {
+				m.noteReachedHop(context.Background(), &peer, hop{base: base}, secure)
+				return
+			}
+		}
+		m.directFail(peer.ID)
+	}()
+}
+
+// noteReachedHop records that h answered as the peer.
+func (m *Mesh) noteReachedHop(ctx context.Context, p *Peer, h hop, secure bool) {
+	if h.rev != nil {
+		m.via.Store(p.ID, ViaReverse)
+		return
+	}
+	m.directOK(p.ID)
+	m.via.Store(p.ID, ViaDirect)
+	m.noteReached(ctx, p.Name, p.ID, h.base, secure)
+}
+
+// noteFailedHop records why h didn't work.
+func (m *Mesh) noteFailedHop(ctx context.Context, p *Peer, h hop, err error) {
+	if h.rev != nil {
+		m.log.Debug("mesh: a reverse link failed a request", "peer", p.Name, "err", err)
+		return
+	}
+	m.directFail(p.ID)
+	m.noteFailed(ctx, p.ID, h.base, err)
+}
+
+// wireForHop is how a request reaches h.
+func (m *Mesh) wireForHop(ctx context.Context, mode string, h hop, p *Peer) (wire, error) {
+	if h.rev == nil {
+		return m.wireFor(ctx, mode, h.base, p.PublicKey)
+	}
+	if !h.rev.alive() {
+		return wire{}, errors.New("the connection from " + p.Name + " has closed")
+	}
+	return wire{base: reverseBase, rt: h.rev.cc, secure: h.rev.secure, ctx: ctx,
+		client: &http.Client{Timeout: 30 * time.Second, Transport: h.rev.cc,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+}
+
+// callAt makes one signed request over h and verifies the signed answer.
+// retry reports whether another way is worth trying: the address didn't
 // answer, answered like a broken proxy, or answered as someone else.
-func (m *Mesh) callAt(ctx context.Context, base, mode string, p *Peer, method, path, onBehalf string, body []byte) (data []byte, secure, retry bool, err error) {
-	w, err := m.wireFor(ctx, mode, base, p.PublicKey)
+func (m *Mesh) callAt(ctx context.Context, h hop, mode string, p *Peer, method, path, onBehalf string, body []byte) (data []byte, secure, retry bool, err error) {
+	w, err := m.wireForHop(ctx, mode, h, p)
 	if err != nil {
 		return nil, false, true, err
 	}
@@ -236,6 +338,7 @@ func (m *Mesh) callWire(w wire, p *Peer, method, path, onBehalf string, body []b
 	if err := VerifyResponse(pub, p.ID, req.Header.Get(HeaderNonce), resp.StatusCode, data, resp.Header.Get(HeaderResponseSignature)); err != nil {
 		return nil, true, fmt.Errorf("answered, but not as %s: %w", p.Name, err)
 	}
+	m.noteTheirReach(p.ID, resp.Header.Get(HeaderReach))
 	return data, false, nil
 }
 
@@ -244,33 +347,39 @@ func (m *Mesh) callWire(w wire, p *Peer, method, path, onBehalf string, body []b
 // *RemoteError. This is the one place that picks the address for requests
 // whose body is read whole; streamed traffic uses RoundTripper.
 func (m *Mesh) Call(ctx context.Context, p *Peer, method, path, onBehalf string, body []byte) ([]byte, error) {
-	bases, r := m.plan(ctx, p)
-	if len(bases) == 0 {
+	hs, r := m.hops(ctx, p)
+	if len(hs) == 0 {
 		return nil, fmt.Errorf("node %s has no address", p.Name)
 	}
 	var lastErr error
-	for i, base := range bases {
+	for i, h := range hs {
 		cctx, cancel := ctx, context.CancelFunc(func() {})
-		if i < len(bases)-1 {
+		if i < len(hs)-1 {
 			cctx, cancel = context.WithTimeout(ctx, attemptTimeout)
 		}
-		data, secure, retry, err := m.callAt(cctx, base, r.mode, p, method, path, onBehalf, body)
+		data, secure, retry, err := m.callAt(cctx, h, r.mode, p, method, path, onBehalf, body)
 		cancel()
 		if err == nil {
-			m.noteReached(ctx, p.Name, p.ID, base, secure)
+			m.noteReachedHop(ctx, p, h, secure)
 			return data, nil
 		}
 		if !retry {
+			if h.rev == nil {
+				m.directOK(p.ID) // it answered, just not with what was asked for
+			}
 			return nil, err
 		}
 		lastErr = err
 		if ctx.Err() != nil {
 			return nil, err
 		}
-		m.noteFailed(ctx, p.ID, base, err)
+		m.noteFailedHop(ctx, p, h, err)
 	}
-	if len(bases) > 1 {
-		return nil, fmt.Errorf("couldn't reach %s at any of its %d addresses; the last said: %w", p.Name, len(bases), lastErr)
+	if len(hs) > 1 {
+		if hs[len(hs)-1].rev != nil || hs[0].rev != nil {
+			return nil, fmt.Errorf("couldn't reach %s, neither at its addresses nor through its own connection; the last said: %w", p.Name, lastErr)
+		}
+		return nil, fmt.Errorf("couldn't reach %s at any of its %d addresses; the last said: %w", p.Name, len(hs), lastErr)
 	}
 	return nil, lastErr
 }
@@ -326,14 +435,14 @@ func (m *Mesh) recheckRoutes(ctx context.Context, p *Peer) {
 	m.saveRoute(ctx, p.ID, r)
 	for _, base := range cands[:i] {
 		pctx, cancel := context.WithTimeout(ctx, probeTimeout)
-		_, secure, retry, err := m.callAt(pctx, base, r.mode, p, http.MethodPost, "/mesh/poke", "", []byte("{}"))
+		_, secure, retry, err := m.callAt(pctx, hop{base: base}, r.mode, p, http.MethodPost, "/mesh/poke", "", []byte("{}"))
 		cancel()
 		if err == nil {
-			m.noteReached(ctx, p.Name, p.ID, base, secure)
+			m.noteReachedHop(ctx, p, hop{base: base}, secure)
 			return
 		}
 		if retry && ctx.Err() == nil {
-			m.noteFailed(ctx, p.ID, base, err)
+			m.noteFailedHop(ctx, p, hop{base: base}, err)
 		}
 	}
 }
@@ -376,13 +485,19 @@ type routeTransport struct {
 
 func (t *routeTransport) RoundTrip(in *http.Request) (*http.Response, error) {
 	ctx := in.Context()
-	bases, r := t.m.plan(ctx, &t.peer)
-	if len(bases) == 0 {
+	hs, r := t.m.hops(ctx, &t.peer)
+	if len(hs) == 0 {
 		return nil, fmt.Errorf("node %s has no address", t.peer.Name)
 	}
 	var lastErr error
-	for i, base := range bases {
-		w, err := t.m.wireFor(ctx, r.mode, base, t.peer.PublicKey)
+	for i, h := range hs {
+		if h.rev != nil && in.Header.Get("Upgrade") != "" {
+			// HTTP/2 has no protocol upgrades (WebSockets), so a reverse
+			// link can't carry them.
+			lastErr = errors.New("a connection upgrade can't go through " + t.peer.Name + "'s own connection")
+			continue
+		}
+		w, err := t.m.wireForHop(ctx, r.mode, h, &t.peer)
 		if err != nil {
 			lastErr = err
 			continue
@@ -420,16 +535,17 @@ func (t *routeTransport) RoundTrip(in *http.Request) (*http.Response, error) {
 		}
 		resp, err := rt.RoundTrip(req)
 		if err == nil {
+			t.m.noteReachedHop(ctx, &t.peer, h, w.secure)
 			return resp, nil
 		}
 		lastErr = err
-		if ctx.Err() != nil || i == len(bases)-1 {
+		if ctx.Err() != nil || i == len(hs)-1 {
 			break
 		}
-		t.m.noteFailed(ctx, t.peer.ID, base, err)
+		t.m.noteFailedHop(ctx, &t.peer, h, err)
 	}
 	if lastErr != nil && ctx.Err() == nil {
-		t.m.noteFailed(ctx, t.peer.ID, bases[len(bases)-1], lastErr)
+		t.m.noteFailedHop(ctx, &t.peer, hs[len(hs)-1], lastErr)
 	}
 	return nil, lastErr
 }

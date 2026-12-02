@@ -108,6 +108,18 @@ address only your computer can use), choose others for just that computer:
 `llbox link pin workshop 10.8.0.3` (`llbox link pin workshop --clear` goes
 back to the addresses it gives). Nothing else is affected.
 
+**If only one of two computers can reach the other, that's enough.** A
+laptop at home behind a router can reach your server, but the server can't
+reach the laptop. The laptop then keeps one connection open to the server, and
+the server sends its requests back through it: syncing, managing the laptop
+from the server, and using its models all work both ways. It's the same
+encryption and the same signed requests as any other link. A worker with no
+address your computers can use does the same, so it needs no open port
+(opening port 8470 is still faster). And a worker that can't reach your
+computer at home (but is reachable itself) gets a connection opened to it by
+your computer, so it still learns about changes and removal. The computer's card says "It connects to
+this computer" while this is in use.
+
 **Encryption.** Links across the internet are encrypted for you, with
 nothing to set up: llbox makes its own certificate from the computer's key,
 and the other computer checks it against the key it learned when you linked

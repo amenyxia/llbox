@@ -117,13 +117,18 @@ export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: 
                   ? `Last seen ${timeAgo(new Date(peer.last_seen).toISOString())}`
                   : "Not reached yet"}
           </p>
-          {!removed && peer.in_use ? (
+          {!removed && peer.via === "reverse" && peer.reverse_in ? (
+            <p className="mt-0.5 text-xs text-muted">It connects to this computer</p>
+          ) : !removed && peer.in_use ? (
             <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
               <span>
                 Reached at <span className="font-mono">{hostOf(peer.in_use)}</span>
               </span>
               <EncryptionState peer={peer} />
+              {peer.reverse_out ? <span>· this computer keeps a connection open to it</span> : null}
             </p>
+          ) : !removed && peer.reverse_in ? (
+            <p className="mt-0.5 text-xs text-muted">It connects to this computer</p>
           ) : null}
           {!removed && peer.prefix ? (
             <div className="mt-2">

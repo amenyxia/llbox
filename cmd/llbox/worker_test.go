@@ -169,17 +169,21 @@ func TestWorkerCommandForeground(t *testing.T) {
 	}
 }
 
-// A worker the members can't reach is still paired, and told why in words.
+// A worker the members can't reach is still paired: it keeps a connection
+// open to them, and says so (and that opening the port is faster).
 func TestWorkerCommandUnreachable(t *testing.T) {
 	member := startNodeNamed(t, "alpha", "self")
 	code := workerCode(t, member, "--name", "far", "--port", freePort(t), "--address", "http://127.0.0.1:1")
 	w := startWorkerCommand(t, code, workerOptions{DataDir: shortDir(t), Yes: true})
-	w.waitFor(t, "The worker is paired")
+	w.waitFor(t, "keeps a connection open to them instead")
 	out := w.out.String()
-	for _, s := range []string{"Linked: this computer is now a worker for alpha", "Your computers can't reach this worker at http://127.0.0.1:1", "Open port 1 in your provider's firewall", "alpha's Network page"} {
+	for _, s := range []string{"Linked: this computer is now a worker for alpha", "Your computers can't reach this worker directly", "opening port 1 is faster"} {
 		if !strings.Contains(out, s) {
 			t.Errorf("output lacks %q:\n%s", s, out)
 		}
+	}
+	if strings.Contains(out, "One problem") {
+		t.Errorf("a worker that is connected is reported as a problem:\n%s", out)
 	}
 	if _, list, _ := exec("link", "list", "--data-dir", member); !strings.Contains(list, "far") {
 		t.Errorf("the member doesn't list it:\n%s", list)

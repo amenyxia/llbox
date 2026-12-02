@@ -100,6 +100,16 @@ type Mesh struct {
 	pushSoon    atomic.Bool
 	prefixMu    sync.Mutex // serializes changes to computer prefixes (prefix.go)
 
+	// Reverse links (reverse.go).
+	revMu      sync.Mutex
+	revIn      map[string]*revConn   // peer id -> the link that peer opened to this node
+	revOut     map[string]*revDialer // peer id -> the link this node keeps open to it
+	revHandler atomic.Pointer[http.Handler]
+	direct     sync.Map // peer id -> *directState: reaching it at its own addresses
+	via        sync.Map // peer id -> ViaDirect | ViaReverse: how it was last reached
+	wantRev    sync.Map // peer id -> time.Time: keep a link to it until then
+	probing    sync.Map // peer id -> true while its addresses are being tried again
+
 	plain          *http.Client    // requests that aren't encrypted by the mesh
 	plainTransport *http.Transport // its transport (never connects to a public address unless told to)
 	tlsTransports  sync.Map        // peer key -> *http.Transport that pins it
@@ -128,7 +138,8 @@ func New(d Deps) *Mesh {
 		d.Identity.Now = d.Now
 	}
 	clock := &Clock{Now: d.Now}
-	m := &Mesh{d: d, db: d.DB, ID: d.Identity, Clock: clock, log: d.Log, poke: make(chan string, 64), plain: d.Client, plainTransport: pt}
+	m := &Mesh{d: d, db: d.DB, ID: d.Identity, Clock: clock, log: d.Log, poke: make(chan string, 64), plain: d.Client, plainTransport: pt,
+		revIn: map[string]*revConn{}, revOut: map[string]*revDialer{}}
 	m.Records = NewRecords(d.DB, clock, d.Identity.ID)
 	m.Records.Register(peerKind{m})
 	m.Records.OnChange = func(r Record) { m.schedulePush() }
@@ -250,6 +261,7 @@ func (m *Mesh) Handler() http.Handler {
 	mux.HandleFunc("GET /mesh/sync", m.signedWith(m.verifyAny, true, true, maxControlBody, m.serveSync))
 	mux.HandleFunc("POST /mesh/poke", m.signedWith(m.verify, false, true, maxControlBody, m.servePoke))
 	mux.HandleFunc("POST /mesh/probe", m.serveProbe)
+	mux.HandleFunc("POST /mesh/reverse", m.signedWith(m.verify, false, true, 4<<10, m.serveReverse))
 	fwd := m.signedWith(m.verify, false, false, maxForwardBody, func(w http.ResponseWriter, r *http.Request, c *Caller) {
 		if m.d.Forward == nil {
 			writeErr(w, http.StatusNotFound, "not_found", "forwarding is not available on this node")
@@ -299,6 +311,7 @@ func (m *Mesh) signedWith(v *Verifier, allowRevoked, workerOK bool, maxBody int6
 			return
 		}
 		c.Role, c.Revoked = peer.Role, peer.RevokedAt != nil
+		w.Header().Set(HeaderReach, m.reachHint(peer))
 		if c.Revoked && !allowRevoked {
 			writeErr(w, http.StatusUnauthorized, "bad_signature", ErrUnknownPeer.Error())
 			return
@@ -477,6 +490,7 @@ func (m *Mesh) Run(ctx context.Context) {
 	t := time.NewTicker(syncInterval)
 	defer t.Stop()
 	m.reconcilePrefixes(ctx) // computers linked before prefixes existed get one
+	go m.runReverse(ctx)
 	m.SyncAll(ctx)
 	for {
 		select {

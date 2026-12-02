@@ -47,14 +47,23 @@ type Peer struct {
 	// in use is reached encrypted.
 	Encryption     string `json:"encryption"`
 	InUseEncrypted bool   `json:"in_use_encrypted"`
+
+	// ReverseIn: the peer keeps a connection open to this node and this node
+	// sends it requests through it (DESIGN §15, reverse links). ReverseOut:
+	// this node keeps one open to the peer. Via is how the peer was last
+	// reached: "direct" or "reverse".
+	ReverseIn  bool   `json:"reverse_in"`
+	ReverseOut bool   `json:"reverse_out"`
+	Via        string `json:"via,omitempty"`
 }
 
 // Candidates are the addresses to try for the peer, in order: the pinned
 // ones when there are any, else the advertised ones.
 func (p *Peer) Candidates() []string { return candidates(p.Addresses, p.URL, p.Pinned) }
 
-// Reachable reports whether this node has any address for the peer.
-func (p *Peer) Reachable() bool { return len(p.Candidates()) > 0 }
+// Reachable reports whether this node has a way to the peer: an address, or
+// a connection the peer holds open to this node.
+func (p *Peer) Reachable() bool { return len(p.Candidates()) > 0 || p.ReverseIn }
 
 func candidates(advertised []string, legacyURL string, pinned []string) []string {
 	if len(pinned) > 0 {
@@ -257,6 +266,7 @@ func (k peerKind) Apply(ctx context.Context, id string, data json.RawMessage, de
 	var revoked any
 	if pr.Revoked {
 		revoked = store.Now()
+		k.m.dropReverse(id) // a removed computer's connection closes at once
 	}
 	prefix, _ := CleanPrefix(pr.Prefix) // "" when absent or unusable
 	_, err = k.m.db.ExecContext(ctx, `INSERT INTO mesh_peers (id, name, url, addresses, public_key, added_at, revoked_at, role, prefix) VALUES (?,?,?,?,?,?,?,?,?)
@@ -282,6 +292,7 @@ func (m *Mesh) Peers(ctx context.Context) ([]Peer, error) {
 		if err != nil {
 			return nil, err
 		}
+		m.annotate(p)
 		out = append(out, *p)
 	}
 	return out, rows.Err()
@@ -293,6 +304,9 @@ func (m *Mesh) Peer(ctx context.Context, id string) (*Peer, error) {
 	p, err := scanPeer(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrUnknownPeer
+	}
+	if err == nil {
+		m.annotate(p)
 	}
 	return p, err
 }
@@ -389,6 +403,7 @@ func (m *Mesh) Remove(ctx context.Context, id string) error {
 		return ErrUnknownPeer
 	}
 	m.peersChanged()
+	m.dropReverse(id)
 	return m.Records.Capture(ctx, "peer", id)
 }
 

@@ -274,7 +274,11 @@ func (n *Node) Start(ctx context.Context) error {
 	clientIP := httpx.NewClientIP(cfg.Network.TrustedPrefixes())
 	// Bounded read/write times stop slow-body (slowloris) clients from
 	// holding connections; the event stream clears its own write deadline.
-	llboxSrv := httpx.NewServer(cfg.Listen.Llbox, n.llboxHandler(clientIP), httpx.ServerOptions{
+	llboxH := n.llboxHandler(clientIP)
+	// Requests that arrive over a reverse link this node opened pass through
+	// the same middleware as direct ones.
+	n.mesh.SetReverseHandler(llboxH)
+	llboxSrv := httpx.NewServer(cfg.Listen.Llbox, llboxH, httpx.ServerOptions{
 		ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second,
 	})
 	// Long-lived event streams would hold Shutdown open until its deadline;

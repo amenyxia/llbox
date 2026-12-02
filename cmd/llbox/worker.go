@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -217,9 +219,53 @@ func joinAsWorker(ctx context.Context, c *console, stdout io.Writer, code string
 	}
 	fmt.Fprintf(stdout, "Linked: this computer is now a worker for %s.\nManage it from %s's web page (Network).\n", member, member)
 	if res.Reachable != nil && !*res.Reachable {
+		// Without an address its members can use, it connects to them and
+		// they send their requests back through that connection.
+		if waitForOwnLink(ctx, c, 20*time.Second) {
+			fmt.Fprintf(stdout, "\nYour computers can't reach this worker directly, so it keeps a connection open to them instead. That works, but opening port %s is faster.\n", portOfAddress(res.Address))
+			return nil
+		}
 		fmt.Fprintf(stdout, "\nOne problem: %s\nThe worker is paired; it shows as online as soon as that is fixed.\n", res.Problem)
 	}
 	return nil
+}
+
+// portOfAddress is the port of a base address like http://host:8470.
+func portOfAddress(addr string) string {
+	if u, err := url.Parse(addr); err == nil && u.Port() != "" {
+		return u.Port()
+	}
+	return strconv.Itoa(mesh.DefaultWorkerPort)
+}
+
+// waitForOwnLink waits until this computer holds a connection open to one of
+// its members (and the member says it reaches this one through it).
+func waitForOwnLink(ctx context.Context, c *console, wait time.Duration) bool {
+	deadline := time.Now().Add(wait)
+	for {
+		var st struct {
+			Peers []struct {
+				RevokedAt  *int64 `json:"revoked_at"`
+				ReverseOut bool   `json:"reverse_out"`
+				Via        string `json:"via"`
+			} `json:"peers"`
+		}
+		if err := c.do("GET", "/mesh", nil, &st); err == nil {
+			for _, p := range st.Peers {
+				if p.RevokedAt == nil && p.ReverseOut {
+					return true
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
 }
 
 // waitForNode waits until the node of c's data directory answers.
