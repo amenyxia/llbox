@@ -481,6 +481,21 @@ session. So:
   prefix, so Ollama-style `name:tag` names keep working. A plain name
   (`qwen3:8b`) means "any computer that has it": loaded first, then least
   busy, members before workers.
+- **Routing choice** for plain names: *balanced* (the default: loaded
+  first, then least busy), *cheapest* or *fastest*. Each key can set one,
+  with a net-wide default.
+  - *Cheapest* picks the computer with the lowest price for that model
+    (its own price, or the cost estimate when none is set). It picks it
+    even if the model isn't loaded there and has to load first: that's the
+    point.
+  - *Fastest* picks the highest measured speed for that model, weighed by
+    how busy each computer is.
+  - Ties and missing data fall back to balanced. Failover keeps working
+    (next cheapest/fastest), and the permission checks below come first.
+  - An app can override it per request with a `:cheap`, `:fast` or
+    `:balanced` suffix (`qwen3:8b:cheap`). The suffix works only on plain
+    names (never with a computer prefix) and is recognised only as the last
+    segment. Names using it are never listed.
 - **Model list** (`/v1/models` etc.) is exactly what the caller can
   request, nothing more:
   - every plain name that at least one computer it may use has;
@@ -1033,6 +1048,8 @@ Generic importers only:
     replicated setting.
 17. **Optional features & cost estimates:** Settings → Features, init
     question, hourly cost per computer, cost per token from benchmarks.
+18. **Routing choice:** cheapest / fastest / balanced per key, plus a net-wide
+    default and the `:cheap` / `:fast` / `:balanced` suffix.
 
 ## 19. Testing strategy
 
