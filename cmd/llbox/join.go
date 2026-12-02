@@ -28,6 +28,10 @@ import (
 // installed on the machine that runs them.
 var installService = svc.Install
 
+// checkService says beforehand why that can't work, so a join that can't
+// finish changes nothing.
+var checkService = svc.Check
+
 // joinOptions are the answers to `llbox join`.
 type joinOptions struct {
 	Code       string
@@ -157,6 +161,12 @@ func runJoin(ctx context.Context, stdout, stderr io.Writer, o joinOptions) error
 			what = "a worker"
 		}
 		return fmt.Errorf("this computer is already linked to %s. Run `llbox status` to see it. To set it up as %s anyway, first unlink it: `llbox link remove %s` here, or remove it from the other computer's Network page", strings.Join(names, ", "), what, names[0])
+	}
+
+	if !o.Foreground {
+		if err := checkService(svc.InstallOptions{Scope: o.Scope, DataDir: o.DataDir, RunAs: o.RunAs}); err != nil {
+			return err
+		}
 	}
 
 	cur, err := config.Load(l.Config)

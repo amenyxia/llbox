@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"github.com/amenyxia/llbox/internal/paths"
 	"github.com/amenyxia/llbox/internal/store"
 	"net"
@@ -245,7 +246,8 @@ func TestJoinWorkerInstallsAService(t *testing.T) {
 	dir := shortDir(t)
 	var got svc.InstallOptions
 	var started *node.Node
-	old := installService
+	old, oldCheck := installService, checkService
+	checkService = func(svc.InstallOptions) error { return nil }
 	installService = func(o svc.InstallOptions) (*svc.Result, error) {
 		got = o
 		n, err := node.Open(context.Background(), o.DataDir, "vtest", &bytes.Buffer{})
@@ -259,7 +261,7 @@ func TestJoinWorkerInstallsAService(t *testing.T) {
 		return &svc.Result{Manager: "test", DataDir: o.DataDir}, nil
 	}
 	t.Cleanup(func() {
-		installService = old
+		installService, checkService = old, oldCheck
 		if started != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -280,6 +282,14 @@ func TestJoinWorkerInstallsAService(t *testing.T) {
 	if !strings.Contains(out.String(), "Installed llbox as a background service") || !strings.Contains(out.String(), "worker for alpha") {
 		t.Fatalf("output:\n%s", out.String())
 	}
+	// A service that can't work here is found out before anything is written.
+	checkService = func(svc.InstallOptions) error { return errors.New("no session") }
+	untouched := shortDir(t)
+	err = runJoin(context.Background(), &out, &out, joinOptions{Code: workerCode(t, member), DataDir: untouched, Yes: true})
+	if err == nil || !strings.Contains(err.Error(), "no session") || exists(paths.In(untouched).Config) {
+		t.Fatalf("check: %v (config written: %v)", err, exists(paths.In(untouched).Config))
+	}
+	checkService = func(svc.InstallOptions) error { return nil }
 	// An already installed service is explained, not clobbered.
 	installService = func(svc.InstallOptions) (*svc.Result, error) { return nil, svc.ErrAlreadyInstalled }
 	err = runJoin(context.Background(), &out, &out, joinOptions{Code: workerCode(t, member), DataDir: shortDir(t), Yes: true})

@@ -197,8 +197,9 @@ func newFixture(t *testing.T, goos string) *fixture {
 			f.runAs = runAs
 			return runAs, nil
 		},
-		chownTree: func(_, user string) error { f.chowned = user; return nil },
-		secureDir: func(d string) error { return os.Chmod(d, 0o700) },
+		chownTree:  func(_, user string) error { f.chowned = user; return nil },
+		secureDir:  func(d string) error { return os.Chmod(d, 0o700) },
+		guiSession: func() bool { return true },
 	}
 	return f
 }
@@ -466,6 +467,26 @@ func TestInstallSystemRunAs(t *testing.T) {
 	}
 	if w.cfg.UserName != "" {
 		t.Fatalf("windows UserName=%q", w.cfg.UserName)
+	}
+}
+
+// On a Mac reached over ssh with nobody at the screen there is no session for
+// a per-user service: say so before touching anything. The machine-wide one
+// doesn't need it.
+func TestInstallMacNeedsALogin(t *testing.T) {
+	f := newFixture(t, "darwin")
+	f.e.guiSession = func() bool { return false }
+	if _, err := install(f.e, InstallOptions{Scope: paths.User}); err == nil || len(f.ctl.calls) != 0 || exists(f.bin) {
+		t.Fatalf("err %v, calls %v", err, f.ctl.calls)
+	}
+	res, err := install(f.e, InstallOptions{Scope: paths.System, RunAs: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// launchd opens these as alice, who can't write to /var/log.
+	logs := filepath.Join(res.DataDir, "logs")
+	if f.cfg.Option["LogDirectory"] != logs || !exists(logs) {
+		t.Fatalf("LogDirectory %v", f.cfg.Option["LogDirectory"])
 	}
 }
 

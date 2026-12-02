@@ -206,6 +206,10 @@ func cmdInstall(args []string, stdout, stderr io.Writer) int {
 	if dd == "" {
 		dd = paths.DataDir(scope)
 	}
+	if err := checkService(svc.InstallOptions{Scope: scope, Here: *here, DataDir: *dir, RunAs: *runAs}); err != nil {
+		fmt.Fprintln(stderr, "llbox install:", err)
+		return 1
+	}
 	offerInit(stdout, dd)
 	res, err := svc.Install(svc.InstallOptions{Scope: scope, Here: *here, DataDir: *dir, RunAs: *runAs})
 	if err != nil {

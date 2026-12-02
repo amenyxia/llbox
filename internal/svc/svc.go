@@ -83,6 +83,7 @@ type env struct {
 	runAsUser    func(runAs string) (string, error) // system scope, non-windows
 	chownTree    func(dir, user string) error
 	secureDir    func(dir string) error
+	guiSession   func() bool // macOS: this user is logged in at the screen
 }
 
 func defaultEnv() *env {
@@ -100,6 +101,9 @@ func defaultEnv() *env {
 		runAsUser:  invokingUser,
 		chownTree:  chownTo,
 		secureDir:  fsperm.SecureDir,
+		guiSession: func() bool {
+			return exec.Command("launchctl", "print", fmt.Sprintf("gui/%d", os.Getuid())).Run() == nil
+		},
 	}
 }
 
@@ -154,6 +158,10 @@ func buildConfig(goos string, scope paths.Scope, exe, dataDir, runAs string) *se
 	case "darwin":
 		opt["RunAtLoad"] = true
 		opt["KeepAlive"] = true
+		// launchd opens the service's output files as the account it runs as,
+		// which can't write to the default /var/log: the service would never
+		// start (exit 78).
+		opt["LogDirectory"] = filepath.Join(dataDir, "logs")
 		if scope == paths.System {
 			cfg.UserName = runAs
 		}
@@ -180,14 +188,35 @@ func installed(ctl serviceCtl) (bool, service.Status, error) {
 	}
 }
 
+// Check reports, without changing anything, why Install could not work here:
+// missing rights, no account to run as, or (macOS) nobody logged in to run a
+// per-user service for. Callers that prepare things first should ask.
+func Check(o InstallOptions) error { return check(defaultEnv(), o) }
+
+func check(e *env, o InstallOptions) error {
+	scope := effectiveScope(e.goos, o.Scope)
+	if needsPrivilege(e.goos, scope) && !e.isPrivileged() {
+		return privilegeError(e.goos)
+	}
+	if e.goos == "darwin" && scope == paths.User && !e.guiSession() {
+		return errors.New("a per-user service on a Mac only runs while you're logged in at its own screen, and you aren't (a remote login doesn't count). Log in there first, or make it a service of the whole Mac, which also runs when nobody is logged in: run the same command with sudo in front and --system at the end")
+	}
+	if scope == paths.System && e.goos != "windows" {
+		if _, err := e.runAsUser(o.RunAs); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Install registers llbox as a service and starts it. A failure after any
 // step rolls back everything done so far.
 func Install(o InstallOptions) (*Result, error) { return install(defaultEnv(), o) }
 
 func install(e *env, o InstallOptions) (res *Result, err error) {
 	scope := effectiveScope(e.goos, o.Scope)
-	if needsPrivilege(e.goos, scope) && !e.isPrivileged() {
-		return nil, privilegeError(e.goos)
+	if err := check(e, o); err != nil {
+		return nil, err
 	}
 	self, err := e.executable()
 	if err != nil {
@@ -270,6 +299,11 @@ func install(e *env, o InstallOptions) (res *Result, err error) {
 	}
 	if err = e.secureDir(dataDir); err != nil {
 		return nil, fmt.Errorf("secure data dir: %w", err)
+	}
+	if e.goos == "darwin" { // launchd writes the service's output there
+		if err = os.MkdirAll(filepath.Join(dataDir, "logs"), 0o700); err != nil {
+			return nil, fmt.Errorf("create log dir: %w", err)
+		}
 	}
 
 	if runAs != "" {
