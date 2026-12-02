@@ -112,7 +112,7 @@ func (g *Gateway) serveMountName(w http.ResponseWriter, r *http.Request, name, r
 				start, status := time.Now(), 0
 				wr.ForwardWith(w, r, node, fwdPath, nil, p, func(res *http.Response) error { status = res.StatusCode; return nil })
 				adm.Done(usage.Units{}, g.cost("mount:"+name, usage.Units{usage.UnitRequests: 1}))
-				g.metrics.Record("mount:"+name, status, protocol.Stats{Duration: time.Since(start)})
+				g.metrics.RecordOn(node, "mount:"+name, status, protocol.Stats{Duration: time.Since(start)})
 				return
 			}
 			g.d.Remote.Forward(w, r, node, fwdPath, nil, p)

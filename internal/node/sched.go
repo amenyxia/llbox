@@ -85,7 +85,7 @@ func (n *Node) pricing() usage.Pricing {
 	return p
 }
 
-// setPricing stores per-unit prices.
+// setPricing stores per-unit prices and shares them with the other computers.
 func (n *Node) setPricing(ctx context.Context, p usage.Pricing) error {
 	b, err := json.Marshal(p)
 	if err != nil {
@@ -97,8 +97,13 @@ func (n *Node) setPricing(ctx context.Context, p usage.Pricing) error {
 	if err := n.db.SetSetting(ctx, pricingKey, string(b)); err != nil {
 		return err
 	}
+	n.resetPricingCache()
+	// Prices are shared by every computer of the group (DESIGN §15).
+	return n.mesh.Records.Capture(ctx, "setting", pricingKey)
+}
+
+func (n *Node) resetPricingCache() {
 	n.pricingMu.Lock()
 	n.pricingCache = nil
 	n.pricingMu.Unlock()
-	return nil
 }

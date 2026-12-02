@@ -1,3 +1,4 @@
+import { agoText, fullTime, offlineSince } from "@/lib/since";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, AppWindow, ChevronDown, Cpu, ExternalLink, HardDrive, MemoryStick, Monitor, Pencil, Trash2 } from "lucide-react";
@@ -114,7 +115,7 @@ export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: 
                   ? `${osName(d)} · up ${formatDuration(d.uptime * 1000)}`
                   : "Connected"
                 : peer.last_seen
-                  ? `Last seen ${timeAgo(new Date(peer.last_seen).toISOString())}`
+                  ? offlineSince(peer.last_seen)
                   : "Not reached yet"}
           </p>
           {!removed && peer.relay && (peer.via === "relay" || (!peer.in_use && !peer.reverse_in)) ? (
@@ -172,6 +173,11 @@ export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: 
 
       {d && !removed ? (
         <div className="mt-3 space-y-3 border-t border-line pt-3 text-[13px]">
+          {!online && peer.descriptor_at ? (
+            <p className="text-xs text-muted" title={fullTime(peer.descriptor_at)}>
+              Last known, as of {agoText(peer.descriptor_at)}. It may have changed since.
+            </p>
+          ) : null}
           <Hardware d={d} />
           {models.length ? (
             <div className="space-y-1.5">
@@ -180,12 +186,12 @@ export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: 
                 {models.map((m) => (
                   <li key={`${m.install}/${m.model}`} className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span className="min-w-0 truncate font-medium">{m.model}</span>
-                    {m.loaded ? (
+                    {online && m.loaded ? (
                       <Tooltip content="Ready in memory, so it answers right away.">
                         <Badge tone="ok">Loaded</Badge>
                       </Tooltip>
                     ) : null}
-                    {m.busy ? <Badge tone="accent">{m.busy} busy</Badge> : null}
+                    {online && m.busy ? <Badge tone="accent">{m.busy} busy</Badge> : null}
                   </li>
                 ))}
               </ul>
@@ -209,7 +215,7 @@ export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: 
               ) : null}
             </div>
           ) : null}
-          {d.in_flight ? <p className="text-xs text-muted tabular">{d.in_flight} requests running right now</p> : null}
+          {online && d.in_flight ? <p className="text-xs text-muted tabular">{d.in_flight} requests running right now</p> : null}
         </div>
       ) : null}
 

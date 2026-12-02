@@ -48,6 +48,8 @@ export type Peer = {
   last_seen?: number;
   last_error?: string;
   descriptor?: Descriptor;
+  /** When this computer last received that description (Unix ms). It is kept while the computer is offline. */
+  descriptor_at?: number;
 };
 export type MeshStatus = {
   id: string;

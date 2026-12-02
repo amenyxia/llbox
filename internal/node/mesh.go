@@ -55,6 +55,7 @@ func (n *Node) openMesh() error {
 	n.auth.SetOnChange(capture)
 	n.meter.SetOnChange(func(keyID string) { capture("key_limits", keyID) })
 	n.meter.SetRemote(n.remoteUsage)
+	n.meter.SetMesh(id.ID, n.remoteUsageRows)
 	n.meshRemote = &meshRemote{n: n}
 	return nil
 }
@@ -161,7 +162,7 @@ func (n *Node) localCounters(ctx context.Context, fromDay int) ([]mesh.CounterRo
 		return nil, err
 	}
 	rows, err := n.db.QueryContext(ctx,
-		"SELECT key_id, target, unit, day, amount FROM usage_daily WHERE key_id <> '' AND day >= ?", fromDay)
+		"SELECT key_id, target, unit, day, amount FROM usage_daily WHERE day >= ?", fromDay)
 	if err != nil {
 		return nil, err
 	}

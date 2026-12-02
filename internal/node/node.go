@@ -319,7 +319,8 @@ func (n *Node) Start(ctx context.Context) error {
 	n.wg.Add(2)
 	go func() { defer n.wg.Done(); n.remote.Run(ctx) }()
 	go func() { defer n.wg.Done(); n.mesh.Run(ctx) }()
-	n.wg.Add(5)
+	n.wg.Add(6)
+	go func() { defer n.wg.Done(); n.rollupLoop(ctx) }()
 	go func() { defer n.wg.Done(); n.meter.Run(ctx) }()
 	go func() { defer n.wg.Done(); n.history.Run(ctx) }()
 	go func() { defer n.wg.Done(); n.sched.Run(ctx, 30*time.Second) }()
@@ -347,34 +348,36 @@ func (n *Node) serve(srv *http.Server, ln net.Listener, name string) {
 // llboxHandler builds the llbox port: UI, /api/v2, /mesh (later), /health.
 func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 	a := api.New(api.Deps{
-		Auth:       n.auth,
-		History:    n.history,
-		Events:     n.events,
-		Config:     n.Config,
-		System:     n.systemInfo,
-		Exposure:   n.exposure,
-		Self:       func() []string { return []string{n.mesh.Name(), n.mesh.ID.ID} },
-		Log:        n.Log,
-		Facts:      n.facts,
-		Catalog:    n.catalog,
-		Installer:  n.installer,
-		Engines:    n.engines,
-		Tasks:      n.tasks,
-		Files:      n.files,
-		FileRefs:   modelFileRefs{n.models, n.files},
-		Models:     n.models,
-		Params:     n.paramsCatalog,
-		Secrets:    n.secrets,
-		HF:         n.hfClient,
-		Sched:      n.sched,
-		SchedSave:  n.saveSchedPolicy,
-		Loader:     n.loader,
-		Gateway:    n.gw,
-		Meter:      n.meter,
-		Pricing:    n.pricing,
-		SetPricing: n.setPricing,
-		ActionHost: n.newActionHost,
-		Panels:     panel.NewStore(n.db),
+		Auth:         n.auth,
+		History:      n.history,
+		Events:       n.events,
+		Config:       n.Config,
+		System:       n.systemInfo,
+		Exposure:     n.exposure,
+		Self:         func() []string { return []string{n.mesh.Name(), n.mesh.ID.ID} },
+		Log:          n.Log,
+		Facts:        n.facts,
+		Catalog:      n.catalog,
+		Installer:    n.installer,
+		Engines:      n.engines,
+		Tasks:        n.tasks,
+		Files:        n.files,
+		FileRefs:     modelFileRefs{n.models, n.files},
+		Models:       n.models,
+		Params:       n.paramsCatalog,
+		Secrets:      n.secrets,
+		HF:           n.hfClient,
+		Sched:        n.sched,
+		SchedSave:    n.saveSchedPolicy,
+		Loader:       n.loader,
+		Gateway:      n.gw,
+		Meter:        n.meter,
+		Pricing:      n.pricing,
+		SetPricing:   n.setPricing,
+		Computers:    n.computers,
+		RequestStats: n.requestStats,
+		ActionHost:   n.newActionHost,
+		Panels:       panel.NewStore(n.db),
 		SetApproval: func(ctx context.Context, installID string, sudo bool) error {
 			v := ""
 			if sudo {

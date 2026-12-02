@@ -270,7 +270,8 @@ CREATE TABLE mesh_peers (
     revoked_at INTEGER,
     last_seen  INTEGER,
     last_error TEXT NOT NULL DEFAULT '',
-    descriptor TEXT NOT NULL DEFAULT '{}',   -- latest advertised descriptor (JSON)
+    descriptor TEXT NOT NULL DEFAULT '{}',   -- latest advertised descriptor (JSON): kept while the peer is offline
+    descriptor_at INTEGER,                   -- when this node received that descriptor (Unix ms)
     addresses  TEXT NOT NULL DEFAULT '[]',   -- every address it advertises (JSON list; the first is also url)
     role       TEXT NOT NULL DEFAULT 'member', -- 'member' | 'worker' (fixed when it was paired; DESIGN 15)
     prefix     TEXT NOT NULL DEFAULT ''      -- short model prefix of this computer, a-z0-9 (DESIGN 8); '' until set
@@ -293,8 +294,11 @@ CREATE TABLE mesh_records (
 );
 CREATE INDEX mesh_records_seq ON mesh_records(seq);
 
--- Per-node usage counters of other nodes (G-counter shards): each node
--- only ever increases its own; merging takes the max.
+-- Usage counters of every node (G-counter shards): each node only ever
+-- increases its own; merging takes the max. This node mirrors its own rows
+-- here too, so it can hand them on, and re-serves the rows it holds for every
+-- other node (so counts spread along any path). seq is this node's local
+-- change order: the cursor a peer pulls by.
 CREATE TABLE mesh_counters (
     node_id TEXT NOT NULL,
     key_id  TEXT NOT NULL,
@@ -302,8 +306,49 @@ CREATE TABLE mesh_counters (
     unit    TEXT NOT NULL,
     day     INTEGER NOT NULL,                -- yyyymmdd, UTC
     amount  REAL NOT NULL,
+    seq     INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (node_id, key_id, target, unit, day)
 );
+CREATE INDEX mesh_counters_seq ON mesh_counters(seq);
+CREATE INDEX mesh_counters_day ON mesh_counters(day);
+
+-- How fresh each node's counters are here: when that node itself last
+-- gave counters, directly or through other nodes (Unix ms).
+CREATE TABLE mesh_counter_origins (
+    node_id TEXT PRIMARY KEY,
+    as_of   INTEGER NOT NULL
+);
+
+-- Hourly request rollups: what one member handled in one closed hour for one
+-- target, served by one computer. Written once (immutable) by the member that
+-- handled the requests; every member re-serves all of them (like counters).
+-- part tells apart the pieces of an hour when the node restarted inside it.
+-- Sums and counts, so averages merge correctly.
+CREATE TABLE request_rollups (
+    origin        TEXT NOT NULL,             -- the member that handled the requests
+    hour          INTEGER NOT NULL,          -- Unix time / 3600
+    part          INTEGER NOT NULL,          -- Unix seconds the writing process started
+    computer      TEXT NOT NULL,             -- the node that ran the model (origin, or one of its workers)
+    target        TEXT NOT NULL,             -- model id or "mount:<name>"
+    requests      INTEGER NOT NULL,
+    errors        INTEGER NOT NULL,
+    tokens_in     INTEGER NOT NULL,
+    tokens_out    INTEGER NOT NULL,
+    tokens_cached INTEGER NOT NULL,
+    latency_ms    REAL NOT NULL,             -- sum over answered requests
+    latency_n     INTEGER NOT NULL,
+    ttft_ms       REAL NOT NULL,
+    ttft_n        INTEGER NOT NULL,
+    pp_sum        REAL NOT NULL,             -- sum of prompt tok/s per request
+    pp_n          INTEGER NOT NULL,
+    tg_sum        REAL NOT NULL,
+    tg_n          INTEGER NOT NULL,
+    busy_seconds  REAL NOT NULL,             -- sum of request durations
+    seq           INTEGER NOT NULL,
+    PRIMARY KEY (origin, hour, part, computer, target)
+);
+CREATE INDEX request_rollups_seq ON request_rollups(seq);
+CREATE INDEX request_rollups_hour ON request_rollups(hour);
 
 -- One-time pairing codes (hash only).
 CREATE TABLE mesh_pairing (

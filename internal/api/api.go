@@ -83,6 +83,13 @@ type Deps struct {
 	Pricing    func() usage.Pricing
 	SetPricing func(ctx context.Context, p usage.Pricing) error
 
+	// Phase 16: shared state. Optional.
+	// Computers lists this computer and the others, with how fresh their
+	// shared numbers are. RequestStats adds up the last hours hours of
+	// request statistics for one computer or all ("all").
+	Computers    func(ctx context.Context) []Computer
+	RequestStats func(ctx context.Context, hours int, computer string) (any, error)
+
 	// Phase 6: actions & panels. Optional.
 	ActionHost  func(installID, instanceID string) action.Host
 	Panels      *panel.Store
@@ -384,6 +391,7 @@ func (a *API) routes() {
 	a.hfRoutes()
 	a.schedRoutes()
 	a.gatewayRoutes()
+	a.statsRoutes()
 	a.actionRoutes()
 	a.meshRoutes()
 	a.shareRoutes()

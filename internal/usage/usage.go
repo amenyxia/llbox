@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"math"
 	"path"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -157,7 +158,20 @@ type Row struct {
 	KeyID, Target, Unit string
 	Day                 time.Time // UTC midnight
 	Amount              float64
+	// Node is the computer that counted it (its node id).
+	Node string
 }
+
+// RemoteRow is one other computer's usage of one key, target, unit and day.
+type RemoteRow struct {
+	Node, KeyID, Target, Unit string
+	Day                       int // yyyymmdd, UTC
+	Amount                    float64
+}
+
+// RemoteRows lists other computers' usage with from <= day <= to (yyyymmdd);
+// keyID "*" means every key.
+type RemoteRows func(ctx context.Context, keyID string, from, to int) ([]RemoteRow, error)
 
 type pkey struct {
 	key, target, unit string
@@ -190,6 +204,8 @@ type Meter struct {
 	flushMu sync.Mutex
 
 	remote   RemoteUsage        // other mesh nodes' usage; nil = single node
+	rows     RemoteRows         // the same, per computer, for the usage pages
+	self     string             // this computer's node id (Row.Node of its own usage)
 	onChange func(keyID string) // limits written locally (mesh capture)
 }
 
@@ -204,6 +220,16 @@ type RemoteUsage func(ctx context.Context, keyID string, today int) (day, month 
 // (DESIGN §15: per-node G-counters, enforced on the mesh-wide sum). Set it
 // before serving.
 func (m *Meter) SetRemote(f RemoteUsage) { m.remote = f }
+
+// SetMesh makes the usage pages show the whole group: other computers' rows
+// come from rows. self is this computer's node id. Set it before serving.
+func (m *Meter) SetMesh(self string, rows RemoteRows) { m.self, m.rows = self, rows }
+
+// Prune forgets daily usage older than keepDays days.
+func (m *Meter) Prune(ctx context.Context, keepDays int) error {
+	_, err := m.db.ExecContext(ctx, "DELETE FROM usage_daily WHERE day < ?", dayNum(m.now().AddDate(0, 0, -keepDays)))
+	return err
+}
 
 // ReloadLimits re-reads a key's limits after they changed elsewhere (mesh
 // replication). Usage totals are kept.
@@ -685,7 +711,8 @@ func (m *Meter) Run(ctx context.Context) {
 }
 
 // Usage returns daily rows for keyID ("*" = all keys) with from <= day <= to
-// (UTC days), including usage not yet flushed.
+// (UTC days), including usage not yet flushed. With a mesh it is the whole
+// group's: one row per computer, so the rows add up to what limits enforce.
 func (m *Meter) Usage(ctx context.Context, keyID string, from, to time.Time) ([]Row, error) {
 	if err := m.Flush(ctx); err != nil {
 		return nil, err
@@ -710,9 +737,38 @@ func (m *Meter) Usage(ctx context.Context, keyID string, from, to time.Time) ([]
 			return nil, err
 		}
 		r.Day = dayTime(d)
+		r.Node = m.self
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if m.rows != nil {
+		rem, err := m.rows(ctx, keyID, dayNum(from), dayNum(to))
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range rem {
+			out = append(out, Row{KeyID: c.KeyID, Target: c.Target, Unit: c.Unit, Day: dayTime(c.Day), Amount: c.Amount, Node: c.Node})
+		}
+		sort.SliceStable(out, func(i, j int) bool {
+			a, b := out[i], out[j]
+			if !a.Day.Equal(b.Day) {
+				return a.Day.Before(b.Day)
+			}
+			if a.KeyID != b.KeyID {
+				return a.KeyID < b.KeyID
+			}
+			if a.Target != b.Target {
+				return a.Target < b.Target
+			}
+			if a.Unit != b.Unit {
+				return a.Unit < b.Unit
+			}
+			return a.Node < b.Node
+		})
+	}
+	return out, nil
 }
 
 // Totals returns the key's current-period totals: period ("day" | "month")
@@ -736,5 +792,24 @@ func (m *Meter) Totals(ctx context.Context, keyID string) (map[string]Units, err
 		}
 		return out
 	}
-	return map[string]Units{"day": sum(ks.day), "month": sum(ks.month)}, nil
+	day, month := sum(ks.day), sum(ks.month)
+	if m.remote != nil && keyID != "" {
+		// The same remote numbers a quota check adds (Admit), so what the
+		// page shows is what is enforced.
+		rDay, rMonth, err := m.remote(ctx, keyID, dayNum(m.now()))
+		if err != nil {
+			return nil, err
+		}
+		for _, u := range rDay {
+			for k, v := range u {
+				day[k] += v
+			}
+		}
+		for _, u := range rMonth {
+			for k, v := range u {
+				month[k] += v
+			}
+		}
+	}
+	return map[string]Units{"day": day, "month": month}, nil
 }

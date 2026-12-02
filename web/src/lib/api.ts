@@ -48,7 +48,7 @@ export const setTarget = (id: string) => {
  */
 const LOCAL_ONLY = [
   "/auth", "/setup", "/nodes", "/mesh", "/network", "/accounts", "/roles", "/keys", "/limits", "/usage",
-  "/shares", "/catalogs", "/capabilities", "/gateway", "/routes",
+  "/shares", "/catalogs", "/capabilities", "/gateway", "/routes", "/stats",
 ];
 const isLocalOnly = (path: string) => LOCAL_ONLY.some((p) => path === p || path.startsWith(p + "/") || path.startsWith(p + "?"));
 

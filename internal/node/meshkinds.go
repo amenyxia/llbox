@@ -272,9 +272,12 @@ func (k shareKind) Apply(ctx context.Context, id string, data json.RawMessage, d
 }
 
 // replicatedSettings are the settings that are mesh-wide.
-var replicatedSettings = map[string]bool{catalog.SettingKey: true, NetPublicURLKey: true}
+var replicatedSettings = map[string]bool{catalog.SettingKey: true, NetPublicURLKey: true, pricingKey: true}
 
-// settingKind replicates the mesh-wide settings (the catalog list).
+// settingKind replicates the mesh-wide settings (the catalog list, the
+// public address, gateway pricing). A computer that already has a value when
+// it first starts with this kind and finds none replicated publishes its own
+// (CaptureAll at start-up); after that the newest write wins.
 type settingKind struct{ n *Node }
 
 func (settingKind) Name() string { return "setting" }
@@ -322,6 +325,9 @@ func (k settingKind) Apply(ctx context.Context, key string, data json.RawMessage
 	}
 	if err := k.n.db.SetSetting(ctx, key, v); err != nil {
 		return err
+	}
+	if key == pricingKey {
+		k.n.resetPricingCache()
 	}
 	if key == catalog.SettingKey && k.n.remote != nil {
 		go k.n.remote.Refresh(context.Background())

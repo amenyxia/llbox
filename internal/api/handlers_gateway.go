@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -132,7 +133,7 @@ func (a *API) keyUsage(w http.ResponseWriter, r *http.Request, p *auth.Principal
 		a.internal(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"rows": nonNil(rows), "totals": totals})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"rows": nonNil(rows), "totals": totals, "computers": a.computers(ctx), "now": time.Now().UnixMilli()})
 }
 
 func (a *API) queryUsage(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
@@ -150,7 +151,15 @@ func (a *API) queryUsage(w http.ResponseWriter, r *http.Request, _ *auth.Princip
 		a.internal(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"rows": nonNil(rows)})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"rows": nonNil(rows), "computers": a.computers(r.Context()), "now": time.Now().UnixMilli()})
+}
+
+// computers lists the group's computers (this one alone without a mesh).
+func (a *API) computers(ctx context.Context) []Computer {
+	if a.d.Computers == nil {
+		return []Computer{}
+	}
+	return nonNil(a.d.Computers(ctx))
 }
 
 func (a *API) getPricing(w http.ResponseWriter, _ *http.Request, _ *auth.Principal) {

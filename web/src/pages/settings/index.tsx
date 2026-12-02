@@ -47,6 +47,7 @@ export function SettingsPage() {
         ) : null}
         {models ? (
           <TabsContent value="pricing" className="pt-4">
+            <SharedNote />
             <PricingPanel />
           </TabsContent>
         ) : null}

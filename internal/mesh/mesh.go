@@ -35,8 +35,10 @@ const (
 	pairingTTL     = 15 * time.Minute
 )
 
-// CounterRow is one node's usage for one key, target, unit and UTC day.
+// CounterRow is one node's usage for one key, target, unit and UTC day. Node
+// says whose count it is ("" = the node that sent it).
 type CounterRow struct {
+	Node   string  `json:"node,omitempty"`
 	KeyID  string  `json:"key"`
 	Target string  `json:"target"`
 	Unit   string  `json:"unit"`
@@ -89,6 +91,9 @@ type Mesh struct {
 
 	poke        chan string // peer id to sync now ("" = all)
 	cursors     sync.Map    // peer id -> int64 seq cursor
+	gossipCur   sync.Map    // peer id -> gossipCursor (counters and rollups)
+	gossipMu    sync.Mutex  // serializes writes to mesh_counters and request_rollups
+	ownFull     atomic.Bool // this node's own counters were mirrored in full once
 	revoked     atomic.Bool // this node was removed from the mesh
 	role        atomic.Pointer[string]
 	verifyAny   *Verifier // like verify, but also knows removed nodes (see serveSync)
@@ -365,7 +370,15 @@ type syncResponse struct {
 	Next       int64           `json:"next"`
 	More       bool            `json:"more"`
 	Descriptor json.RawMessage `json:"descriptor,omitempty"`
-	Counters   []CounterRow    `json:"counters,omitempty"`
+	// Shared state (gossip.go): every counter and hourly rollup this node
+	// holds, any node's, paged by a cursor of its own (cs, rs).
+	Counters []CounterRow `json:"counters,omitempty"`
+	CNext    int64        `json:"cnext,omitempty"`
+	Rollups  []Rollup     `json:"rollups,omitempty"`
+	RNext    int64        `json:"rnext,omitempty"`
+	// Origins says, per node, how fresh its counters are here (Unix ms);
+	// sent with the last page.
+	Origins map[string]int64 `json:"origins,omitempty"`
 }
 
 func (m *Mesh) serveSync(w http.ResponseWriter, r *http.Request, c *Caller) {
@@ -403,11 +416,14 @@ func (m *Mesh) serveSync(w http.ResponseWriter, r *http.Request, c *Caller) {
 		resp.Next, resp.More = next, len(recs) == syncBatch
 		if c.Role == RoleWorker {
 			// A worker learns who the members are and nothing more: no
-			// accounts, keys, limits, shares, settings.
+			// accounts, keys, limits, shares, settings, usage.
 			recs = onlyPeers(recs)
 		}
 		if recs != nil {
 			resp.Records = recs
+		}
+		if c.Role != RoleWorker {
+			m.fillGossip(ctx, r, c, &resp)
 		}
 	}
 	if r.URL.Query().Get("full") == "1" || !resp.More {
@@ -422,9 +438,6 @@ func (m *Mesh) serveSync(w http.ResponseWriter, r *http.Request, c *Caller) {
 			} else {
 				resp.Descriptor = m.withReach(ctx, d)
 			}
-		}
-		if m.d.LocalCounters != nil && c.Role != RoleWorker && !m.IsWorker() {
-			resp.Counters, _ = m.d.LocalCounters(ctx, monthStart(m.now()))
 		}
 	}
 	m.writeSigned(w, r, http.StatusOK, resp)
@@ -589,8 +602,10 @@ func (m *Mesh) syncPeer(ctx context.Context, p *Peer) {
 	defer cancel()
 	cur, _ := m.cursors.Load(p.ID)
 	since, _ := cur.(int64)
+	gc := m.gossipCursor(p.ID)
 	for range 100 {
-		data, err := m.Call(cctx, p, http.MethodGet, "/mesh/sync?since="+strconv.FormatInt(since, 10), "", nil)
+		data, err := m.Call(cctx, p, http.MethodGet, "/mesh/sync?since="+strconv.FormatInt(since, 10)+
+			"&cs="+strconv.FormatInt(gc.c, 10)+"&rs="+strconv.FormatInt(gc.r, 10), "", nil)
 		if err != nil {
 			if ctx.Err() == nil {
 				m.setPeerStatus(ctx, p.ID, nil, err.Error())
@@ -608,10 +623,10 @@ func (m *Mesh) syncPeer(ctx context.Context, p *Peer) {
 			// is alive (its descriptor) and what it calls itself and where it
 			// can be reached (its own entry in the member list).
 			own := ownPeerRecord(resp.Records, p.ID)
-			resp.Records, resp.Counters, resp.More = nil, nil, false
+			resp.Records, resp.Counters, resp.Rollups, resp.Origins, resp.More = nil, nil, nil, nil, false
 			m.takeWorkerSelf(ctx, p, own)
 		case m.IsWorker():
-			resp.Records, resp.Counters = onlyPeers(resp.Records), nil
+			resp.Records, resp.Counters, resp.Rollups, resp.Origins = onlyPeers(resp.Records), nil, nil, nil
 			m.learnPrefix(ctx, p, resp.Records)
 		}
 		won, err := m.Records.Merge(ctx, resp.Records)
@@ -630,10 +645,8 @@ func (m *Mesh) syncPeer(ctx context.Context, p *Peer) {
 		}
 		since = resp.Next
 		m.cursors.Store(p.ID, since)
-		if resp.Counters != nil {
-			if err := m.mergeCounters(ctx, p.ID, resp.Counters); err != nil {
-				m.log.Warn("mesh: counters", "peer", p.Name, "err", err)
-			}
+		if p.Role != RoleWorker && !m.IsWorker() {
+			m.takeGossip(ctx, p, &resp, &gc)
 		}
 		if !resp.More {
 			m.setPeerStatus(ctx, p.ID, resp.Descriptor, "")
@@ -654,46 +667,6 @@ func (m *Mesh) notify(won []Record) {
 			m.d.Changed(r.Kind)
 		}
 	}
-}
-
-// ---- counters -------------------------------------------------------------
-
-// mergeCounters stores a peer's own usage rows (G-counter: max wins).
-func (m *Mesh) mergeCounters(ctx context.Context, node string, rows []CounterRow) error {
-	if node == m.ID.ID {
-		return nil
-	}
-	for _, c := range rows {
-		if c.KeyID == "" || c.Amount < 0 || c.Day < 20000101 || c.Day > 99991231 {
-			continue
-		}
-		if _, err := m.db.ExecContext(ctx, `INSERT INTO mesh_counters (node_id, key_id, target, unit, day, amount) VALUES (?,?,?,?,?,?)
-			ON CONFLICT(node_id, key_id, target, unit, day) DO UPDATE SET amount = MAX(amount, excluded.amount)`,
-			node, c.KeyID, c.Target, c.Unit, c.Day, c.Amount); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// RemoteUsage sums other nodes' usage of keyID from day fromDay on, for
-// mesh-wide quota enforcement. Revoked nodes still count.
-func (m *Mesh) RemoteUsage(ctx context.Context, keyID string, fromDay int) ([]CounterRow, error) {
-	rows, err := m.db.QueryContext(ctx,
-		"SELECT target, unit, day, SUM(amount) FROM mesh_counters WHERE key_id = ? AND day >= ? GROUP BY target, unit, day", keyID, fromDay)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []CounterRow
-	for rows.Next() {
-		c := CounterRow{KeyID: keyID}
-		if err := rows.Scan(&c.Target, &c.Unit, &c.Day, &c.Amount); err != nil {
-			return nil, err
-		}
-		out = append(out, c)
-	}
-	return out, rows.Err()
 }
 
 // ---- pairing --------------------------------------------------------------
@@ -1328,6 +1301,8 @@ func (m *Mesh) forgetMesh(ctx context.Context) {
 		"DELETE FROM mesh_peers",
 		"DELETE FROM mesh_records WHERE kind = 'peer'",
 		"DELETE FROM mesh_counters",
+		"DELETE FROM mesh_counter_origins",
+		"DELETE FROM request_rollups",
 		"DELETE FROM mesh_pairing",
 	} {
 		if _, err := m.db.ExecContext(ctx, q); err != nil {
@@ -1336,6 +1311,7 @@ func (m *Mesh) forgetMesh(ctx context.Context) {
 	}
 	m.Records.mu.Unlock()
 	m.cursors.Range(func(k, _ any) bool { m.cursors.Delete(k); return true })
+	m.gossipCur.Range(func(k, _ any) bool { m.gossipCur.Delete(k); return true })
 	m.revoked.Store(false)
 	m.db.SetSetting(ctx, prefixSetting, "") // an unlinked computer has no prefix
 	m.peersChanged()

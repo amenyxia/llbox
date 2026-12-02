@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Empty, Skeleton, Table } from "@/components/ui/misc";
 import { Select } from "@/components/ui/select";
 import { type UsageRow } from "./key-detail";
+import { ComputerBreakdown, type UsageComputer } from "./computers";
 import { UNITS, unitLabel } from "./shared";
 
 const iso = (d: Date) => d.toISOString().slice(0, 10);
@@ -23,10 +24,15 @@ export function UsagePanel() {
   const [from, setFrom] = useState(iso(new Date(Date.now() - 30 * 86400e3)));
   const [to, setTo] = useState(iso(new Date()));
   const [unit, setUnit] = useState("tokens_out");
-  const q = useQuery({ queryKey: ["keys", "usage-all", from, to], queryFn: async () => (await api.get<{ rows: UsageRow[] }>("/usage", { from, to })).rows });
+  const q = useQuery({
+    queryKey: ["keys", "usage-all", from, to],
+    queryFn: () => api.get<{ rows: UsageRow[]; computers: UsageComputer[]; now: number }>("/usage", { from, to }),
+    refetchInterval: 15_000,
+  });
   const keys = useQuery({ queryKey: ["keys", true], queryFn: async () => (await api.get<{ keys: ApiKey[] }>("/keys", { all: 1 })).keys });
   const names = useMemo(() => new Map((keys.data ?? []).map((k) => [k.id, k.name])), [keys.data]);
-  const rows = q.data ?? [];
+  const rows = q.data?.rows ?? [];
+  const computers = q.data?.computers ?? [];
   const perKey = useMemo(() => group(rows, "KeyID", unit), [rows, unit]);
   const perTarget = useMemo(() => group(rows, "Target", unit), [rows, unit]);
   const total = perKey.reduce((a, [, v]) => a + v, 0);
@@ -57,6 +63,7 @@ export function UsagePanel() {
           <div className="text-lg font-semibold tabular">{formatNumber(total, 2)}</div>
         </div>
       </div>
+      {computers.length > 1 ? <p className="text-[13px] text-muted">Numbers from all your computers, added together.</p> : null}
       {q.isLoading ? (
         <Skeleton className="h-40" />
       ) : q.error ? (
@@ -109,6 +116,7 @@ export function UsagePanel() {
           </Card>
         </div>
       )}
+      {q.data ? <ComputerBreakdown rows={rows} computers={computers} now={q.data.now} unit={unit} /> : null}
     </div>
   );
 }

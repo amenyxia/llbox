@@ -818,8 +818,10 @@ Every piece of data falls in exactly one class:
 |---|---|---|
 | **Node-local** (never copied) | installs, model configs, files, tasks, logs, raw metrics, secrets, sessions, panel overlays | Owned by that node. Viewing/editing another node = the API call is forwarded to it over the mesh with your identity; *that* node authorizes it. |
 | **Advertised** (one writer: the node itself) | liveness, route table entries (§8) + load state, hardware summary, live GPU/queue stats | Each node publishes a versioned **descriptor**. Peers hold a long-lived stream to each other (live deltas + heartbeat); a full re-fetch on reconnect or version gap. Replaces ping polling. |
-| **Mesh-replicated** (any node may write) | accounts, roles, API keys (**hashes only**) + scopes + limits, share records, catalog list, mesh membership & revocations | Small LWW map: every record carries `(hybrid-logical-clock, origin node, tombstone)`. Peers exchange "changes since HLC x" on connect and push changes live. Conflicts are rare (one owner) and resolve deterministically. |
-| **Counters** | per-key usage for limits | Each node counts its own usage; per-node counters replicate (G-counter). Enforcement uses the mesh-wide sum — eventually consistent, overshoot bounded by sync latency (≈1s on a live stream). Concurrency limits are per node. |
+| **Mesh-replicated** (any node may write) | accounts, roles, API keys (**hashes only**) + scopes + limits, share records, catalog list, gateway pricing, public address, mesh membership & revocations | Small LWW map: every record carries `(hybrid-logical-clock, origin node, tombstone)`. Peers exchange "changes since HLC x" on connect and push changes live. Conflicts are rare (one owner) and resolve deterministically. |
+| **Counters** | per-key usage for limits and the usage pages | Each node counts its own usage; per-node counters replicate (G-counter, merged by max). Every member re-serves the counters it holds for *all* origins (pulled by a local sequence cursor), so counts spread along any path and an offline node's last counts survive on the others. Each node keeps a per-origin "as of" (when that node's counters were last current here, directly or through others). Enforcement and the usage pages use the same mesh-wide sum — eventually consistent, overshoot bounded by sync latency. Kept 400 days. Concurrency limits are per node. Workers send and receive none; members count worker traffic. |
+| **Rollups** (immutable) | hourly request statistics per target and serving computer: requests, errors, tokens, sums+counts for latency, TTFT, PP/TG tok/s, busy seconds | Written once by the member that handled the requests when an hour closes (a restart inside an hour writes its own part; parts add up). Spread like counters, members only; workers' traffic is rolled up on the member that served it, attributed to the worker. Kept 90 days. Raw request history stays node-local. |
+| **Last-known descriptor** (node-local) | each peer's last descriptor + when it was received | Kept while the peer is offline, for display only ("Offline since …"); routing uses descriptors seen within 30 seconds. |
 
 - **Routing across nodes:** when several nodes can serve a route, prefer
   already-loaded → least busy → configured node priority → local. Never
@@ -1025,7 +1027,7 @@ Generic importers only:
     the member, workers own their name/addresses, rejoin after removal,
     built-in TLS with pinned keys (auto/always/off, required on public paths unless a node opts out), computer prefixes for model names.
 15. ✅ **Indirect links:** reachability in descriptors, reverse links, relaying over members.
-16. **Shared state:** mesh-wide usage from replicated counters (per
+16. ✅ **Shared state:** mesh-wide usage from replicated counters (per
     computer, "as of"), transitive counter gossip, replicated hourly request
     rollups, last-known descriptors for offline computers, pricing as a
     replicated setting.

@@ -1,10 +1,12 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Boxes, Cpu, Download, Gauge, ListChecks, MemoryStick, Play, Server, Store } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
 import { useCan, useMe } from "@/lib/auth";
+import { useComputers } from "@/lib/managed";
+import { Select } from "@/components/ui/select";
 import { isLive, useSystem, useTasks } from "@/lib/queries";
 import type { Hardware, Install, Instance, Model, SchedulerState, Stat } from "@/lib/types";
 import { formatBytes, formatDuration, formatNumber, timeAgo } from "@/lib/utils";
@@ -146,7 +148,67 @@ function RunningCard({ instances }: { instances: Instance[] }) {
   );
 }
 
+type GroupStats = {
+  computers: { id: string; name: string; role: string }[];
+  targets: { target: string; requests: number; errors: number; gen_per_sec: number; prompt_per_sec: number; ttft_ms: number; computers: { computer: string; name: string; requests: number }[] }[];
+};
+
+/** Speed numbers from every computer's hourly summaries (this computer's live hour included). */
+function GroupSpeedCard() {
+  const [computer, setComputer] = useState("all");
+  const { self, linked } = useComputers();
+  const q = useQuery({
+    queryKey: ["status", "group-stats", computer],
+    queryFn: () => api.get<GroupStats>("/stats/requests", { hours: 24, computer }),
+    refetchInterval: 30_000,
+  });
+  const options = [
+    { value: "all", label: "All computers" },
+    ...(self ? [{ value: self.id, label: `${self.name} (this computer)` }] : []),
+    ...linked.map((c) => ({ value: c.id, label: c.name })),
+  ];
+  const rows = (q.data?.targets ?? []).filter((t) => t.requests > 0);
+  return (
+    <Card>
+      <CardHeader
+        icon={<Gauge />}
+        title="How fast are your models?"
+        description="Averages over the last 24 hours. Higher words-per-second is faster; lower wait is better."
+        actions={<div className="w-44 sm:w-56"><Select value={computer} onChange={setComputer} options={options} /></div>}
+      />
+      <CardBody>
+        {rows.length === 0 ? (
+          <p className="text-[13px] text-muted">Nothing to show for this choice yet. A computer's numbers for the current hour appear once the hour is over.</p>
+        ) : (
+          <div className="grid gap-3 sm:grid-cols-2">
+            {rows.map((t) => (
+              <div key={t.target} className="rounded-xl border border-line p-3">
+                <div className="truncate text-[13.5px] font-medium">{t.target}</div>
+                <div className="mt-2 grid grid-cols-3 gap-2">
+                  <StatBox label="Writing" value={t.gen_per_sec ? formatNumber(t.gen_per_sec, 1) : "—"} hint="tokens/sec" />
+                  <StatBox label="Reading" value={t.prompt_per_sec ? formatNumber(t.prompt_per_sec, 0) : "—"} hint="tokens/sec" />
+                  <StatBox label="First word" value={t.ttft_ms ? formatDuration(t.ttft_ms) : "—"} hint="wait" />
+                </div>
+                <div className="mt-2 text-xs text-faint">
+                  {formatNumber(t.requests, 0)} requests{t.errors ? ` · ${formatNumber(t.errors, 0)} failed` : ""}
+                  {computer === "all" && t.computers.length > 1 ? ` · on ${t.computers.map((c) => c.name).join(", ")}` : ""}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </CardBody>
+    </Card>
+  );
+}
+
 function SpeedCard() {
+  const { linked } = useComputers();
+  if (linked.length > 0) return <GroupSpeedCard />;
+  return <LocalSpeedCard />;
+}
+
+function LocalSpeedCard() {
   const q = useQuery({
     queryKey: ["status", "metrics"],
     queryFn: async () => (await api.get<{ targets: Stat[] }>("/metrics")).targets,

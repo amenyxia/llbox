@@ -60,6 +60,10 @@ other computer's own signature is used, so a wrong computer at an old
 address is ignored. Reaching is one way: A reaching B says nothing about B
 reaching A.
 
+### What's shared between your computers
+
+Linked computers share accounts, API keys and their limits, prices (Settings → Pricing), share links and the catalog list. They also share *numbers*: every computer keeps everyone's usage counts and hourly request summaries, so Access → Usage shows the whole group and still has a computer's numbers when it is offline ("offline — as of 2 hours ago"). Usage limits count all computers together. Raw request history, models, files and logs stay on the computer they belong to. A computer that is offline is listed with "Offline since …" and what it last said it had; llbox never sends requests to it based on that. Workers are different: they get and give no usage numbers, and the computer that served their traffic counts it.
+
 ### Workers
 
 A **worker** is a machine you don't fully trust, such as a rented VPS or GPU

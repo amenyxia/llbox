@@ -14,8 +14,9 @@ import { Select } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { ApiKey } from "@/lib/types";
 import { UNITS, unitLabel, unitShort } from "./shared";
+import { ComputerBreakdown, type UsageComputer } from "./computers";
 
-export type UsageRow = { KeyID: string; Target: string; Unit: string; Day: string; Amount: number };
+export type UsageRow = { KeyID: string; Target: string; Unit: string; Day: string; Amount: number; Node: string };
 type Totals = Record<"day" | "month", Record<string, number>>;
 type Quota = { unit: string; period: "day" | "month"; max: number; target?: string };
 type Limits = { rpm?: number; concurrent?: number; quotas?: Quota[]; warn_at?: number };
@@ -64,7 +65,8 @@ function UsageTab({ id }: { id: string }) {
   const [unit, setUnit] = useState("requests");
   const q = useQuery({
     queryKey: ["keys", "usage", id],
-    queryFn: () => api.get<{ rows: UsageRow[]; totals: Totals }>(`/keys/${seg(id)}/usage`),
+    queryFn: () => api.get<{ rows: UsageRow[]; totals: Totals; computers: UsageComputer[]; now: number }>(`/keys/${seg(id)}/usage`),
+    refetchInterval: 15_000,
   });
   const series = useMemo(() => dailySeries(q.data?.rows ?? [], unit), [q.data, unit]);
   const chartSeries = useMemo(() => [{ label: unitLabel(unit), values: series.y }], [series, unit]);
@@ -100,7 +102,10 @@ function UsageTab({ id }: { id: string }) {
           <LineChart x={series.x} series={chartSeries} height={180} />
         </div>
       )}
-      <p className="text-xs text-faint">Days are counted in UTC.</p>
+      <ComputerBreakdown rows={q.data!.rows} computers={q.data!.computers} now={q.data!.now} unit={unit} description="How much each computer counted of the measure above, over the last 30 days." />
+      <p className="text-xs text-faint">
+        {q.data!.computers.length > 1 ? "Numbers from all your computers, added together. " : ""}Days are counted in UTC.
+      </p>
     </div>
   );
 }
@@ -153,7 +158,7 @@ function LimitsTab({ id }: { id: string }) {
   return (
     <div className="space-y-5">
       <p className="text-[13px] leading-relaxed text-muted">
-        Limits stop one key from using too much. When a limit is hit the app gets a polite “too many requests” answer until it resets. Empty means no limit.
+        Limits stop one key from using too much. When a limit is hit the app gets a polite “too many requests” answer until it resets. Empty means no limit. Limits count the use on all your computers together.
         {ro ? " Only an administrator can change limits." : ""}
       </p>
       <div className="grid gap-4 sm:grid-cols-3">

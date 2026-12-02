@@ -30,6 +30,10 @@ type Peer struct {
 	LastSeen   *int64          `json:"last_seen,omitempty"`
 	LastError  string          `json:"last_error,omitempty"`
 	Descriptor json.RawMessage `json:"descriptor,omitempty"`
+	// DescriptorAt is when this node received that descriptor (Unix ms). It
+	// is kept while the peer is offline, so the last-known models and
+	// hardware can still be shown (never used for routing).
+	DescriptorAt *int64 `json:"descriptor_at,omitempty"`
 
 	// Addresses the peer says it can be reached at, preferred first.
 	Addresses []string `json:"addresses"`
@@ -328,7 +332,7 @@ func (m *Mesh) Peer(ctx context.Context, id string) (*Peer, error) {
 	return p, err
 }
 
-const peerSelect = `SELECT p.id, p.name, p.url, p.addresses, p.public_key, p.role, p.prefix, p.added_at, p.revoked_at, p.last_seen, p.last_error, p.descriptor,
+const peerSelect = `SELECT p.id, p.name, p.url, p.addresses, p.public_key, p.role, p.prefix, p.added_at, p.revoked_at, p.last_seen, p.last_error, p.descriptor, p.descriptor_at,
 	COALESCE(r.pinned, '[]'), COALESCE(r.in_use, ''), r.checked_at, COALESCE(r.errors, '{}'), COALESCE(r.encryption, 'auto'), COALESCE(r.in_use_encrypted, 0)
 	FROM mesh_peers p LEFT JOIN mesh_routes r ON r.peer_id = p.id`
 
@@ -338,9 +342,9 @@ func scanPeer(s scanner) (*Peer, error) {
 	var p Peer
 	var revoked, seen sql.NullInt64
 	var desc, addrs, pinned, errs string
-	var checked sql.NullInt64
+	var checked, descAt sql.NullInt64
 	var inUseEnc int
-	if err := s.Scan(&p.ID, &p.Name, &p.URL, &addrs, &p.PublicKey, &p.Role, &p.Prefix, &p.AddedAt, &revoked, &seen, &p.LastError, &desc,
+	if err := s.Scan(&p.ID, &p.Name, &p.URL, &addrs, &p.PublicKey, &p.Role, &p.Prefix, &p.AddedAt, &revoked, &seen, &p.LastError, &desc, &descAt,
 		&pinned, &p.InUse, &checked, &errs, &p.Encryption, &inUseEnc); err != nil {
 		return nil, err
 	}
@@ -371,6 +375,9 @@ func scanPeer(s scanner) (*Peer, error) {
 	}
 	if desc != "" && desc != "{}" {
 		p.Descriptor = json.RawMessage(desc)
+		if descAt.Valid {
+			p.DescriptorAt = &descAt.Int64
+		}
 	}
 	return &p, nil
 }
@@ -429,11 +436,13 @@ func (m *Mesh) setPeerStatus(ctx context.Context, id string, desc json.RawMessag
 		m.db.ExecContext(ctx, "UPDATE mesh_peers SET last_error = ? WHERE id = ?", errMsg, id)
 		return
 	}
-	d := "{}"
-	if len(desc) > 0 {
-		d = string(desc)
+	if len(desc) == 0 {
+		// It answered but described nothing (a worker doesn't hear from
+		// another worker): keep what we last knew about it.
+		m.db.ExecContext(ctx, "UPDATE mesh_peers SET last_seen = ?, last_error = '' WHERE id = ?", store.Now(), id)
+		return
 	}
-	m.db.ExecContext(ctx, "UPDATE mesh_peers SET last_seen = ?, last_error = '', descriptor = ? WHERE id = ?", store.Now(), d, id)
+	m.db.ExecContext(ctx, "UPDATE mesh_peers SET last_seen = ?, last_error = '', descriptor = ?, descriptor_at = ? WHERE id = ?", store.Now(), string(desc), store.Now(), id)
 }
 
 // takeWorkerSelf applies what a worker says about itself: what it is called

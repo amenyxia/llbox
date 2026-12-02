@@ -3,6 +3,7 @@ import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useComputers, useManaged } from "@/lib/managed";
 import { Badge } from "@/components/ui/badge";
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuTrigger } from "@/components/ui/menu";
+import { offlineSince } from "@/lib/since";
 import { cn } from "@/lib/utils";
 
 /** Top-bar "Viewing: <computer>" picker. Hidden until a computer is linked. */
@@ -47,7 +48,12 @@ export function ComputerSwitcher() {
           <MenuItem key={c.id} disabled={!c.online} onSelect={() => choose(c.id)}>
             <span className="flex-1 truncate">{c.name}</span>
             {c.role === "worker" ? <Badge>worker</Badge> : null}
-            {!c.online ? <span className="text-xs text-muted">offline</span> : null}
+            {!c.online ? (
+              <span className="text-xs text-muted">
+                {offlineSince(c.lastSeen)}
+                {c.models ? ` · last known: ${c.models} model${c.models === 1 ? "" : "s"}` : ""}
+              </span>
+            ) : null}
             {m.id === c.id ? <Check className="text-accent" /> : null}
           </MenuItem>
         ))}

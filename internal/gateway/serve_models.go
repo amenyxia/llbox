@@ -248,7 +248,7 @@ func (g *Gateway) forwardModelToWorker(w http.ResponseWriter, r *http.Request, w
 		finishOnce.Do(func() {
 			units := usage.Units{usage.UnitTokensIn: float64(st.TokensIn), usage.UnitTokensOut: float64(st.TokensOut)}
 			adm.Done(units, g.cost(route.Model, units))
-			g.metrics.Record(route.Model, status, st)
+			g.metrics.RecordOn(node, route.Model, status, st)
 		})
 	}
 	start := time.Now()

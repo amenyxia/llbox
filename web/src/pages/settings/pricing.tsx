@@ -61,6 +61,7 @@ export function PricingPanel() {
           description="Optional. Put a price on usage to see what each key or model would cost, and to set spending caps on keys. Nothing is charged — it's just bookkeeping."
         />
         <CardBody className="space-y-1 text-[13px] leading-relaxed text-muted">
+          <p>Prices are shared by all your computers: change them on any one and the others follow.</p>
           <p>
             Each row names a model (or a pattern like <code className="font-mono">qwen*</code>) and a price for <strong>one single unit</strong>. The most specific match wins.
           </p>

@@ -679,26 +679,29 @@ func TestForwardNotConfigured(t *testing.T) {
 func TestMergeCountersValidation(t *testing.T) {
 	ctx := context.Background()
 	n := newTestNode(t, "alpha")
+	skip := map[string]bool{n.m.ID.ID: true}
+	put := func(node string, rows ...CounterRow) {
+		for i := range rows {
+			rows[i].Node = node
+		}
+		if err := n.m.putCounters(ctx, rows, skip); err != nil {
+			t.Fatal(err)
+		}
+	}
 	good := CounterRow{KeyID: "k", Target: "m", Unit: "tokens", Day: 20260115, Amount: 5}
-	rows := []CounterRow{
-		good,
-		{KeyID: "", Target: "m", Unit: "tokens", Day: 20260115, Amount: 1},
-		{KeyID: "k2", Target: "m", Unit: "tokens", Day: 20260115, Amount: -1},
-		{KeyID: "k3", Target: "m", Unit: "tokens", Day: 1999, Amount: 1},
-		{KeyID: "k4", Target: "m", Unit: "tokens", Day: 100000000, Amount: 1},
-	}
-	if err := n.m.mergeCounters(ctx, "npeer", rows); err != nil {
-		t.Fatal(err)
-	}
-	for _, k := range []string{"", "k2", "k3", "k4"} {
+	put("npeer", good,
+		CounterRow{KeyID: "k2", Target: "m", Unit: "tokens", Day: 20260115, Amount: -1},
+		CounterRow{KeyID: "k3", Target: "m", Unit: "tokens", Day: 1999, Amount: 1},
+		CounterRow{KeyID: "k4", Target: "m", Unit: "tokens", Day: 100000000, Amount: 1})
+	for _, k := range []string{"k2", "k3", "k4"} {
 		if r, _ := n.m.RemoteUsage(ctx, k, 0); len(r) != 0 {
 			t.Errorf("invalid row for %q stored: %v", k, r)
 		}
 	}
-	// Max wins, sums across nodes, and a node's claim about itself is ignored.
-	n.m.mergeCounters(ctx, "npeer", []CounterRow{{KeyID: "k", Target: "m", Unit: "tokens", Day: 20260115, Amount: 3}})
-	n.m.mergeCounters(ctx, "npeer2", []CounterRow{{KeyID: "k", Target: "m", Unit: "tokens", Day: 20260115, Amount: 4}})
-	n.m.mergeCounters(ctx, n.m.ID.ID, []CounterRow{{KeyID: "k", Target: "m", Unit: "tokens", Day: 20260115, Amount: 1000}})
+	// Max wins, sums across nodes, and a claim about this node itself is ignored.
+	put("npeer", CounterRow{KeyID: "k", Target: "m", Unit: "tokens", Day: 20260115, Amount: 3})
+	put("npeer2", CounterRow{KeyID: "k", Target: "m", Unit: "tokens", Day: 20260115, Amount: 4})
+	put(n.m.ID.ID, CounterRow{KeyID: "k", Target: "m", Unit: "tokens", Day: 20260115, Amount: 1000})
 	r, _ := n.m.RemoteUsage(ctx, "k", 20260101)
 	if len(r) != 1 || r[0].Amount != 9 {
 		t.Fatalf("usage %+v", r)
