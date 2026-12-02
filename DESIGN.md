@@ -455,6 +455,20 @@ session. So:
   anything: wall time × GPUs held). Limits and costs are per unit (§12).
 - Per target: latency, errors; TTFT + PP/TG tok/s for model routes;
   units/min and active sessions for mounts.
+- **Cost estimates** (optional feature, §16): a computer has an hourly cost
+  (rented: the provider's price; own hardware: watts × electricity price).
+  With measured PP/TG tok/s for a model (benchmark in the prompt tester, or
+  the running average from real traffic), llbox estimates cost per 1M input
+  and output tokens: `hourly ÷ (tok/s × 3600) × 1e6`, and offers it as the
+  route's price ("use estimate"). Estimates are labelled as such, show which
+  measurement they came from, and assume one request at a time (batching
+  makes real cost lower). Usage pages can show estimated spend from
+  `gpu_seconds` × hourly cost.
+- **Cached prompt tokens** are their own unit, `tokens_cached`. These are
+  input tokens the engine reused from its prompt cache: they cost almost no
+  compute. They're read from the engine's response (llama.cpp timings, or
+  OpenAI's `cached_tokens`) and priced and limited separately from
+  `tokens_in`.
 - Route table = model routes + mounts → node + install, advertised across
   the mesh (§15). `/api/v2/routes` lists everything.
 
@@ -735,9 +749,23 @@ A mesh = **one owner's nodes** (one trust domain). Friends run their own
 meshes; nothing links meshes. Node-to-node requests are **signed** with each
 node's ed25519 key (method, path, timestamp, nonce, body hash; short replay
 window) and verified against pinned peer keys. Signing works through any
-reverse proxy or VPN; confidentiality comes from the HTTPS proxy / VPN in
-between (the exposure report warns if mesh traffic crosses a non-private
-network unencrypted). Mesh endpoints live under `/mesh/…` on the llbox port;
+reverse proxy or VPN.
+
+**Encryption.** The mesh port also speaks TLS itself. The certificate is
+made from the node's own ed25519 key, and peers check it against the pinned
+key, so there are no certificates or domains to manage. One port does both:
+the first byte tells a TLS handshake from plain HTTP. Each link has a
+setting:
+- *auto* (the default): encrypt whenever the path isn't already private.
+  That means a plain `http://` address whose host isn't loopback, a private
+  LAN range or a VPN range (e.g. 100.64/10). `https://` addresses (behind a
+  proxy) are already encrypted.
+- *always*: encrypt even on the LAN or VPN.
+Encryption is **mandatory** on unprotected paths. A node refuses plain mesh
+requests that arrive from a public address. A reverse proxy that ends HTTPS
+on the same machine counts as protected. A node never sends a signed
+request in plain text to a public address. Workers on rented servers are
+therefore encrypted with no setup. Mesh endpoints live under `/mesh/…` on the llbox port;
 cross-node gateway traffic is forwarded through them too.
 
 ### What is shared, and how
@@ -782,9 +810,31 @@ Two kinds of node, chosen when the pairing code is made:
   enforces limits, records usage, and forwards to the worker (one hop —
   small next to inference time; it keeps the worker's attack surface to
   one signed port).
-- A worker joins from its console: `llbox link join <code>` with a code a
-  member made with "Add a worker". Removing it revokes its key; its installs
-  and files stay on the machine.
+- **Its own information is its own.** A worker may publish changes to its
+  own peer record (name, addresses) and descriptor; members accept those
+  fields and nothing else from it (never its role, never another node's
+  record).
+- **One command, configured by the member.** "Add a worker" asks for a
+  name and, optionally, the address your computers use to reach it (blank =
+  the address it connects from). It shows one line to paste on the worker:
+  `llbox worker <code>`. The code carries the member's addresses, the name,
+  the port and the worker's address. The worker writes its config (UI off,
+  mesh port open, that name), installs itself as a service, starts, and
+  joins. The member then checks it can reach the worker back. If it can't,
+  it says so in plain words ("open port 8470 in your provider's
+  firewall"). Nothing is asked on the worker.
+- **A worker can't pull traffic away.** A model name that a member serves
+  is never routed to a worker. Workers get traffic only for models no member
+  has. Unknown roles count as worker (fail closed). Members don't send their
+  own descriptor to workers.
+- **Worker mounts need their own origin.** A worker's web app (mount) is
+  served only with subdomain routing. A path mount would share the gateway
+  origin, cookies included, with the user's other mounts. No cookies other
+  than those for that mount are forwarded to a worker.
+- **Rejoining isn't blocked.** A fresh code is the owner's consent: joining
+  with it lifts an earlier removal of that computer.
+- Removing a worker revokes its key; its installs and files stay on the
+  machine.
 
 ### Addresses and routing
 
@@ -823,6 +873,16 @@ completion) · cmdk (⌘K palette) · uPlot (fast charts). Embedded in the binar
 - **Settings** — rules & groups, profiles, catalogs, secrets, appearance, simple/advanced
 
 Top bar: node switcher · loaded-model pill · ⌘K · task indicator.
+
+**Optional features:** things most people never need are off by default and
+listed in Settings → *Features*, each with one sentence on what it adds:
+cost estimates & pricing, limits & spend caps, macros in settings, linking
+computers (Network), workers, actions & panel editing, raw engine flags.
+`llbox init` asks once: "Just the basics, or show advanced features?"
+(advanced turns them all on). A feature that's off only hides its UI; it
+never changes behaviour or security, and anything already in use (a key
+with a limit, a linked computer) shows its feature as on with a note. The
+list is a replicated setting, so all linked computers look the same.
 Light/dark themes, responsive down to phone width.
 
 ## 17. Import & Migration
@@ -860,9 +920,18 @@ Generic importers only:
     UI modes (`on/local/off`).
 13. ✅ **Addresses:** address lists, per-peer addresses, probing, net-wide
     public address.
-14. **Workers:** worker pairing, filtered replication, member-only trust,
+14. ✅ **Workers:** worker pairing, filtered replication, member-only trust,
     worker management through the mesh.
+    14c. **Worker setup & mesh encryption:** `llbox worker <code>` set up by
+    the member, workers own their name/addresses, rejoin after removal,
+    built-in TLS with pinned keys (auto/always, mandatory on public paths).
 15. **Indirect links:** reachability in descriptors, relaying over members.
+16. **Shared state:** mesh-wide usage from replicated counters (per
+    computer, "as of"), transitive counter gossip, replicated hourly request
+    rollups, last-known descriptors for offline computers, pricing as a
+    replicated setting.
+17. **Optional features & cost estimates:** Settings → Features, init
+    question, hourly cost per computer, cost per token from benchmarks.
 
 ## 19. Testing strategy
 
