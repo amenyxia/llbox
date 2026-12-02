@@ -481,11 +481,14 @@ session. So:
   prefix, so Ollama-style `name:tag` names keep working. A plain name
   (`qwen3:8b`) means "any computer that has it": loaded first, then least
   busy, members before workers.
-- **Model list** (`/v1/models` etc.): requests always accept both forms.
-  The listing shows plain names when only one computer has models, and
-  prefixed names once more than one does. A net-wide (replicated) setting,
-  *Model names: auto | prefixed | plain | both*, overrides this. Every
-  listing is filtered by the caller's grants.
+- **Model list** (`/v1/models` etc.) is exactly what the caller can
+  request, nothing more:
+  - every plain name that at least one computer it may use has;
+  - plus, unless `choose_computer: false`, every prefixed name
+    `<prefix>:<model>` it's allowed. A computer that isn't linked to any
+    other has no prefix, so a single machine lists only plain names.
+  There's no setting. A model listed is a model that works, and a model that
+  works is listed. Tests check this both ways.
 - **Permission checks come before routing.** A plain name is resolved only
   among computers where the caller may use that model (§12.3 grants). A
   computer the key can't use is never a candidate, not even as a fallback.
@@ -625,7 +628,8 @@ for an exposed host.
     choose_computer: true           # false: plain model names only (§8 prefixes)
     capabilities: []                # management API / MCP, ≤ creator's
   ```
-  Model patterns:
+  Model patterns (`[]` = no models, `["*"]` = every model on the
+  computers the key may use):
   - A pattern is a glob by default, or a regular expression with a `re:`
     prefix (`re:^qwen3-(8|14)b$`, anchored, RE2 so no catastrophic
     backtracking).
