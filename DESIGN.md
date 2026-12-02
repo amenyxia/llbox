@@ -495,6 +495,9 @@ session. So:
   - The suffix is recognised only as the last segment of a plain name,
     never with a computer prefix. Names using it are never listed. There
     are no settings for it.
+  - It belongs to the *costs* optional feature (§16). With costs off, a
+    suffix is accepted but ignored (normal routing), so an app that uses it
+    never breaks.
 - **Model list** (`/v1/models` etc.) is exactly what the caller can
   request, nothing more:
   - every plain name that at least one computer it may use has;
@@ -998,6 +1001,16 @@ computers (Network), workers, actions & panel editing, raw engine flags.
 never changes behaviour or security, and anything already in use (a key
 with a limit, a linked computer) shows its feature as on with a note. The
 list is a replicated setting, so all linked computers look the same.
+The UI must work, with nothing broken or empty, with every feature off,
+every feature on, and any mix.
+
+**Your preferences follow you.** Per-account UI preferences (theme,
+appearance, table and list choices, collapsed sections, the Home layout)
+are a replicated record per account, not browser storage, so every
+computer's UI looks the same to you. The UI also saves where you were (page,
+the computer being viewed, open tab, filters). Opening llbox fresh on any
+computer, at its start page, takes you back there; a link to a specific
+page always wins. Browser storage is only a cache for the first paint.
 Light/dark themes, responsive down to phone width.
 
 ## 17. Import & Migration
@@ -1047,7 +1060,9 @@ Generic importers only:
     replicated setting.
 17. **Optional features & cost estimates:** Settings → Features, init
     question, hourly cost per computer, cost per token from benchmarks.
-18. **Routing choice:** `:cheap` / `:fast` suffixes on plain model names.
+18. **Routing choice & preferences:** `:cheap` / `:fast` suffixes on plain
+    model names (costs feature); replicated per-account UI preferences and
+    last state; feature-toggle UI matrix.
 
 ## 19. Testing strategy
 
