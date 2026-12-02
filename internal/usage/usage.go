@@ -134,10 +134,10 @@ func (p Pricing) Cost(computer, target string, u Units) float64 {
 	return p.Computers[computer].Models.Cost(target, u)
 }
 
-// Cost prices u for target using the most specific matching pattern: an exact
-// target beats a glob, a glob with more literal characters beats a shorter
-// one, ties go to the lexically first pattern. The "cost" unit is ignored.
-func (p ModelPrices) Cost(target string, u Units) float64 {
+// Lookup returns the prices of the most specific pattern matching target:
+// an exact target beats a glob, a glob with more literal characters beats a
+// shorter one, ties go to the lexically first pattern.
+func (p ModelPrices) Lookup(target string) (Units, bool) {
 	best, bestScore := "", -1
 	for pat := range p {
 		if pat != target && !glob(pat, target) {
@@ -158,10 +158,20 @@ func (p ModelPrices) Cost(target string, u Units) float64 {
 		}
 	}
 	if bestScore < 0 {
+		return nil, false
+	}
+	return p[best], true
+}
+
+// Cost prices u for target using the most specific matching pattern (see
+// Lookup). The "cost" unit is ignored.
+func (p ModelPrices) Cost(target string, u Units) float64 {
+	prices, ok := p.Lookup(target)
+	if !ok {
 		return 0
 	}
 	var total float64
-	for unit, price := range p[best] {
+	for unit, price := range prices {
 		if unit == UnitCost {
 			continue
 		}

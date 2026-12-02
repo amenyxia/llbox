@@ -156,7 +156,8 @@ func TestPricingIsReplicated(t *testing.T) {
 	a := startMeshNode(t, "alpha", "alice")
 	// A price from before prices were shared: only in this node's settings.
 	aid := a.n.mesh.ID.ID
-	if err := a.n.db.SetSetting(ctx, pricingKey, `{"computers":{"`+aid+`":{"models":{"m":{"tokens_out":2}}}}}`); err != nil {
+	pricingKey := pricingPrefix + aid
+	if err := a.n.db.SetSetting(ctx, pricingKey, `{"models":{"m":{"tokens_out":2}}}`); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.n.mesh.Records.CaptureAll(ctx); err != nil { // what start-up does

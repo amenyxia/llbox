@@ -13,7 +13,7 @@ export function AppearancePanel() {
   const [theme, setTheme] = useTheme();
   return (
     <Card className="max-w-2xl">
-      <CardHeader title="Theme" description="Saved in this browser only." />
+      <CardHeader title="Theme" description="Saved with your account, so it follows you to your other browsers and computers." />
       <CardBody>
         <div role="radiogroup" aria-label="Theme" className="grid gap-3 sm:grid-cols-3">
           {OPTIONS.map((o) => (

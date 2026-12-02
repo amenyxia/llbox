@@ -29,6 +29,9 @@ func (a *API) gatewayRoutes() {
 	if a.d.Pricing != nil {
 		a.handle("GET /api/v2/gateway/pricing", "pricing.get", auth.ModelsRead, a.getPricing)
 		a.handle("PUT /api/v2/gateway/pricing", "pricing.put", auth.SettingsManage, a.putPricing)
+		if a.d.SetComputerPricing != nil {
+			a.handle("PUT /api/v2/gateway/pricing/computers/{id}", "pricing.computer_put", auth.SettingsManage, a.putComputerPricing)
+		}
 	}
 }
 
@@ -175,6 +178,37 @@ func (a *API) getPricing(w http.ResponseWriter, r *http.Request, _ *auth.Princip
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"computers": p.Computers, "currency": cur})
 }
 
+// checkComputerPricing validates one computer's prices; it writes the error
+// and returns false when they are bad.
+func checkComputerPricing(w http.ResponseWriter, id string, c usage.ComputerPricing) bool {
+	if id == "" || len(id) > 128 {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid", "pricing: a computer id is needed")
+		return false
+	}
+	if c.Hourly != nil {
+		if err := c.Hourly.Validate(); err != nil {
+			httpx.WriteError(w, http.StatusBadRequest, "invalid", "pricing: "+err.Error())
+			return false
+		}
+	}
+	for pat, units := range c.Models {
+		if pat == "" {
+			httpx.WriteError(w, http.StatusBadRequest, "invalid", "pricing: empty target pattern")
+			return false
+		}
+		for u, v := range units {
+			if v < 0 || math.IsNaN(v) || math.IsInf(v, 0) || !validUnit(u) {
+				httpx.WriteError(w, http.StatusBadRequest, "invalid", "pricing."+pat+": bad unit or negative price "+u)
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// putPricing saves the computers in the request (and the currency, when
+// given). Computers it doesn't name are left alone; only those whose prices
+// changed are written.
 func (a *API) putPricing(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
 	var in struct {
 		Computers map[string]usage.ComputerPricing `json:"computers"`
@@ -184,27 +218,8 @@ func (a *API) putPricing(w http.ResponseWriter, r *http.Request, _ *auth.Princip
 		return
 	}
 	for id, c := range in.Computers {
-		if id == "" || len(id) > 128 {
-			httpx.WriteError(w, http.StatusBadRequest, "invalid", "pricing: a computer id is needed")
+		if !checkComputerPricing(w, id, c) {
 			return
-		}
-		if c.Hourly != nil {
-			if err := c.Hourly.Validate(); err != nil {
-				httpx.WriteError(w, http.StatusBadRequest, "invalid", "pricing: "+err.Error())
-				return
-			}
-		}
-		for pat, units := range c.Models {
-			if pat == "" {
-				httpx.WriteError(w, http.StatusBadRequest, "invalid", "pricing: empty target pattern")
-				return
-			}
-			for u, v := range units {
-				if v < 0 || math.IsNaN(v) || math.IsInf(v, 0) || !validUnit(u) {
-					httpx.WriteError(w, http.StatusBadRequest, "invalid", "pricing."+pat+": bad unit or negative price "+u)
-					return
-				}
-			}
 		}
 	}
 	if in.Currency != nil && a.d.Costs != nil {
@@ -220,6 +235,24 @@ func (a *API) putPricing(w http.ResponseWriter, r *http.Request, _ *auth.Princip
 		}
 	}
 	httpx.SetSummary(r, "updated gateway pricing")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// putComputerPricing replaces one computer's hourly cost and model prices.
+func (a *API) putComputerPricing(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	var in usage.ComputerPricing
+	if httpx.DecodeJSON(w, r, &in, maxBody) != nil {
+		return
+	}
+	id := r.PathValue("id")
+	if !checkComputerPricing(w, id, in) {
+		return
+	}
+	if err := a.d.SetComputerPricing(r.Context(), id, in); err != nil {
+		a.internal(w, err)
+		return
+	}
+	httpx.SetSummary(r, "updated one computer's pricing")
 	w.WriteHeader(http.StatusNoContent)
 }
 

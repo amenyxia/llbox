@@ -7,6 +7,7 @@ package api
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -79,14 +80,21 @@ type Deps struct {
 	Loader    *loader.Loader                                                // model/service loads (scheduled when Sched is set)
 
 	// Phase 5: gateway & access. Optional.
-	Gateway    *gateway.Gateway
-	Meter      *usage.Meter
-	Pricing    func() usage.Pricing
-	SetPricing func(ctx context.Context, p usage.Pricing) error
+	Gateway *gateway.Gateway
+	Meter   *usage.Meter
+	Pricing func() usage.Pricing
+	// SetPricing writes the computers in p whose prices differ from what is
+	// stored; SetComputerPricing replaces one computer's. Prices are one
+	// replicated record per computer, so saving two computers can't clash.
+	SetPricing         func(ctx context.Context, p usage.Pricing) error
+	SetComputerPricing func(ctx context.Context, computer string, c usage.ComputerPricing) error
 
 	// Phase 17: optional features and cost estimates. Optional.
 	Features Features
 	Costs    Costs
+
+	// Phase 18: per-account interface preferences. Optional.
+	Prefs PrefsStore
 
 	// Phase 16: shared state. Optional.
 	// Computers lists this computer and the others, with how fresh their
@@ -144,6 +152,33 @@ type Features interface {
 	// Users lists, per feature, the usernames of accounts that have it on.
 	Users(ctx context.Context) map[string][]string
 	AccountID(ctx context.Context, username string) (string, bool)
+}
+
+// LastState is the page an account was last on.
+type LastState struct {
+	Path      string `json:"path"` // path and search, e.g. "/models?on=abc"
+	UpdatedAt int64  `json:"updated_at,omitempty"`
+}
+
+// Prefs are an account's interface choices (DESIGN §16).
+type Prefs struct {
+	UI   map[string]json.RawMessage `json:"ui"`
+	Last *LastState                 `json:"last,omitempty"`
+}
+
+// PrefsPatch changes them: each ui key is set (null removes it), last
+// replaces the last page.
+type PrefsPatch struct {
+	UI   map[string]json.RawMessage `json:"ui"`
+	Last *LastState                 `json:"last"`
+}
+
+// PrefsStore keeps them, replicated per account.
+type PrefsStore interface {
+	Get(ctx context.Context, accountID string) Prefs
+	Patch(ctx context.Context, accountID string, in PrefsPatch) (Prefs, error)
+	// TooBig says err is "too much saved".
+	TooBig(err error) bool
 }
 
 // Costs is what the cost endpoints need (DESIGN §8). Hourly costs live in
@@ -426,6 +461,7 @@ func (a *API) routes() {
 	a.schedRoutes()
 	a.gatewayRoutes()
 	a.featureRoutes()
+	a.prefsRoutes()
 	a.statsRoutes()
 	a.actionRoutes()
 	a.meshRoutes()

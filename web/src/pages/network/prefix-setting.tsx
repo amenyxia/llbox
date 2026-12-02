@@ -29,7 +29,23 @@ export function PrefixSetting({ id, name, prefix, canManage }: { id: string; nam
   };
   return (
     <div className="min-w-0 text-[13px]">
-      <div className="text-xs text-muted">Model prefix</div>
+      <div className="flex min-h-7 flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <div className="text-xs text-muted">Model prefix</div>
+        {!editing && canManage ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label={`Change the model prefix of ${name}`}
+            onClick={() => {
+              setText(prefix);
+              save.reset();
+              setEditing(true);
+            }}
+          >
+            <Pencil /> Change
+          </Button>
+        ) : null}
+      </div>
       {editing ? (
         <div className="mt-1 space-y-1.5">
           <div className="flex items-center gap-2">
@@ -56,25 +72,11 @@ export function PrefixSetting({ id, name, prefix, canManage }: { id: string; nam
           {save.isError ? <p className="rounded-lg bg-bad-soft px-3 py-2 text-xs break-words text-bad">{errorMessage(save.error)}</p> : null}
         </div>
       ) : (
-        <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2 gap-y-1">
-          <code className="font-mono text-[12.5px] font-semibold">{prefix}</code>
-          <span className="text-muted">
-            Apps can ask for <code className="font-mono">{prefix}:&lt;model&gt;</code> to use this computer.
-          </span>
-          {canManage ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              aria-label={`Change the model prefix of ${name}`}
-              onClick={() => {
-                setText(prefix);
-                save.reset();
-                setEditing(true);
-              }}
-            >
-              <Pencil /> Change
-            </Button>
-          ) : null}
+        <div className="mt-0.5 flex items-baseline gap-2.5">
+          <code className="shrink-0 rounded-md bg-raised px-1.5 py-0.5 font-mono text-[12.5px] font-semibold">{prefix}</code>
+          <p className="min-w-0 text-muted">
+            Apps can ask for <code className="font-mono break-all">{prefix}:&lt;model&gt;</code> to use this computer.
+          </p>
         </div>
       )}
     </div>

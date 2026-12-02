@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Boxes, Download, FileDown, FileUp, FolderOpen, Plus, Search, Share2 } from "lucide-react";
 import { apiUrl } from "@/lib/api";
+import { usePref } from "@/lib/prefs";
 import { useCan } from "@/lib/auth";
 import { useInstalls, useInstances, useModels } from "@/lib/queries";
 import type { Model } from "@/lib/types";
@@ -77,7 +78,8 @@ export function ModelsPage() {
   const installs = useInstalls();
   const canEdit = useCan("models.edit");
   const [q, setQ] = useState("");
-  const [group, setGroup] = useState<Group>("family");
+  const [saved, setGroup] = usePref<string>("models.group", "family");
+  const group: Group = saved === "install" || saved === "none" ? saved : "family";
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
   const [importingShared, setImportingShared] = useState(false);

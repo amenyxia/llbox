@@ -28,6 +28,7 @@ import (
 	"github.com/amenyxia/llbox/internal/doctor"
 	"github.com/amenyxia/llbox/internal/engine"
 	"github.com/amenyxia/llbox/internal/events"
+	"github.com/amenyxia/llbox/internal/features"
 	"github.com/amenyxia/llbox/internal/files"
 	"github.com/amenyxia/llbox/internal/fsperm"
 	"github.com/amenyxia/llbox/internal/gateway"
@@ -93,6 +94,9 @@ type Node struct {
 	pricingWrite sync.Mutex // read-modify-write of the pricing and benchmark settings
 	pricingCache *usage.Pricing
 	pricingAt    time.Time
+
+	factsMu    sync.Mutex
+	factsCache map[string]factsEntry // model -> what ":cheap" / ":fast" know (costs.go)
 
 	uiMode      atomic.Pointer[string]
 	meshAddrs   atomic.Pointer[[]string] // this node's advertised addresses (can change while running)
@@ -210,6 +214,7 @@ func Open(ctx context.Context, dataDir, version string, stderr io.Writer) (*Node
 		Auth: n.auth, Models: n.models, Installer: n.installer,
 		Runtime: gateway.LoaderRuntime(n.loader), Meter: n.meter, Pricing: n.pricing, SelfID: func() string { return n.mesh.ID.ID }, Catalog: n.catalog,
 		Remote: n.meshRemote, Config: n.Config, Log: n.Log,
+		CostsOn: func(ctx context.Context) bool { return n.FeatureServerOn(ctx, features.Costs) }, Facts: n.modelFacts,
 		Self:   func() []string { return []string{n.mesh.Name(), n.mesh.ID.ID} },
 		Worker: n.mesh.IsWorker,
 	})
@@ -317,7 +322,7 @@ func (n *Node) Start(ctx context.Context) error {
 		go func() { defer n.wg.Done(); n.serve(ctlSrv, ctlLn, "control") }()
 	}
 
-	n.migratePricing(ctx)
+	n.migrateSettings(ctx)
 	n.wg.Add(2)
 	go func() { defer n.wg.Done(); n.remote.Run(ctx) }()
 	go func() { defer n.wg.Done(); n.mesh.Run(ctx) }()
@@ -350,38 +355,40 @@ func (n *Node) serve(srv *http.Server, ln net.Listener, name string) {
 // llboxHandler builds the llbox port: UI, /api/v2, /mesh (later), /health.
 func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 	a := api.New(api.Deps{
-		Auth:         n.auth,
-		History:      n.history,
-		Events:       n.events,
-		Config:       n.Config,
-		System:       n.systemInfo,
-		Exposure:     n.exposure,
-		Self:         func() []string { return []string{n.mesh.Name(), n.mesh.ID.ID} },
-		Log:          n.Log,
-		Facts:        n.facts,
-		Catalog:      n.catalog,
-		Installer:    n.installer,
-		Engines:      n.engines,
-		Tasks:        n.tasks,
-		Files:        n.files,
-		FileRefs:     modelFileRefs{n.models, n.files},
-		Models:       n.models,
-		Params:       n.paramsCatalog,
-		Secrets:      n.secrets,
-		HF:           n.hfClient,
-		Sched:        n.sched,
-		SchedSave:    n.saveSchedPolicy,
-		Loader:       n.loader,
-		Gateway:      n.gw,
-		Meter:        n.meter,
-		Pricing:      n.pricing,
-		SetPricing:   n.setPricing,
-		Features:     featuresAPI{n},
-		Costs:        costsAPI{n},
-		Computers:    n.computers,
-		RequestStats: n.requestStats,
-		ActionHost:   n.newActionHost,
-		Panels:       panel.NewStore(n.db),
+		Auth:               n.auth,
+		History:            n.history,
+		Events:             n.events,
+		Config:             n.Config,
+		System:             n.systemInfo,
+		Exposure:           n.exposure,
+		Self:               func() []string { return []string{n.mesh.Name(), n.mesh.ID.ID} },
+		Log:                n.Log,
+		Facts:              n.facts,
+		Catalog:            n.catalog,
+		Installer:          n.installer,
+		Engines:            n.engines,
+		Tasks:              n.tasks,
+		Files:              n.files,
+		FileRefs:           modelFileRefs{n.models, n.files},
+		Models:             n.models,
+		Params:             n.paramsCatalog,
+		Secrets:            n.secrets,
+		HF:                 n.hfClient,
+		Sched:              n.sched,
+		SchedSave:          n.saveSchedPolicy,
+		Loader:             n.loader,
+		Gateway:            n.gw,
+		Meter:              n.meter,
+		Pricing:            n.pricing,
+		SetPricing:         n.setPricing,
+		SetComputerPricing: n.SetComputerPricing,
+		Features:           featuresAPI{n},
+		Prefs:              prefsAPI{n},
+		Costs:              costsAPI{n},
+		Computers:          n.computers,
+		RequestStats:       n.requestStats,
+		ActionHost:         n.newActionHost,
+		Panels:             panel.NewStore(n.db),
 		SetApproval: func(ctx context.Context, installID string, sudo bool) error {
 			v := ""
 			if sudo {

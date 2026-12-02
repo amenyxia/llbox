@@ -13,16 +13,18 @@ import { useEventStream } from "@/lib/events";
 import { useFeaturesOn, type FeatureName } from "@/lib/features";
 import { isLive, useInstances, useSystem, useTasks } from "@/lib/queries";
 import { useComputers } from "@/lib/managed";
+import { resetPrefs } from "@/lib/prefs";
 import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { StatusDot } from "@/components/ui/badge";
-import { Kbd, Progress } from "@/components/ui/misc";
+import { Kbd, Progress, Spinner } from "@/components/ui/misc";
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { Tooltip } from "@/components/ui/tooltip";
 import { ComputerSwitcher } from "@/components/computer-switcher";
 import { ManagingBanner, SharedNote } from "@/components/remote";
 import { CommandPalette, useCommandPalette } from "./palette";
+import { usePrefsAndResume } from "./resume";
 
 type NavItem = { to: string; label: string; icon: ReactNode; cap?: string; exact?: boolean; feature?: FeatureName };
 
@@ -236,6 +238,7 @@ function AccountMenu() {
                 try {
                   await api.post("/auth/logout");
                 } finally {
+                  resetPrefs();
                   qc.clear();
                   qc.invalidateQueries({ queryKey: ["auth"] });
                 }
@@ -260,11 +263,19 @@ export function Shell() {
   setTarget(on);
   const { linked, loaded } = useComputers();
   const navigate = useNavigate();
+  const ready = usePrefsAndResume();
   const unknown = !!on && loaded && !linked.some((c) => c.id === on);
   useEffect(() => {
     // A stale or mistyped address: fall back to this computer.
     if (unknown) navigate({ to: ".", search: (p: { on?: string }) => ({ ...p, on: undefined }), replace: true });
   }, [unknown, navigate]);
+  if (!ready) {
+    return (
+      <div className="grid min-h-dvh place-items-center">
+        <Spinner className="size-6" />
+      </div>
+    );
+  }
   return <ShellFrame key={on} node={on} />;
 }
 

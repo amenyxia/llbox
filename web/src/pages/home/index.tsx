@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Boxes, Cpu, Download, Gauge, ListChecks, MemoryStick, Play, Server, Store } from "lucide-react";
@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
 import { useCan, useMe } from "@/lib/auth";
 import { useComputers } from "@/lib/managed";
+import { usePref } from "@/lib/prefs";
 import { Select } from "@/components/ui/select";
 import { isLive, useSystem, useTasks } from "@/lib/queries";
 import type { Hardware, Install, Instance, Model, SchedulerState, Stat } from "@/lib/types";
@@ -155,8 +156,10 @@ type GroupStats = {
 
 /** Speed numbers from every computer's hourly summaries (this computer's live hour included). */
 function GroupSpeedCard() {
-  const [computer, setComputer] = useState("all");
   const { self, linked } = useComputers();
+  const [saved, setComputer] = usePref<string>("home.computer", "all");
+  // A computer that has gone away (or isn't known yet) shows everyone's numbers.
+  const computer = saved === "all" || saved === self?.id || linked.some((c) => c.id === saved) ? saved : "all";
   const q = useQuery({
     queryKey: ["status", "group-stats", computer],
     queryFn: () => api.get<GroupStats>("/stats/requests", { hours: 24, computer }),
@@ -415,7 +418,7 @@ export function HomePage() {
       />
 
       {loading ? (
-        <div className="grid gap-4 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <Skeleton className="h-56" />
           <Skeleton className="h-56" />
         </div>
@@ -423,7 +426,7 @@ export function HomePage() {
 
       {empty || (noModels && live.length === 0) ? <GetStarted hasEngine={!empty} hasModel={!noModels} /> : null}
 
-      <div className="grid items-start gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
         <div className="space-y-4">
           {canModels && sched.data ? <MemoryCard s={sched.data} hw={hw.data} /> : null}
           {canModels ? <SpeedCard /> : null}

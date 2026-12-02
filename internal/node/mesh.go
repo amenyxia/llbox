@@ -389,6 +389,41 @@ func (m *meshRemote) PickModel(ctx context.Context, model, proto string, local b
 	return ""
 }
 
+// Hosts lists the computers that serve model over proto and that allow
+// accepts, with whether it is loaded there and how busy it is: what
+// ":cheap" and ":fast" rank. This computer is in it when local, and workers
+// are too.
+func (m *meshRemote) Hosts(ctx context.Context, model, proto string, local bool, allow func(gateway.Computer) bool) []gateway.Host {
+	if m.n.mesh.Revoked() || m.n.mesh.IsWorker() {
+		return nil
+	}
+	var out []gateway.Host
+	if local {
+		self := gateway.Computer{ID: m.n.mesh.ID.ID, Name: m.n.Config.Node.Name, Prefix: m.n.mesh.Prefix(ctx), Self: true}
+		h := gateway.Host{Computer: self}
+		for _, x := range m.n.engines.List() {
+			if x.Model != nil && x.Model.ID == model && x.State == "ready" {
+				h.Loaded, h.Busy = true, m.n.gw.InFlight(x.ID)
+				break
+			}
+		}
+		out = append(out, h)
+	}
+	for _, rp := range m.live(ctx) {
+		c := computerOf(rp.peer)
+		if !allow(c) {
+			continue
+		}
+		for _, dm := range rp.desc.Models {
+			if dm.Model == model && speaks(dm.Protocols, proto) {
+				out = append(out, gateway.Host{Computer: c, Loaded: dm.Loaded, Busy: dm.Busy})
+				break
+			}
+		}
+	}
+	return out
+}
+
 // HasModel reports whether the live peer node serves model over proto.
 func (m *meshRemote) HasModel(ctx context.Context, node, model, proto string) bool {
 	if m.n.mesh.Revoked() || m.n.mesh.IsWorker() {

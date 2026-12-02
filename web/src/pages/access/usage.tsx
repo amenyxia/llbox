@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { BarChart3 } from "lucide-react";
 import { api, errorMessage } from "@/lib/api";
+import { usePref } from "@/lib/prefs";
 import { formatNumber } from "@/lib/utils";
 import type { ApiKey } from "@/lib/types";
 import { Card, CardHeader } from "@/components/ui/card";
@@ -26,7 +27,7 @@ export function UsagePanel() {
   const [from, setFrom] = useState(iso(new Date(Date.now() - 30 * 86400e3)));
   const [to, setTo] = useState(iso(new Date()));
   const costs = useFeature("costs");
-  const [unit, setUnit] = useState("tokens_out");
+  const [unit, setUnit] = usePref<string>("usage.unit", "tokens_out");
   const q = useQuery({
     queryKey: ["keys", "usage-all", from, to],
     queryFn: () => api.get<{ rows: UsageRow[]; computers: UsageComputer[]; now: number }>("/usage", { from, to }),

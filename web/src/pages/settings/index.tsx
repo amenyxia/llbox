@@ -1,6 +1,7 @@
 import { CalendarClock, Coins, Palette, Server, SlidersHorizontal, Store } from "lucide-react";
 import { useCan } from "@/lib/auth";
 import { useFeature } from "@/lib/features";
+import { useTabPref } from "@/lib/tab-pref";
 import { SharedNote } from "@/components/remote";
 import { PageHeader } from "@/components/ui/misc";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -16,10 +17,13 @@ export function SettingsPage() {
   const installs = useCan("installs.read");
   const costs = useFeature("costs");
   const first = models ? "scheduling" : "node";
+  const [tab, setTab] = useTabPref("settings", first, [
+    ...(models ? ["scheduling"] : []), ...(models && costs ? ["pricing"] : []), ...(installs ? ["catalogs"] : []), "node", "features", "appearance",
+  ]);
   return (
     <div>
       <PageHeader title="Settings" description="How this node shares its memory, which optional features show, and how it looks." />
-      <Tabs defaultValue={first}>
+      <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
           {models ? (
             <TabsTrigger value="scheduling">

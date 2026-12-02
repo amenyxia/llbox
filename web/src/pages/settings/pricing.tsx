@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Copy, Plus, Sparkles, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { api, errorMessage } from "@/lib/api";
+import { api, errorMessage, seg } from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { useEstimates, usePricing, type ComputerPricing, type Estimate, type Pricing } from "@/lib/costs";
 import { useComputers } from "@/lib/managed";
@@ -69,7 +69,7 @@ export function PricingPanel() {
           description="Optional. Each computer has its own prices and its own hourly cost. Put a price on usage to see what each key or model would cost, and to set spending caps on keys. Nothing is charged: it's bookkeeping."
         />
         <CardBody className="space-y-3 text-[13px] leading-relaxed text-muted">
-          <p>Prices are shared by all your computers: change them on any one and the others follow. The same model can cost differently on two computers, and a request is priced by the computer that did the work.</p>
+          <p>Prices are shared by all your computers: change them on any one and the others follow, and saving one computer's prices never overwrites another's. The same model can cost differently on two computers, and a request is priced by the computer that did the work.</p>
           <p>
             Each row names a model (or a pattern like <code className="font-mono">qwen*</code>) and a price for <strong>one single unit</strong>. The most specific match wins. Words read and written are counted as{" "}
             <em>tokens</em> (roughly ¾ of a word). Prices are per single token, so 2 per million tokens is 0.000002; the “per 1M” helper under each token price shows the friendlier number. Words the engine had already
@@ -122,9 +122,8 @@ function ComputerSection({ computer, all, pricing, estimates, can }: { computer:
         if (!p) continue;
         models[p] = Object.fromEntries(Object.entries(r.prices).filter(([, v]) => v !== "" && Number(v) >= 0).map(([k, v]) => [k, Number(v)]));
       }
-      // The whole group's prices go in one setting: keep the other computers' as they are.
-      const computers = { ...pricing.computers, [computer.id]: { ...(mine?.hourly ? { hourly: mine.hourly } : {}), models } };
-      return api.put("/gateway/pricing", { computers });
+      // Each computer's prices are a record of their own: saving this one never touches the others'.
+      return api.put(`/gateway/pricing/computers/${seg(computer.id)}`, { ...(mine?.hourly ? { hourly: mine.hourly } : {}), models });
     },
     onSuccess: () => {
       toast.success(`Prices for ${computer.name} saved`);

@@ -278,9 +278,9 @@ var replicatedSettings = map[string]bool{
 }
 
 // replicatedPrefixes are families of replicated settings: one key per
-// computer (benchmarks), so two computers never write the same
-// key.
-var replicatedPrefixes = []string{benchPrefix, prefsPrefix}
+// computer (benchmarks, prices) or per account (preferences), so two
+// people never write the same key.
+var replicatedPrefixes = []string{benchPrefix, prefsPrefix, pricingPrefix}
 
 func replicated(key string) bool {
 	if replicatedSettings[key] {
@@ -366,11 +366,14 @@ func (k settingKind) Apply(ctx context.Context, key string, data json.RawMessage
 		return err
 	}
 	if key == pricingKey {
-		k.n.resetPricingCache()
 		go k.n.migratePricing(context.Background()) // an older computer's single price list
+	}
+	if key == pricingKey || strings.HasPrefix(key, pricingPrefix) {
+		k.n.resetPricingCache()
 	}
 	if strings.HasPrefix(key, prefsPrefix) {
 		k.n.events.Publish("settings.features", nil)
+		k.n.events.Publish("settings.prefs", nil)
 	}
 	if key == catalog.SettingKey && k.n.remote != nil {
 		go k.n.remote.Refresh(context.Background())

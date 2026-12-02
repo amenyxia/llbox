@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -204,7 +206,7 @@ func TestCostSummaryMatchesRollups(t *testing.T) {
 }
 
 // The single price list of the first versions becomes every current
-// computer's own model prices, once.
+// computer's own model prices, once, and is then removed.
 func TestPricingMigrationHappensOnce(t *testing.T) {
 	if testing.Short() {
 		t.Skip("starts two nodes")
@@ -216,28 +218,79 @@ func TestPricingMigrationHappensOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.n.resetPricingCache()
-	a.n.migratePricing(ctx)
+	a.n.migrateSettings(ctx)
 	p := a.n.pricing()
 	for _, id := range []string{aid, bid} {
 		if p.Cost(id, "m", usage.Units{usage.UnitTokensOut: 1}) != 2 || p.Cost(id, "qwen3", usage.Units{usage.UnitTokensIn: 1}) != 1 {
 			t.Fatalf("computer %s didn't get the old prices: %+v", id, p)
 		}
 	}
-	src, _ := a.n.db.Setting(ctx, pricingKey)
+	if old, _ := a.n.db.Setting(ctx, pricingKey); old != "" {
+		t.Fatalf("the old single price list is still there: %s", old)
+	}
 	// Prices change afterwards; a second start must not bring the old ones back.
 	if s, body := a.do(t, "PUT", "/api/v2/gateway/pricing", fmt.Sprintf(`{"computers":{%q:{"models":{"m":{"tokens_out":5}}}}}`, aid)); s != http.StatusNoContent {
 		t.Fatalf("put: %d %s", s, body)
 	}
-	a.n.migratePricing(ctx)
-	if got := a.n.pricing(); got.Cost(aid, "m", usage.Units{usage.UnitTokensOut: 1}) != 5 || got.Cost(bid, "m", usage.Units{usage.UnitTokensOut: 1}) != 0 {
-		t.Fatalf("migrated twice: %+v", got)
+	if err := a.n.db.SetSetting(ctx, pricingKey, `{"m":{"tokens_out":2}}`); err != nil { // a stale copy turning up again
+		t.Fatal(err)
 	}
-	if now, _ := a.n.db.Setting(ctx, pricingKey); now == src {
-		t.Fatal("the new prices were not stored")
+	a.n.migrateSettings(ctx)
+	got := a.n.pricing()
+	if got.Cost(aid, "m", usage.Units{usage.UnitTokensOut: 1}) != 5 || got.Cost(bid, "m", usage.Units{usage.UnitTokensOut: 1}) != 2 {
+		t.Fatalf("migrated over newer prices: %+v", got)
 	}
-	// The migrated prices reached the other computer (and are the new shape).
+	// Each computer is a record of its own, and the prices reached the other computer.
+	if v, _ := a.n.db.Setting(ctx, pricingPrefix+aid); !strings.Contains(v, `"tokens_out":5`) {
+		t.Fatalf("pricing.%s = %q", aid, v)
+	}
 	eventually(t, "the new prices on beta", func() bool {
 		return b.n.pricing().Cost(aid, "m", usage.Units{usage.UnitTokensOut: 1}) == 5
+	})
+}
+
+// Two people saving two computers at the same moment both keep their change:
+// every computer's prices are a record of their own.
+func TestConcurrentPricingSavesSurvive(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts two nodes")
+	}
+	a, b := pairNodes(t)
+	aid, bid := a.n.mesh.ID.ID, b.n.mesh.ID.ID
+	put := func(m *meshNode, id string, out int) {
+		body := fmt.Sprintf(`{"models":{"m":{"tokens_out":%d}},"hourly":{"kind":"rent","per_hour":%d}}`, out, out)
+		if s, o := m.do(t, "PUT", "/api/v2/gateway/pricing/computers/"+id, body); s != http.StatusNoContent {
+			t.Errorf("save %s: %d %s", id, s, o)
+		}
+	}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); put(a, aid, 3) }()
+	go func() { defer wg.Done(); put(b, bid, 9) }()
+	wg.Wait()
+	for _, n := range []*Node{a.n, b.n} {
+		n := n
+		eventually(t, "both computers' prices on "+n.Config.Node.Name, func() bool {
+			p := n.pricing()
+			return p.Cost(aid, "m", usage.Units{usage.UnitTokensOut: 1}) == 3 && p.Cost(bid, "m", usage.Units{usage.UnitTokensOut: 1}) == 9 &&
+				p.Computers[aid].Hourly != nil && p.Computers[bid].Hourly != nil
+		})
+	}
+	// The whole-list PUT writes only what changed: sending b's stale numbers
+	// next to a new one for a leaves b alone.
+	if s, o := a.do(t, "PUT", "/api/v2/gateway/pricing", fmt.Sprintf(`{"computers":{%q:{"models":{"m":{"tokens_out":4}}}}}`, aid)); s != http.StatusNoContent {
+		t.Fatalf("put: %d %s", s, o)
+	}
+	eventually(t, "a's change on beta", func() bool { return b.n.pricing().Cost(aid, "m", usage.Units{usage.UnitTokensOut: 1}) == 4 })
+	if b.n.pricing().Cost(bid, "m", usage.Units{usage.UnitTokensOut: 1}) != 9 {
+		t.Fatal("b's prices changed")
+	}
+	// Clearing a computer removes its record.
+	if s, o := a.do(t, "PUT", "/api/v2/gateway/pricing/computers/"+bid, `{}`); s != http.StatusNoContent {
+		t.Fatalf("clear: %d %s", s, o)
+	}
+	eventually(t, "b cleared everywhere", func() bool {
+		return a.n.pricing().Computers[bid].Models == nil && b.n.pricing().Computers[bid].Models == nil
 	})
 }
 

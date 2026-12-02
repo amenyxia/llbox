@@ -11,6 +11,7 @@ import (
 
 	"github.com/amenyxia/llbox/internal/api"
 	"github.com/amenyxia/llbox/internal/costs"
+	"github.com/amenyxia/llbox/internal/gateway"
 	"github.com/amenyxia/llbox/internal/mesh"
 	"github.com/amenyxia/llbox/internal/usage"
 )
@@ -61,15 +62,9 @@ func (n *Node) SetHourly(ctx context.Context, computer string, h *costs.Hourly) 
 	n.pricingWrite.Lock()
 	defer n.pricingWrite.Unlock()
 	n.resetPricingCache()
-	p := n.pricing()
-	next := usage.Pricing{Computers: map[string]usage.ComputerPricing{}}
-	for id, c := range p.Computers {
-		next.Computers[id] = c
-	}
-	c := next.Computers[computer]
+	c := n.pricing().Computers[computer]
 	c.Hourly = h
-	next.Computers[computer] = c
-	return n.setPricing(ctx, next)
+	return n.writeComputerPricing(ctx, computer, c)
 }
 
 // ---- benchmarks ---------------------------------------------------------------
@@ -300,3 +295,62 @@ func (c costsAPI) Summary(ctx context.Context, from, to time.Time) (*costs.Summa
 }
 
 var _ api.Costs = costsAPI{}
+
+// ---- what ":cheap" and ":fast" know ----------------------------------------------
+
+type factsEntry struct {
+	at    time.Time
+	facts map[string]gateway.ModelFacts
+}
+
+// factsTTL is how long a model's prices and speeds are reused: they are read on
+// every request that asks for the cheapest or fastest computer.
+const factsTTL = 15 * time.Second
+
+// modelFacts says, per computer (node id), what model costs per million
+// tokens (the computer's own price for it, else the cost estimate) and how
+// fast it generates (measured, else benchmarked).
+func (n *Node) modelFacts(ctx context.Context, model string) map[string]gateway.ModelFacts {
+	n.factsMu.Lock()
+	if e, ok := n.factsCache[model]; ok && time.Since(e.at) < factsTTL {
+		n.factsMu.Unlock()
+		return e.facts
+	}
+	n.factsMu.Unlock()
+	out := map[string]gateway.ModelFacts{}
+	if rep, err := n.Estimates(ctx, model, ""); err == nil {
+		for _, e := range rep.Estimates {
+			out[e.Computer] = gateway.ModelFacts{OutPerMillion: e.Out, InPerMillion: e.In, TG: e.TG}
+		}
+	}
+	for id, c := range n.pricing().Computers {
+		u, ok := c.Models.Lookup(model)
+		if !ok {
+			continue
+		}
+		f := out[id]
+		if v, ok := u[usage.UnitTokensOut]; ok {
+			v *= 1e6
+			f.OutPerMillion = &v
+		}
+		if v, ok := u[usage.UnitTokensIn]; ok {
+			v *= 1e6
+			f.InPerMillion = &v
+		}
+		out[id] = f
+	}
+	n.factsMu.Lock()
+	if n.factsCache == nil || len(n.factsCache) > 256 {
+		n.factsCache = map[string]factsEntry{}
+	}
+	n.factsCache[model] = factsEntry{time.Now(), out}
+	n.factsMu.Unlock()
+	return out
+}
+
+// resetFacts forgets the reused prices (they changed).
+func (n *Node) resetFacts() {
+	n.factsMu.Lock()
+	n.factsCache = nil
+	n.factsMu.Unlock()
+}

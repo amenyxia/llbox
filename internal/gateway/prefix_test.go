@@ -63,6 +63,9 @@ type fakePeer struct {
 	Computer
 	Online bool
 	Models []ModelRoute
+	Loaded bool // it has its models loaded
+	Busy   int  // requests in flight to them
+	Fails  bool // forwarding to it fails (502)
 }
 
 // meshFake is a mesh with real picking rules: only computers allow accepts,
@@ -72,6 +75,29 @@ type meshFake struct {
 	self  Computer
 	peers []fakePeer
 	calls []fwdCall
+
+	selfLoaded bool // this computer has its models loaded
+	selfBusy   int
+}
+
+// Hosts makes meshFake a Chooser.
+func (m *meshFake) Hosts(_ context.Context, model, proto string, local bool, allow func(Computer) bool) []Host {
+	var out []Host
+	if local {
+		out = append(out, Host{Computer: m.self, Loaded: m.selfLoaded, Busy: m.selfBusy})
+	}
+	for _, p := range m.peers {
+		if !p.Online || !allow(p.Computer) {
+			continue
+		}
+		for _, r := range p.Models {
+			if r.Model == model && r.speaks(proto) {
+				out = append(out, Host{Computer: p.Computer, Loaded: p.Loaded, Busy: p.Busy})
+				break
+			}
+		}
+	}
+	return out
 }
 
 func (m *meshFake) Directory(context.Context) Directory {
@@ -142,6 +168,14 @@ func (m *meshFake) Forward(w http.ResponseWriter, r *http.Request, node, path st
 	m.mu.Lock()
 	m.calls = append(m.calls, fwdCall{node, path, string(body), p})
 	m.mu.Unlock()
+	for _, p := range m.peers {
+		if p.ID == node && p.Fails {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadGateway)
+			w.Write([]byte(`{"error":{"code":"node_unavailable"}}`))
+			return
+		}
+	}
 	w.Header().Set("X-Forwarded-To", node)
 	w.Write([]byte("remote"))
 }
@@ -389,15 +423,17 @@ func TestListingMatchesWhatIsUsable(t *testing.T) {
 			}
 		}
 		e.gw.d.Remote, e.gw.d.Self = mf, func() []string { return []string{"self", "nSelf"} }
+		costsOn := rng.Intn(2) == 0
+		e.gw.d.CostsOn = func(context.Context) bool { return costsOn }
 		e.setLocalModels(models()...)
 
 		// The names someone could ask for.
 		var asked []string
 		asked = append(asked, "nothing", "x:gemma", ":gemma", "gemma:")
 		for _, m := range modelPool {
-			asked = append(asked, m)
+			asked = append(asked, m, m+":cheap", m+":fast")
 			for _, p := range prefixPool[:5] {
-				asked = append(asked, p+":"+m)
+				asked = append(asked, p+":"+m, p+":"+m+":cheap")
 			}
 		}
 
@@ -462,6 +498,17 @@ func TestListingMatchesWhatIsUsable(t *testing.T) {
 					}
 				}
 				for name := range accepted {
+					// ":cheap" and ":fast" are accepted but never listed; they
+					// mean the plain name, which must then be listed.
+					if plain, choice := SplitChoice(name); choice != "" {
+						if listed[name] {
+							t.Errorf("%s: %s lists %q, a name with a routing suffix", desc, pr.proto, name)
+						}
+						if _, ok := accepted[plain]; !ok {
+							t.Errorf("%s: %s accepts %q but not %q", desc, pr.proto, name, plain)
+						}
+						continue
+					}
 					if !listed[name] {
 						t.Errorf("%s: %s accepts %q but doesn't list it (list: %v)", desc, pr.proto, name, sortedKeys(listed))
 					}

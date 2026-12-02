@@ -211,7 +211,25 @@ Network, or `llbox cost <computer> 0.50/h` / `--watts 450 --kwh 0.30`).
 llbox then estimates a model's cost per million tokens from its measured
 speed (or a benchmark from the prompt tester), offers it as the price ("Use
 estimate"), and the Usage page shows estimated and running costs. Prices are
-per computer. Estimates assume one request at a time.
+per computer (each computer's prices are saved on their own, so two people
+editing two computers never overwrite each other). Estimates assume one
+request at a time.
+
+**Cheapest or fastest computer.** With costs on, an app can add a suffix to a
+plain model name: `qwen3:8b:cheap` goes to the computer with the lowest price
+for that model (its own price, else the cost estimate), even if the model has
+to load there first; `qwen3:8b:fast` goes to the highest measured speed,
+weighed by how busy each computer is. If that computer can't answer, the next
+best one does. The suffix is never listed in `/v1/models`, doesn't combine
+with a computer prefix, and with costs off it is simply ignored.
+
+## Preferences that follow you
+
+Your theme, the tab you last had open on each page, list choices and the page
+you were last on are saved with your account and shared by your linked
+computers. Sign in on another computer or browser and llbox opens dark (or
+light) on the page you left, on the same computer you were managing if it is
+still online. A link someone sends you always opens where it points.
 
 ## Sharing and catalogs
 

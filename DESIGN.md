@@ -455,15 +455,18 @@ session. So:
   anything: wall time × GPUs held). Limits and costs are per unit (§12).
 - Per target: latency, errors; TTFT + PP/TG tok/s for model routes;
   units/min and active sessions for mounts.
-- **Pricing is per computer.** One replicated setting keyed by computer
-  (node id: prefixes can change) holds, for each computer, its **hourly
-  cost** and its own model-pattern → per-unit prices. The same model can
+- **Pricing is per computer.** One replicated setting per computer
+  (`pricing.<node id>`: prefixes can change) holds its **hourly
+  cost** and its own model-pattern → per-unit prices, so two people saving
+  two computers never overwrite each other. `PUT /api/v2/gateway/pricing`
+  writes only the computers whose prices changed;
+  `PUT /api/v2/gateway/pricing/computers/{id}` replaces one. The same model can
   cost differently on two computers. A request is priced by the computer that
   did the work (for traffic forwarded to a worker, the worker); each member
   prices what it serves or forwards and the "cost" counters add up across
   the group, so spend caps count every computer. The currency symbol is
   one net-wide setting. (An older single price list becomes every current
-  computer's prices once, on first start.)
+  computer's own record once, on first start, and is then deleted.)
 - **Cost estimates** (optional feature `costs`, §16). A computer's hourly
   cost is either "I pay per hour" (a rate) or "My own hardware" (watts while
   busy, optional watts idle, electricity price per kWh; busy cost =
@@ -511,11 +514,22 @@ session. So:
     the model isn't loaded there and has to load first: that's the point.
   - `:fast` picks the highest measured speed for that model, weighed by
     how busy each computer is.
-  - Ties and missing data fall back to the normal order. Failover keeps
-    working (next cheapest/fastest), and the permission checks below come
-    first.
+  - Ties and missing data fall back to the normal order (loaded first,
+    least busy, this computer, members before workers). Computers with no
+    price and no estimate rank after every priced one; for `:fast`, so do
+    computers with no known speed. Speed is divided by 1 + requests in
+    flight, and a computer that doesn't have the model loaded keeps 80% of
+    its speed (it has to load first; load times aren't measured).
+  - The candidates are the computers the key may use that serve the model,
+    this one and **workers included**: asking for the cheapest or fastest is
+    an explicit choice, unlike a plain name, which still reaches a worker
+    only when no member has the model. Permission checks come first.
+  - Failover: they're tried best first; a computer that is unreachable
+    (502/503/504 before anything was sent) or can't load the model hands
+    over to the next one. The last one's answer is what the caller gets.
   - The suffix is recognised only as the last segment of a plain name,
-    never with a computer prefix. Names using it are never listed. There
+    never with a computer prefix (`d:qwen:cheap` is the model `qwen:cheap`
+    on d), and a model really served under such a name is used as named. Names using it are never listed. There
     are no settings for it.
   - It belongs to the *costs* optional feature (§16). With costs off, a
     suffix is accepted but ignored (normal routing), so an app that uses it
@@ -1075,6 +1089,19 @@ actions & panel editing, raw engine flags.
   caller's own switch and `in_use`, and the page explains it to administrators
   ("On for the server because alice uses it").
 
+- **Preferences follow you.** The same per-account record
+  (`prefs.<account id>`) also holds `ui` (theme, the tab last open on a
+  page, list choices such as how Models are grouped, the Usage unit) and
+  `last` (the page and `?on=` computer the person was last on).
+  `GET/PATCH /api/v2/me/prefs` (accounts only; PATCH merges keys, `null`
+  removes one; at most 64 KB). The UI keeps them in `usePref(key, default)`:
+  a query of `/me/prefs` with localStorage only as a first-paint cache, the
+  server's value winning, writes debounced about 3 s and sent when the page is
+  hidden. When the app opens at the start page (`/` with nothing after it) it
+  goes to `last` (replace); a deep link always wins; an `?on=` computer that is
+  offline or gone is dropped; sign-in and setup pages are never saved. Node-local
+  things (pinned panels) stay out of it.
+
 Light/dark themes, responsive down to phone width.
 
 ## 17. Import & Migration
@@ -1128,9 +1155,10 @@ Generic importers only:
     --features` and `llbox features [--account]`, per-computer
     pricing with hourly cost, cost per token from measured speed or
     benchmarks, `tokens_cached` unit, estimated and running cost on Usage.
-18. **Routing choice & preferences:** `:cheap` / `:fast` suffixes on plain
-    model names (costs feature); replicated per-account UI preferences and
-    last state; feature-toggle UI matrix.
+18. ✅ **Routing choice & preferences:** `:cheap` / `:fast` suffixes on plain
+    model names (costs feature); pricing as one record per computer;
+    replicated per-account UI preferences and last state (resume on another
+    computer).
 19. **Joining, shared library and backups:** shared recipe book and `.ini`
     files; `llbox join <code>` for members and workers,
     per-node config backups kept by every member, "Replace this computer"

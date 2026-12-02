@@ -81,10 +81,17 @@ type Deps struct {
 	Pricing   func() usage.Pricing // nil = free
 	SelfID    func() string        // this computer's node id, to price what it serves; nil = ""
 	Remote    Remote               // other mesh nodes; nil = this node only
-	Self      func() []string      // this node's name and id, for key node grants; nil = no names
-	Worker    func() bool          // this node is a worker: forwarded requests skip key limits and usage (the member does them)
-	Config    *config.Config
-	Log       *slog.Logger
+	// CostsOn says the costs feature is on for the server, which is what
+	// gives the ":cheap" / ":fast" model name suffixes their meaning; nil =
+	// off (a suffix is just dropped).
+	CostsOn func(ctx context.Context) bool
+	// Facts says what a model costs and how fast it runs on each computer
+	// (keyed by node id), for those suffixes; nil = nothing known.
+	Facts  func(ctx context.Context, model string) map[string]ModelFacts
+	Self   func() []string // this node's name and id, for key node grants; nil = no names
+	Worker func() bool     // this node is a worker: forwarded requests skip key limits and usage (the member does them)
+	Config *config.Config
+	Log    *slog.Logger
 }
 
 // Gateway is the gateway port's handler.

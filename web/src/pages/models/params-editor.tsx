@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, CircleHelp, RotateCcw, Search } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
+import { usePref } from "@/lib/prefs";
 import { useCan } from "@/lib/auth";
 import { useFeature } from "@/lib/features";
 import type { Effective, Model, Param, ParamCatalog } from "@/lib/types";
@@ -225,7 +226,8 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
   const [raw, setRaw] = useState("");
   const macros = useFeature("macros");
   const rawOn = useFeature("raw_flags");
-  const [view, setView] = useState<"basic" | "advanced">("basic");
+  const [savedView, setView] = usePref<"basic" | "advanced">("params.view", "basic");
+  const view = savedView === "advanced" ? "advanced" : "basic";
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState<Set<string> | null>(null);
   const [needsReload, setNeedsReload] = useState(false);

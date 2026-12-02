@@ -135,11 +135,6 @@ export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: 
           ) : !removed && peer.reverse_in ? (
             <p className="mt-0.5 text-xs text-muted">It connects to this computer</p>
           ) : null}
-          {!removed && peer.prefix ? (
-            <div className="mt-2">
-              <PrefixSetting id={peer.id} name={peer.name} prefix={peer.prefix} canManage={canManage} />
-            </div>
-          ) : null}
           {!online && !removed && peer.last_error ? (
             <p className="mt-1 flex items-start gap-1.5 text-xs break-words text-faint">
               <AlertCircle className="mt-0.5 size-3.5 shrink-0" /> {peer.last_error}
@@ -173,6 +168,11 @@ export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: 
         ) : null}
       </div>
 
+      {!removed && peer.prefix ? (
+        <div className="mt-3 w-full">
+          <PrefixSetting id={peer.id} name={peer.name} prefix={peer.prefix} canManage={canManage} />
+        </div>
+      ) : null}
       {removed ? null : <ComputerCostRow id={peer.id} name={peer.name} />}
       {d && !removed ? (
         <div className="mt-3 space-y-3 border-t border-line pt-3 text-[13px]">

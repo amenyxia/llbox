@@ -123,8 +123,29 @@ func (g *Gateway) serveModel(w http.ResponseWriter, r *http.Request, proto strin
 		forwardBody, _ = protocol.SetModel(body, plain)
 		route.Model = plain
 	}
+	// "name:cheap" / "name:fast" on a plain name: the engine and the other
+	// computers are sent the plain name. Without the costs feature the suffix
+	// is only dropped.
+	choice := ""
+	if pin == nil && !fwd {
+		if name, ch := SplitChoice(route.Model); ch != "" && !g.servedAs(ctx, route.Model) {
+			var rewritten bool
+			if route.Body, rewritten = protocol.SetModel(route.Body, name); !rewritten {
+				protocol.WriteError(w, proto, http.StatusBadRequest, "invalid_request_error", "could not read the model in the request", 0)
+				return
+			}
+			forwardBody, _ = protocol.SetModel(body, name)
+			plain, route.Model = name, name
+			if g.costsOn(ctx) {
+				choice = ch
+			}
+		}
+	}
 	mr, ok := g.routes.model(ctx, plain)
 	ok = ok && g.allowed(p, dir, dir.Self, plain, proto)
+	if choice != "" && g.d.Remote != nil && g.serveChosen(w, r, proto, p, dir, plain, choice, route, forwardBody, mr, ok && mr.speaks(proto)) {
+		return
+	}
 	switch {
 	case pin != nil && !pin.Self:
 		// Only that computer, no fallback.
@@ -157,9 +178,18 @@ func (g *Gateway) serveModel(w http.ResponseWriter, r *http.Request, proto strin
 		return
 	}
 
+	g.serveLocal(w, r, proto, p, route, mr, false)
+}
+
+// serveLocal serves the request from this computer: limits, load, proxy.
+// With canDecline, a model that can't be loaded here is left unanswered
+// (false) so the caller can try another computer; everything else, errors
+// included, is answered and returns true.
+func (g *Gateway) serveLocal(w http.ResponseWriter, r *http.Request, proto string, p *auth.Principal, route *protocol.Route, mr ModelRoute, canDecline bool) bool {
+	ctx := r.Context()
 	adm, ok := g.admit(w, r, proto, p.KeyID, route.Model)
 	if !ok {
-		return
+		return true
 	}
 	finishOnce := sync.Once{}
 	var release func()
@@ -177,8 +207,11 @@ func (g *Gateway) serveModel(w http.ResponseWriter, r *http.Request, proto strin
 	x, err := g.d.Runtime.EnsureModel(ctx, mr.Model)
 	if err != nil {
 		finish(http.StatusServiceUnavailable, protocol.Stats{Error: err.Error()})
+		if canDecline && ctx.Err() == nil {
+			return false
+		}
 		g.writeLoadErr(w, proto, err)
-		return
+		return true
 	}
 	release = g.flight.begin(x.ID)
 	g.d.Runtime.Touch(x.ID)
@@ -224,6 +257,7 @@ func (g *Gateway) serveModel(w http.ResponseWriter, r *http.Request, proto strin
 		ErrorLog: nil,
 	}
 	rp.ServeHTTP(w, r)
+	return true
 }
 
 // forwardModel sends a model request to another computer.

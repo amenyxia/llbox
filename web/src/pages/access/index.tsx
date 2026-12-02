@@ -1,5 +1,6 @@
 import { BarChart3, KeyRound, Link2, Monitor, Users } from "lucide-react";
 import { useCan, useMe } from "@/lib/auth";
+import { useTabPref } from "@/lib/tab-pref";
 import { PageHeader } from "@/components/ui/misc";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AccountsPanel } from "./accounts";
@@ -15,10 +16,14 @@ export function AccessPage() {
   const usage = useCan("keys.admin");
   const shares = useCan("shares.create");
   const isAccount = me.kind === "account";
+  const first = keys ? "keys" : accounts ? "accounts" : shares ? "shared" : isAccount ? "sessions" : "usage";
+  const [tab, setTab] = useTabPref("access", first, [
+    ...(keys ? ["keys"] : []), ...(accounts ? ["accounts"] : []), ...(shares ? ["shared"] : []), ...(isAccount ? ["sessions"] : []), ...(usage ? ["usage"] : []),
+  ]);
   return (
     <div>
       <PageHeader title="Access" description="Who and what can use this node: API keys for apps, accounts for people, and your own sign-ins." />
-      <Tabs defaultValue={keys ? "keys" : accounts ? "accounts" : shares ? "shared" : isAccount ? "sessions" : "usage"}>
+      <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
           {keys ? (
             <TabsTrigger value="keys">

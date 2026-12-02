@@ -1,5 +1,6 @@
 import { ListChecks, Radio, Globe } from "lucide-react";
 import { useCan } from "@/lib/auth";
+import { useTabPref } from "@/lib/tab-pref";
 import { PageHeader } from "@/components/ui/misc";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { LivePanel } from "./live";
@@ -10,10 +11,11 @@ export function ActivityPage() {
   const canTasks = useCan("installs.read");
   const canHistory = useCan("history.read");
   const first = canTasks ? "tasks" : canHistory ? "requests" : "live";
+  const [tab, setTab] = useTabPref("activity", first, [...(canTasks ? ["tasks"] : []), ...(canHistory ? ["requests"] : []), "live"]);
   return (
     <div>
       <PageHeader title="Activity" description="What your node is doing and what has happened lately." />
-      <Tabs defaultValue={first}>
+      <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
           {canTasks ? (
             <TabsTrigger value="tasks">

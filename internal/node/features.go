@@ -25,16 +25,13 @@ import (
 
 const (
 	// prefsPrefix is the settings key family of the per-account preferences:
-	// prefs.<account id> holds {"features": {...}} (more preferences later).
+	// prefs.<account id> holds {"features": {...}, "ui": {...}, "last": {...}}
+	// (prefs.go).
 	prefsPrefix = "prefs."
 	// setupHintKey is what `llbox init` chose, kept on this computer only
 	// until the owner account exists.
 	setupHintKey = "setup.features"
 )
-
-type accountPrefs struct {
-	Features map[string]bool `json:"features,omitempty"`
-}
 
 func cleanSet(in map[string]bool) map[string]bool {
 	out := map[string]bool{}
@@ -51,11 +48,7 @@ func (n *Node) loadSet(ctx context.Context, key string) (map[string]bool, bool) 
 	if err != nil || src == "" {
 		return map[string]bool{}, false
 	}
-	var p accountPrefs
-	if json.Unmarshal([]byte(src), &p) != nil {
-		return map[string]bool{}, false
-	}
-	return cleanSet(p.Features), true
+	return cleanSet(parsePrefs(src).Features), true
 }
 
 func validSet(set map[string]bool) error {
@@ -96,13 +89,10 @@ func (n *Node) SetAccountFeatures(ctx context.Context, accountID string, set map
 	if err := validSet(set); err != nil {
 		return err
 	}
-	key := prefsPrefix + accountID
-	raw, _ := json.Marshal(accountPrefs{Features: cleanSet(set)})
-	if err := n.db.SetSetting(ctx, key, string(raw)); err != nil {
-		return err
-	}
-	n.events.Publish("settings.features", nil)
-	return n.mesh.Records.Capture(ctx, "setting", key)
+	return n.updatePrefs(ctx, accountID, func(p *accountPrefs) error {
+		p.Features = cleanSet(set)
+		return nil
+	})
 }
 
 // dropPrefs removes the record of an account that is gone.
@@ -303,7 +293,10 @@ func StoreFeaturesOffline(ctx context.Context, dbPath string, advanced bool) err
 	var owner string
 	err = db.QueryRowContext(ctx, `SELECT id FROM accounts WHERE role = 'owner' ORDER BY created_at LIMIT 1`).Scan(&owner)
 	if err == nil {
-		raw, _ := json.Marshal(accountPrefs{Features: features.Preset(advanced)})
+		src, _ := db.Setting(ctx, prefsPrefix+owner)
+		p := parsePrefs(src)
+		p.Features = features.Preset(advanced)
+		raw, _ := json.Marshal(p)
 		return db.SetSetting(ctx, prefsPrefix+owner, string(raw))
 	}
 	choice := "basic"

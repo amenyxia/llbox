@@ -48,7 +48,7 @@ export const setTarget = (id: string) => {
  */
 const LOCAL_ONLY = [
   "/auth", "/setup", "/nodes", "/mesh", "/network", "/accounts", "/roles", "/keys", "/limits", "/usage",
-  "/shares", "/catalogs", "/capabilities", "/gateway", "/routes", "/stats", "/settings/features", "/costs",
+  "/shares", "/catalogs", "/capabilities", "/gateway", "/routes", "/stats", "/settings/features", "/costs", "/me",
 ];
 const isLocalOnly = (path: string) => LOCAL_ONLY.some((p) => path === p || path.startsWith(p + "/") || path.startsWith(p + "?"));
 
@@ -66,7 +66,7 @@ export function setUnauthorizedHandler(fn: () => void) {
 export async function request<T = unknown>(
   method: string,
   path: string,
-  opts: { body?: unknown; query?: Query; signal?: AbortSignal; raw?: boolean } = {},
+  opts: { body?: unknown; query?: Query; signal?: AbortSignal; raw?: boolean; keepalive?: boolean } = {},
 ): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" };
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
@@ -77,6 +77,7 @@ export async function request<T = unknown>(
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
     credentials: "same-origin",
     signal: opts.signal,
+    keepalive: opts.keepalive,
   });
   if (opts.raw && res.ok) return (await res.text()) as T;
   const text = await res.text();
@@ -100,7 +101,7 @@ export const api = {
   get: <T = unknown>(path: string, query?: Query, signal?: AbortSignal) => request<T>("GET", path, { query, signal }),
   post: <T = unknown>(path: string, body?: unknown, query?: Query) => request<T>("POST", path, { body, query }),
   put: <T = unknown>(path: string, body?: unknown, query?: Query) => request<T>("PUT", path, { body, query }),
-  patch: <T = unknown>(path: string, body?: unknown) => request<T>("PATCH", path, { body }),
+  patch: <T = unknown>(path: string, body?: unknown, keepalive?: boolean) => request<T>("PATCH", path, { body, keepalive }),
   del: <T = unknown>(path: string) => request<T>("DELETE", path),
   text: (path: string, query?: Query) => request<string>("GET", path, { query, raw: true }),
 };
