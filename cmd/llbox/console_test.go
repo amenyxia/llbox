@@ -89,7 +89,7 @@ func TestConsoleStatusUIAndLink(t *testing.T) {
 	}
 
 	code, out, errs = exec("link", "invite", "--data-dir", dir)
-	if code != 0 || !strings.Contains(out, "llbox-pair:") || !strings.Contains(out, "llbox link join llbox-pair:") {
+	if code != 0 || !strings.Contains(out, "llbox-pair:") || !strings.Contains(out, "llbox join llbox-pair:") {
 		t.Fatalf("invite: %d %s %s", code, out, errs)
 	}
 	if code, out, _ := exec("link", "list", "--data-dir", dir); code != 0 || !strings.Contains(out, "No linked computers") {

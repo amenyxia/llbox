@@ -33,6 +33,9 @@ type fakeMesh struct {
 	encErr      error
 	encSet      map[string]string // peer id -> mode
 	prefixes    []string          // id=prefix
+	replaceErr  error
+	replaced    string // id of the computer a replacement code was made for
+	backupErr   error
 }
 
 func (f *fakeMesh) SetEncryption(_ context.Context, id, mode string, confirm bool) error {
@@ -71,6 +74,18 @@ func (f *fakeMesh) Join(_ context.Context, code string) (any, error) {
 	defer f.mu.Unlock()
 	f.joined = code
 	return map[string]string{"id": "npeer"}, f.joinErr
+}
+func (f *fakeMesh) Replace(_ context.Context, acct, id string, without bool) (ReplaceCode, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.replaced = id
+	if without {
+		f.replaced += "|without"
+	}
+	return ReplaceCode{Code: "llbox-pair:rep", Expires: time.Unix(100, 0), Name: "old"}, f.replaceErr
+}
+func (f *fakeMesh) Backup(_ context.Context, id string) (BackupFile, error) {
+	return BackupFile{Name: "old pc", Data: []byte("gz"), At: time.Unix(1700000000, 0)}, f.backupErr
 }
 func (f *fakeMesh) Remove(_ context.Context, id string) error {
 	f.mu.Lock()
@@ -441,11 +456,73 @@ func TestMeshInviteWorkerOptions(t *testing.T) {
 	if fm.invitedOpts.Address != "https://vps.example.com" {
 		t.Errorf("url: %+v", fm.invitedOpts)
 	}
-	// Worker-only fields on a member code are an error.
-	if r := owner.post("/api/v2/mesh/invite", `{"name":"x"}`); r.Status != 400 {
-		t.Errorf("member code with a name: %d %s", r.Status, r.Body)
+	// A member code takes the same options, and the web interface mode.
+	if r := owner.post("/api/v2/mesh/invite", `{"name":"desk","ui":"local","port":9001}`); r.Status != 200 {
+		t.Errorf("member code with options: %d %s", r.Status, r.Body)
+	}
+	if o := fm.invitedOpts; o.Worker || o.Name != "desk" || o.Ui != "local" || o.Port != 9001 {
+		t.Errorf("member options: %+v", o)
+	}
+	var inv struct {
+		Command string `json:"command"`
+	}
+	owner.post("/api/v2/mesh/invite", `{}`).decode(t, &inv)
+	if inv.Command != "llbox join llbox-pair:abc" {
+		t.Errorf("the line to run: %q", inv.Command)
+	}
+	if r := owner.post("/api/v2/mesh/invite", `{"ui":"sideways"}`); r.Status != 400 {
+		t.Errorf("bad ui mode: %d %s", r.Status, r.Body)
+	}
+	if r := owner.post("/api/v2/mesh/invite", `{"worker":true,"ui":"on"}`); r.Status != 400 {
+		t.Errorf("a worker with a web interface: %d %s", r.Status, r.Body)
 	}
 	if r := owner.post("/api/v2/mesh/invite", `{"worker":true,"address":"bad address/"}`); r.Status != 400 {
 		t.Errorf("bad address: %d %s", r.Status, r.Body)
+	}
+}
+
+func TestMeshReplaceAndBackupRoutes(t *testing.T) {
+	h, fm := meshHarness(t)
+	owner := h.seedLogin("owner1", "owner")
+	viewer := h.seedLogin("viewer1", "viewer")
+	if r := viewer.post("/api/v2/mesh/peers/n2/replace", `{}`); r.Status != 403 {
+		t.Errorf("replace as a viewer: %d", r.Status)
+	}
+	if r := viewer.get("/api/v2/mesh/peers/n2/backup"); r.Status != 403 {
+		t.Errorf("download as a viewer: %d", r.Status)
+	}
+	var out struct{ Command string }
+	r := owner.post("/api/v2/mesh/peers/n2/replace", `{"without_restore":true}`)
+	if r.Status != 200 {
+		t.Fatalf("replace: %d %s", r.Status, r.Body)
+	}
+	r.decode(t, &out)
+	if fm.replaced != "n2|without" || out.Command != "llbox join llbox-pair:rep" {
+		t.Errorf("replaced %q, line %q", fm.replaced, out.Command)
+	}
+	for _, c := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{mesh.ErrStillOnline, 409, "still_online"},
+		{mesh.ErrNoBackup, 409, "no_backup"},
+		{mesh.ErrUnknownPeer, 404, "not_found"},
+	} {
+		fm.replaceErr = c.err
+		if r := owner.post("/api/v2/mesh/peers/n2/replace", `{}`); r.Status != c.status || r.errCode() != c.code {
+			t.Errorf("%v: %d %s", c.err, r.Status, r.Body)
+		}
+	}
+	d := owner.get("/api/v2/mesh/peers/n2/backup")
+	if d.Status != 200 || string(d.Body) != "gz" {
+		t.Fatalf("download: %d %q", d.Status, d.Body)
+	}
+	if cd := d.Header.Get("Content-Disposition"); !strings.Contains(cd, `filename="llbox-backup-old_pc-20231114-2213.json.gz"`) {
+		t.Errorf("file name: %q", cd)
+	}
+	fm.backupErr = mesh.ErrNoBackup
+	if r := owner.get("/api/v2/mesh/peers/n2/backup"); r.Status != 404 || r.errCode() != "no_backup" {
+		t.Errorf("no backup: %d %s", r.Status, r.Body)
 	}
 }

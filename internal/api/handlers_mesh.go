@@ -24,6 +24,11 @@ type Mesh interface {
 	// Invite makes a pairing code for a member or a worker (see InviteOpts).
 	Invite(ctx context.Context, accountID string, o mesh.InviteOpts) (code string, expires time.Time, err error)
 	Join(ctx context.Context, code string) (any, error)
+	// Replace makes a code for a computer that takes over from the offline
+	// computer id (mesh.ErrStillOnline, mesh.ErrNoBackup, mesh.ErrUnknownPeer).
+	Replace(ctx context.Context, accountID, id string, withoutRestore bool) (ReplaceCode, error)
+	// Backup returns the bundle of a computer for download.
+	Backup(ctx context.Context, id string) (BackupFile, error)
 	Remove(ctx context.Context, id string) error
 	// Addresses are the addresses other computers use for this one.
 	Addresses() []string
@@ -42,6 +47,21 @@ type Mesh interface {
 	Forward(w http.ResponseWriter, r *http.Request, node, rest string, p *auth.Principal)
 }
 
+// ReplaceCode is a code for a computer that replaces another.
+type ReplaceCode struct {
+	Code    string
+	Expires time.Time
+	Name    string // the computer being replaced
+	Worker  bool
+}
+
+// BackupFile is a bundle for download.
+type BackupFile struct {
+	Name string
+	Data []byte
+	At   time.Time
+}
+
 func (a *API) meshRoutes() {
 	if a.d.NetPublicURL != nil && a.d.SetNetPublicURL != nil {
 		a.handle("GET /api/v2/network/public-url", "network.public_url", auth.SystemRead, a.getPublicURL)
@@ -54,6 +74,8 @@ func (a *API) meshRoutes() {
 	a.handle("POST /api/v2/mesh/invite", "mesh.invite", auth.MeshManage, a.meshInvite)
 	a.handle("POST /api/v2/mesh/join", "mesh.join", auth.MeshManage, a.meshJoin)
 	a.handle("DELETE /api/v2/mesh/peers/{id}", "mesh.remove", auth.MeshManage, a.meshRemove)
+	a.handle("POST /api/v2/mesh/peers/{id}/replace", "mesh.replace", auth.MeshManage, a.meshReplace)
+	a.handle("GET /api/v2/mesh/peers/{id}/backup", "mesh.backup", auth.MeshManage, a.meshBackup)
 	a.handle("GET /api/v2/mesh/addresses", "mesh.addresses", auth.SystemRead, a.meshAddresses)
 	a.handle("GET /api/v2/mesh/address-suggestions", "mesh.address_suggestions", auth.MeshManage, a.meshAddressSuggestions)
 	a.handle("PUT /api/v2/mesh/peers/{id}/addresses", "mesh.pin", auth.MeshManage, a.meshPin)
@@ -83,21 +105,32 @@ func (a *API) meshStatus(w http.ResponseWriter, r *http.Request, _ *auth.Princip
 func (a *API) meshInvite(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
 	var in struct {
 		Worker bool `json:"worker"`
-		// For a worker: what to call it, the address your computers use to
-		// reach it ("" = the address it connects from) and its llbox port.
+		// What to call the new computer, the address your computers use to
+		// reach it ("" = the address it connects from, for a worker) and its
+		// llbox port. All optional.
 		Name    string `json:"name"`
 		Address string `json:"address"`
 		Port    int    `json:"port"`
+		// A member's web interface on the new computer: on, local or off
+		// (default: what this computer has).
+		UI string `json:"ui"`
 	}
 	if r.ContentLength != 0 && httpx.DecodeJSON(w, r, &in, 4<<10) != nil {
 		return
 	}
-	o := mesh.InviteOpts{Worker: in.Worker, Name: in.Name, Port: in.Port}
-	if !in.Worker && (in.Name != "" || in.Address != "" || in.Port != 0) {
-		httpx.WriteError(w, http.StatusBadRequest, "invalid", "a name, address and port only apply to a worker")
+	o := mesh.InviteOpts{Worker: in.Worker, Name: in.Name, Port: in.Port, Ui: in.UI}
+	if in.Worker && in.UI != "" && in.UI != config.UIOff {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid", "a worker never has a web interface")
 		return
 	}
-	if in.Worker && strings.TrimSpace(in.Address) != "" {
+	if !in.Worker && o.Ui == "" && a.d.UIMode != nil {
+		o.Ui = a.d.UIMode()
+	}
+	if o.Ui != "" && !mesh.ValidUI(o.Ui) {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid", "the web interface can be on, local (only on that computer) or off")
+		return
+	}
+	if strings.TrimSpace(in.Address) != "" {
 		port := in.Port
 		if port == 0 {
 			port = mesh.DefaultWorkerPort
@@ -119,14 +152,77 @@ func (a *API) meshInvite(w http.ResponseWriter, r *http.Request, p *auth.Princip
 	} else {
 		httpx.SetSummary(r, "created a pairing code")
 	}
-	out := map[string]any{"code": code, "expires_at": exp, "worker": in.Worker}
-	if in.Worker {
-		if ws, ok := mesh.CodeWorkerSetup(code); ok {
-			out["name"], out["port"], out["address"] = ws.Name, ws.Port, ws.Address
-		}
-		out["command"] = "llbox worker " + code
+	httpx.WriteJSON(w, http.StatusOK, codeAnswer(code, exp))
+}
+
+// codeAnswer describes a new pairing code: the code, when it expires, what
+// the new computer will be set up as, and the one line to run on it.
+func codeAnswer(code string, exp time.Time) map[string]any {
+	out := map[string]any{"code": code, "expires_at": exp, "command": "llbox join " + code}
+	if cs, err := mesh.ParseCode(code); err == nil {
+		out["worker"], out["name"], out["port"], out["address"], out["ui"] = cs.Worker, cs.Name, cs.Port, cs.Address, cs.Ui
+		out["replace"] = cs.Replace != ""
 	}
-	httpx.WriteJSON(w, http.StatusOK, out)
+	return out
+}
+
+// meshReplace makes a code for a computer that takes over from an offline one.
+func (a *API) meshReplace(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
+	var in struct {
+		WithoutRestore bool `json:"without_restore"`
+	}
+	if r.ContentLength != 0 && httpx.DecodeJSON(w, r, &in, 1<<10) != nil {
+		return
+	}
+	id := r.PathValue("id")
+	rc, err := a.d.Mesh.Replace(r.Context(), p.AccountID, id, in.WithoutRestore)
+	switch {
+	case err == nil:
+	case errors.Is(err, mesh.ErrUnknownPeer):
+		httpx.WriteError(w, http.StatusNotFound, "not_found", "no such computer (or it was already removed)")
+		return
+	case errors.Is(err, mesh.ErrStillOnline):
+		httpx.WriteError(w, http.StatusConflict, "still_online", "That computer is still online: remove it first, or wait until it is really gone.")
+		return
+	case errors.Is(err, mesh.ErrNoBackup):
+		httpx.WriteError(w, http.StatusConflict, "no_backup", "No backup of that computer is kept. You can replace it without restoring: the new computer takes over its name and prefix and starts empty.")
+		return
+	default:
+		httpx.WriteError(w, http.StatusConflict, "not_ready", err.Error())
+		return
+	}
+	httpx.SetSummary(r, "created a code to replace "+rc.Name)
+	httpx.WriteJSON(w, http.StatusOK, codeAnswer(rc.Code, rc.Expires))
+}
+
+// meshBackup downloads a computer's backup bundle.
+func (a *API) meshBackup(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	f, err := a.d.Mesh.Backup(r.Context(), r.PathValue("id"))
+	switch {
+	case err == nil:
+	case errors.Is(err, mesh.ErrUnknownPeer):
+		httpx.WriteError(w, http.StatusNotFound, "not_found", "no such computer")
+		return
+	case errors.Is(err, mesh.ErrNoBackup):
+		httpx.WriteError(w, http.StatusNotFound, "no_backup", "No backup of that computer is kept yet.")
+		return
+	default:
+		a.internal(w, err)
+		return
+	}
+	name := strings.Map(func(r rune) rune {
+		if r == '-' || r == '_' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' {
+			return r
+		}
+		return '_'
+	}, f.Name)
+	httpx.SetSummary(r, "downloaded the backup of "+f.Name)
+	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("Content-Disposition", `attachment; filename="llbox-backup-`+name+"-"+f.At.UTC().Format("20060102-1504")+`.json.gz"`)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Length", strconv.Itoa(len(f.Data)))
+	extendWrite(w, time.Minute)
+	w.Write(f.Data)
 }
 
 func (a *API) meshJoin(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
@@ -140,6 +236,7 @@ func (a *API) meshJoin(w http.ResponseWriter, r *http.Request, p *auth.Principal
 	if httpx.DecodeJSON(w, r, &in, 8<<10) != nil {
 		return
 	}
+	extendWrite(w, 3*time.Minute) // fetching and applying a backup can take a while
 	res, err := a.d.Mesh.Join(r.Context(), in.Code)
 	if err != nil {
 		var re *mesh.RemoteError

@@ -59,6 +59,9 @@ type Peer struct {
 	ReverseIn  bool   `json:"reverse_in"`
 	ReverseOut bool   `json:"reverse_out"`
 	Via        string `json:"via,omitempty"`
+	// Backup describes the backup of this computer that is kept here (nil: none
+	// yet). Filled in for display (backup.go).
+	Backup *BackupMeta `json:"backup,omitempty"`
 	// Relay is the member this node reaches it through when it has no link
 	// of its own to it (or reached it through last): "relay" is then its Via.
 	Relay string `json:"relay,omitempty"`
@@ -454,6 +457,11 @@ func (m *Mesh) takeWorkerSelf(ctx context.Context, p *Peer, recs []Record) {
 		var pr peerRecord
 		if r.ID != p.ID || json.Unmarshal(r.Data, &pr) != nil || pr.PublicKey != p.PublicKey {
 			continue
+		}
+		// The member may have changed the worker's prefix since this sync
+		// began: build on the entry as it is now.
+		if cur, err := m.Peer(ctx, p.ID); err == nil {
+			p = cur
 		}
 		name := sanitizeName(pr.Name, p.Name)
 		if name != p.Name && m.nameTaken(ctx, name, p.ID) {

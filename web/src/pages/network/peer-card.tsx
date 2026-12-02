@@ -16,6 +16,7 @@ import { AddressesDialog } from "./addresses-dialog";
 import { AddressList } from "./address-list";
 import { EncryptionSetting, EncryptionState, ReceiverEncryptionSetting } from "./encryption-setting";
 import { PrefixSetting } from "./prefix-setting";
+import { BackupLine, ReplaceButton } from "./backup";
 import { ComputerCostRow } from "@/components/computer-cost";
 import { useSystem } from "@/lib/queries";
 import { hostOf, isOnline, type Descriptor, type MeshStatus, type Peer } from "./types";
@@ -75,6 +76,7 @@ export function SelfCard({ st, canManage }: { st: MeshStatus; canManage: boolean
         </div>
       </dl>
       <ComputerCostRow id={st.id} name={st.name || "this computer"} />
+      <BackupLine id={st.id} backup={st.backup} canManage={canManage} self />
       <AddressesDialog open={editing} onOpenChange={setEditing} current={addresses} />
     </Card>
   );
@@ -150,6 +152,7 @@ export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: 
                 </Button>
               </a>
             ) : null}
+            {canManage && !online ? <ReplaceButton peer={peer} /> : null}
             {canManage ? (
               <Confirm
                 trigger={
@@ -174,6 +177,7 @@ export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: 
         </div>
       ) : null}
       {removed ? null : <ComputerCostRow id={peer.id} name={peer.name} />}
+      {removed ? null : <BackupLine id={peer.id} backup={peer.backup} canManage={canManage} />}
       {d && !removed ? (
         <div className="mt-3 space-y-3 border-t border-line pt-3 text-[13px]">
           {!online && peer.descriptor_at ? (

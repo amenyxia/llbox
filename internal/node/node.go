@@ -86,6 +86,12 @@ type Node struct {
 	remote    *catalog.Remote
 	library   *library.Store
 
+	// Backups (backup.go): when to look, what time it is, and how an engine
+	// is reinstalled. Tests replace them.
+	backupEvery time.Duration
+	backupNow   func() time.Time
+	installFn   startInstallFn
+
 	mesh       *mesh.Mesh
 	meshRemote *meshRemote
 	meshOnce   sync.Once
@@ -331,7 +337,8 @@ func (n *Node) Start(ctx context.Context) error {
 	n.wg.Add(2)
 	go func() { defer n.wg.Done(); n.remote.Run(ctx) }()
 	go func() { defer n.wg.Done(); n.mesh.Run(ctx) }()
-	n.wg.Add(6)
+	n.wg.Add(7)
+	go func() { defer n.wg.Done(); n.backupLoop(ctx) }()
 	go func() { defer n.wg.Done(); n.rollupLoop(ctx) }()
 	go func() { defer n.wg.Done(); n.meter.Run(ctx) }()
 	go func() { defer n.wg.Done(); n.history.Run(ctx) }()

@@ -377,7 +377,19 @@ CREATE TABLE mesh_pairing (
     worker      INTEGER NOT NULL DEFAULT 0,  -- 1: the code adds a worker, not a member
     name        TEXT NOT NULL DEFAULT '',    -- the name the owner chose for the worker
     address     TEXT NOT NULL DEFAULT '',    -- where the members reach the worker ('' = the address it joins from)
-    port        INTEGER NOT NULL DEFAULT 0   -- the worker's llbox port, used with the address it joins from
+    port        INTEGER NOT NULL DEFAULT 0,  -- the new computer's llbox port, used with the address it joins from
+    ui          TEXT NOT NULL DEFAULT '',    -- a member's web interface mode (on | local | off; '' = its own default)
+    replace     TEXT NOT NULL DEFAULT '',    -- the node id this code replaces ('' = a new computer)
+    no_restore  INTEGER NOT NULL DEFAULT 0   -- 1: a replacement takes over the name and prefix only, not the old backup
+);
+
+-- Which new computer took over from which old one (kept by the member that
+-- made the code). A replacement worker may fetch its predecessor's backup
+-- from this member for a day; nothing else gives a worker a backup.
+CREATE TABLE mesh_replaced (
+    new_id TEXT PRIMARY KEY,
+    old_id TEXT NOT NULL,
+    at     INTEGER NOT NULL
 );
 
 -- How this node reaches each peer. Node-local: never replicated (links are

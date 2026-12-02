@@ -45,7 +45,7 @@ func shortDir(t *testing.T) string {
 	return filepath.Join(d, "w")
 }
 
-var workerLineRE = regexp.MustCompile(`llbox worker (llbox-pair:\S+)`)
+var workerLineRE = regexp.MustCompile(`llbox join (llbox-pair:\S+)`)
 
 // workerCode makes a worker code on the member at dir.
 func workerCode(t *testing.T, dir string, extra ...string) string {
@@ -79,13 +79,13 @@ func (w *runningWorker) stop(t *testing.T) {
 	}
 }
 
-func startWorkerCommand(t *testing.T, code string, o workerOptions) *runningWorker {
+func startWorkerCommand(t *testing.T, code string, o joinOptions) *runningWorker {
 	t.Helper()
 	w := &runningWorker{dir: o.DataDir, out: &lockedBuf{}, done: make(chan error, 1)}
 	ctx, cancel := context.WithCancel(context.Background())
 	w.cancel = cancel
 	o.Code, o.Foreground, o.WaitFor = code, true, 30*time.Second
-	go func() { w.done <- runWorker(ctx, w.out, w.out, o) }()
+	go func() { w.done <- runJoin(ctx, w.out, w.out, o) }()
 	t.Cleanup(cancel)
 	return w
 }
@@ -109,12 +109,12 @@ func (w *runningWorker) waitFor(t *testing.T, text string) {
 
 // `llbox worker <code> --foreground` against a real member node: the worker
 // configures itself, links and shows up as an online worker.
-func TestWorkerCommandForeground(t *testing.T) {
+func TestJoinWorkerForeground(t *testing.T) {
 	member := startNodeNamed(t, "alpha", "self")
 	port := freePort(t)
 	code := workerCode(t, member, "--name", "vps", "--port", port)
 
-	w := startWorkerCommand(t, code, workerOptions{DataDir: shortDir(t), Yes: true})
+	w := startWorkerCommand(t, code, joinOptions{DataDir: shortDir(t), Yes: true})
 	w.waitFor(t, "Linked: this computer is now a worker for alpha")
 	if strings.Contains(w.out.String(), "One problem") {
 		t.Fatalf("a reachable worker was reported unreachable:\n%s", w.out.String())
@@ -157,13 +157,13 @@ func TestWorkerCommandForeground(t *testing.T) {
 	}
 
 	// Already linked: refused, with where to look.
-	err = runWorker(context.Background(), &bytes.Buffer{}, &bytes.Buffer{}, workerOptions{Code: workerCode(t, member), DataDir: w.dir, Foreground: true, Yes: true})
+	err = runJoin(context.Background(), &bytes.Buffer{}, &bytes.Buffer{}, joinOptions{Code: workerCode(t, member), DataDir: w.dir, Foreground: true, Yes: true})
 	if err == nil || !strings.Contains(err.Error(), "already linked to alpha") || !strings.Contains(err.Error(), "llbox status") || !strings.Contains(err.Error(), "llbox link remove") {
 		t.Fatalf("second run: %v", err)
 	}
 	w.stop(t)
 	// Not running any more: still refused (from its database).
-	err = runWorker(context.Background(), &bytes.Buffer{}, &bytes.Buffer{}, workerOptions{Code: workerCode(t, member), DataDir: w.dir, Foreground: true, Yes: true})
+	err = runJoin(context.Background(), &bytes.Buffer{}, &bytes.Buffer{}, joinOptions{Code: workerCode(t, member), DataDir: w.dir, Foreground: true, Yes: true})
 	if err == nil || !strings.Contains(err.Error(), "already linked to alpha") {
 		t.Fatalf("run after stopping: %v", err)
 	}
@@ -171,10 +171,10 @@ func TestWorkerCommandForeground(t *testing.T) {
 
 // A worker the members can't reach is still paired: it keeps a connection
 // open to them, and says so (and that opening the port is faster).
-func TestWorkerCommandUnreachable(t *testing.T) {
+func TestJoinWorkerUnreachable(t *testing.T) {
 	member := startNodeNamed(t, "alpha", "self")
 	code := workerCode(t, member, "--name", "far", "--port", freePort(t), "--address", "http://127.0.0.1:1")
-	w := startWorkerCommand(t, code, workerOptions{DataDir: shortDir(t), Yes: true})
+	w := startWorkerCommand(t, code, joinOptions{DataDir: shortDir(t), Yes: true})
 	w.waitFor(t, "keeps a connection open to them instead")
 	out := w.out.String()
 	for _, s := range []string{"Linked: this computer is now a worker for alpha", "Your computers can't reach this worker directly", "opening port 1 is faster"} {
@@ -191,20 +191,15 @@ func TestWorkerCommandUnreachable(t *testing.T) {
 	w.stop(t)
 }
 
-func TestWorkerCommandChecksTheCodeAndExistingSettings(t *testing.T) {
+func TestJoinWorkerChecksTheCodeAndExistingSettings(t *testing.T) {
 	member := startNodeNamed(t, "alpha", "self")
 	ctx := context.Background()
 	var out bytes.Buffer
-	// Not a worker code, not a code.
-	if err := runWorker(ctx, &out, &out, workerOptions{Code: "garbage", DataDir: shortDir(t), Foreground: true, Yes: true}); err == nil {
+	// Not a code.
+	if err := runJoin(ctx, &out, &out, joinOptions{Code: "garbage", DataDir: shortDir(t), Foreground: true, Yes: true}); err == nil {
 		t.Fatal("garbage accepted")
 	}
-	_, mout, _ := exec("link", "invite", "--data-dir", member)
-	mcode := regexp.MustCompile(`llbox-pair:\S+`).FindString(mout)
-	if err := runWorker(ctx, &out, &out, workerOptions{Code: mcode, DataDir: shortDir(t), Foreground: true, Yes: true}); err == nil || !strings.Contains(err.Error(), "not a worker") {
-		t.Fatalf("a member code: %v", err)
-	}
-	if code, _, errs := exec("worker", "--data-dir", shortDir(t)); code != 2 || !strings.Contains(errs, "usage: llbox worker <code>") {
+	if code, _, errs := exec("join", "--data-dir", shortDir(t)); code != 2 || !strings.Contains(errs, "usage: llbox join <code>") {
 		t.Fatalf("no code: %d %s", code, errs)
 	}
 
@@ -217,7 +212,7 @@ func TestWorkerCommandChecksTheCodeAndExistingSettings(t *testing.T) {
 	wcode := workerCode(t, member, "--name", "vps", "--port", freePort(t))
 	var asked string
 	out.Reset()
-	err := runWorker(ctx, &out, &out, workerOptions{Code: wcode, DataDir: dir, Foreground: true, Interactive: true,
+	err := runJoin(ctx, &out, &out, joinOptions{Code: wcode, DataDir: dir, Foreground: true, Interactive: true,
 		Confirm: func(q string) bool { asked = q; return false }})
 	if err == nil || !strings.Contains(err.Error(), "cancelled") || asked == "" {
 		t.Fatalf("declined: %v (asked %q)", err, asked)
@@ -231,7 +226,7 @@ func TestWorkerCommandChecksTheCodeAndExistingSettings(t *testing.T) {
 		t.Fatalf("config changed after saying no:\n%s", b)
 	}
 	// Yes: changed, comments kept, and it joins.
-	w := startWorkerCommand(t, wcode, workerOptions{DataDir: dir, Interactive: true, Confirm: func(string) bool { return true }})
+	w := startWorkerCommand(t, wcode, joinOptions{DataDir: dir, Interactive: true, Confirm: func(string) bool { return true }})
 	w.waitFor(t, "Linked: this computer is now a worker for alpha")
 	if b, _ := os.ReadFile(cfg); !strings.Contains(string(b), "# mine") || !strings.Contains(string(b), "name: vps") {
 		t.Fatalf("config after yes:\n%s", b)
@@ -241,7 +236,7 @@ func TestWorkerCommandChecksTheCodeAndExistingSettings(t *testing.T) {
 
 // Without --foreground it installs the service (never for real in a test) and
 // joins through the node that service runs.
-func TestWorkerCommandInstallsAService(t *testing.T) {
+func TestJoinWorkerInstallsAService(t *testing.T) {
 	member := startNodeNamed(t, "alpha", "self")
 	dir := shortDir(t)
 	var got svc.InstallOptions
@@ -268,7 +263,7 @@ func TestWorkerCommandInstallsAService(t *testing.T) {
 		}
 	})
 	var out lockedBuf
-	err := runWorker(context.Background(), &out, &out, workerOptions{Code: workerCode(t, member, "--port", freePort(t)), DataDir: dir, Yes: true, WaitFor: 30 * time.Second})
+	err := runJoin(context.Background(), &out, &out, joinOptions{Code: workerCode(t, member, "--port", freePort(t)), DataDir: dir, Yes: true, WaitFor: 30 * time.Second})
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
@@ -280,7 +275,7 @@ func TestWorkerCommandInstallsAService(t *testing.T) {
 	}
 	// An already installed service is explained, not clobbered.
 	installService = func(svc.InstallOptions) (*svc.Result, error) { return nil, svc.ErrAlreadyInstalled }
-	err = runWorker(context.Background(), &out, &out, workerOptions{Code: workerCode(t, member), DataDir: shortDir(t), Yes: true})
+	err = runJoin(context.Background(), &out, &out, joinOptions{Code: workerCode(t, member), DataDir: shortDir(t), Yes: true})
 	if err == nil || !strings.Contains(err.Error(), "already installed as a service") {
 		t.Fatalf("already installed: %v", err)
 	}

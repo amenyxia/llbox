@@ -617,7 +617,7 @@ func TestCallRejectsForgedResponses(t *testing.T) {
 		w.Write(make([]byte, maxControlBody+10))
 	}))
 	defer big.Close()
-	if _, err := me.m.Call(ctx, &Peer{ID: real.ID, URL: big.URL, PublicKey: real.PublicKey()}, "GET", "/mesh/sync", "", nil); err == nil || !strings.Contains(err.Error(), "too large") {
+	if _, err := me.m.Call(ctx, &Peer{ID: real.ID, URL: big.URL, PublicKey: real.PublicKey()}, "POST", "/mesh/poke", "", []byte("{}")); err == nil || !strings.Contains(err.Error(), "too large") {
 		t.Errorf("oversized: %v", err)
 	}
 	// Non-2xx surfaces as RemoteError with the envelope's message.

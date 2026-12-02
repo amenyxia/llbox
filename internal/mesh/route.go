@@ -354,11 +354,17 @@ func (m *Mesh) callWire(w wire, p, relay *Peer, method, path, onBehalf string, b
 		return nil, true, err
 	}
 	defer resp.Body.Close()
-	data, err = io.ReadAll(io.LimitReader(resp.Body, maxControlBody+1))
+	// Sync and backup answers can carry a whole backup (up to 20 MB); nothing
+	// else a computer sends is more than a few MB.
+	limit := maxControlBody
+	if strings.HasPrefix(path, "/mesh/sync") || strings.HasPrefix(path, "/mesh/backup") {
+		limit = maxSyncBody
+	}
+	data, err = io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	if err != nil {
 		return nil, true, err
 	}
-	if len(data) > maxControlBody {
+	if len(data) > limit {
 		return nil, true, errors.New("peer response too large")
 	}
 	if resp.StatusCode/100 != 2 {

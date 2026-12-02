@@ -13,6 +13,8 @@ export type Descriptor = {
   ram: number;
   in_flight: number;
 };
+/** The backup of a computer that this computer holds (when it was made, how big, whether it was too big to keep). */
+export type Backup = { at: number; size: number; too_big?: boolean; hash?: string };
 export type Peer = {
   id: string;
   name: string;
@@ -50,6 +52,8 @@ export type Peer = {
   descriptor?: Descriptor;
   /** When this computer last received that description (Unix ms). It is kept while the computer is offline. */
   descriptor_at?: number;
+  /** The backup of this computer that is kept here. */
+  backup?: Backup;
 };
 export type MeshStatus = {
   id: string;
@@ -60,6 +64,8 @@ export type MeshStatus = {
   /** This computer's model prefix; empty until it is linked to another. */
   prefix?: string;
   revoked?: boolean;
+  /** The backup this computer last made of itself. */
+  backup?: Backup;
   self: Descriptor;
   peers: Peer[] | null;
 };

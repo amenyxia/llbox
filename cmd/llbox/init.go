@@ -319,6 +319,8 @@ func runInit(in io.Reader, out io.Writer, interactive bool, dataDir string, o in
 	applyFeatures(out, dataDir, l, feat)
 	if o.Worker {
 		workerNextSteps(out)
+	} else {
+		memberNextSteps(out)
 	}
 
 	// A running node: the web access mode applies at once; the rest needs a restart.
@@ -391,9 +393,20 @@ func workerNextSteps(out io.Writer) {
 	fmt.Fprint(out, `
 This computer is set up as a worker. Next:
   1. On one of your own computers, run:   llbox link invite --worker
-  2. Here, run the command it prints:      llbox link join <code>
+  2. Here, run the line it prints:         llbox join <code>
+     (if llbox is already running here:    llbox link join <code>)
 
 A worker gets the list of your computers and nothing else: no accounts, no keys, no web interface.
+`)
+}
+
+// memberNextSteps is what to do to link more computers.
+func memberNextSteps(out io.Writer) {
+	fmt.Fprint(out, `
+To add another computer (or a worker, like a rented server), make a line on this one:
+  llbox link invite            (or the web interface: Network -> Link a computer)
+and run it on the new machine:  llbox join <code>
+Computers keep a backup of each other's settings, so a dead one can be replaced: llbox link replace <computer>.
 `)
 }
 

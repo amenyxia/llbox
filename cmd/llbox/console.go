@@ -168,6 +168,8 @@ type linkedPeer struct {
 	// computer it is reached through when it has no link of its own.
 	Via   string `json:"via,omitempty"`
 	Relay string `json:"relay,omitempty"`
+	// Backup says when this computer's backup was made ("" = none yet).
+	Backup string `json:"backup,omitempty"`
 }
 
 type runningTask struct {
@@ -230,6 +232,11 @@ func (c *console) status() (*statusReport, error) {
 			LastSeen       *int64   `json:"last_seen"`
 			Via            string   `json:"via"`
 			Relay          string   `json:"relay"`
+			Backup         *struct {
+				At     int64 `json:"at"`
+				Size   int   `json:"size"`
+				TooBig bool  `json:"too_big"`
+			} `json:"backup"`
 		} `json:"peers"`
 		Self struct {
 			Models []struct {
@@ -262,6 +269,13 @@ func (c *console) status() (*statusReport, error) {
 			continue
 		}
 		lp := linkedPeer{ID: p.ID, Name: p.Name, URL: p.URL, InUse: p.InUse, Pinned: p.Pinned, Worker: p.Role == "worker", Prefix: p.Prefix, Encryption: p.Encryption, Encrypted: p.InUseEncrypted, Via: p.Via, Relay: p.Relay}
+		if b := p.Backup; b != nil {
+			if b.TooBig {
+				lp.Backup = "too big to keep"
+			} else {
+				lp.Backup = ago(time.UnixMilli(b.At)) + " (" + backupSize(b.Size) + ")"
+			}
+		}
 		if p.LastSeen != nil {
 			t := time.UnixMilli(*p.LastSeen)
 			lp.LastSeen = &t
@@ -380,6 +394,17 @@ func printStatus(w io.Writer, r *statusReport) {
 	}
 }
 
+// backupSize is a backup's size in plain units.
+func backupSize(n int) string {
+	switch {
+	case n < 1<<10:
+		return fmt.Sprintf("%d bytes", n)
+	case n < 1<<20:
+		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
+	}
+	return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+}
+
 func ago(t time.Time) string {
 	d := time.Since(t).Round(time.Second)
 	switch {
@@ -397,7 +422,7 @@ func ago(t time.Time) string {
 
 func cmdLink(args []string, stdout, stderr io.Writer) int {
 	usage := func() int {
-		fmt.Fprintln(stderr, "usage: llbox link invite [--worker [--name N] [--address A]] | join <code> | list | remove <computer> | pin <computer> <address>... | pin <computer> --clear | prefix <computer> <prefix> | encryption <computer> auto|always|off | encryption --this-computer required|optional")
+		fmt.Fprintln(stderr, "usage: llbox link invite [--worker] [--name N] [--address A] [--port P] [--ui on|local|off] | replace <computer> [--without-restore] | join <code> | list | remove <computer> | pin <computer> <address>... | pin <computer> --clear | prefix <computer> <prefix> | encryption <computer> auto|always|off | encryption --this-computer required|optional")
 		return 2
 	}
 	if len(args) == 0 {
@@ -408,36 +433,25 @@ func cmdLink(args []string, stdout, stderr io.Writer) int {
 	case "invite":
 		return runConsole("link invite", rest, stderr, func(fs *flag.FlagSet) func(*console) error {
 			worker := fs.Bool("worker", false, "add a worker (a machine you don't fully trust, like a rented server) instead of one of your own computers")
-			name := fs.String("name", "", "worker only: what to call it (default: worker, worker-2, ...)")
-			address := fs.String("address", "", "worker only: the address your computers use to reach it (default: the address it connects from)")
-			port := fs.Int("port", 0, "worker only: the port its llbox listens on (default 8470)")
+			name := fs.String("name", "", "what to call the new computer (default: its own name; a worker: worker, worker-2, ...)")
+			address := fs.String("address", "", "the address your computers use to reach it (default: none for a computer; the address it connects from for a worker)")
+			port := fs.Int("port", 0, "the port its llbox listens on (default: as it is; a worker: 8470)")
+			ui := fs.String("ui", "", "a computer's web interface: on, local (only on that computer) or off (default: as on this computer)")
 			return func(c *console) error {
-				if !*worker && (*name != "" || *address != "" || *port != 0) {
-					return errors.New("--name, --address and --port only apply to a worker (add --worker)")
+				if *worker && *ui != "" && *ui != "off" {
+					return errors.New("a worker never has a web interface; leave out --ui")
 				}
-				var out struct {
-					Code    string    `json:"code"`
-					Expires time.Time `json:"expires_at"`
-					Command string    `json:"command"`
-					Name    string    `json:"name"`
+				if *ui != "" {
+					if _, ok := uiModeWords[*ui]; !ok {
+						return errors.New("--ui is on, local or off")
+					}
 				}
-				req := map[string]any{"worker": *worker}
-				if *worker {
-					req["name"], req["address"], req["port"] = *name, *address, *port
-				}
-				if err := c.do("POST", "/mesh/invite", req, &out); err != nil {
-					return err
-				}
-				if *worker {
-					fmt.Fprintln(stdout, "A worker gets the list of your computers and nothing else: no accounts, keys, settings or data. It can't call your computers, and it has no web interface or gateway.")
-					fmt.Fprintf(stdout, "\nOn the worker (%s), run this one line (valid until %s, works once):\n\n    %s\n", orDefault(out.Name, "a new computer"), out.Expires.Local().Format("15:04"), orDefault(out.Command, "llbox worker "+out.Code))
-					return nil
-				}
-				fmt.Fprintf(stdout, "One-time code (valid until %s):\n\n    %s\n\nOn the other computer, run:\n\n    llbox link join %s\n",
-					out.Expires.Local().Format("15:04"), out.Code, out.Code)
-				return nil
+				req := map[string]any{"worker": *worker, "name": *name, "address": *address, "port": *port, "ui": *ui}
+				return printInvite(c, stdout, "/mesh/invite", req, *worker)
 			}
 		})
+	case "replace":
+		return linkReplace(rest, stdout, stderr)
 	case "join":
 		return linkJoin(rest, stdout, stderr)
 	case "list":
@@ -452,7 +466,7 @@ func cmdLink(args []string, stdout, stderr io.Writer) int {
 					return nil
 				}
 				tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
-				fmt.Fprintln(tw, "NAME\tPREFIX\tSTATE\tREACHED AT\tENCRYPTION")
+				fmt.Fprintln(tw, "NAME\tPREFIX\tSTATE\tREACHED AT\tENCRYPTION\tBACKUP")
 				for _, p := range r.Computers {
 					state := "offline"
 					if p.Online {
@@ -477,7 +491,7 @@ func cmdLink(args []string, stdout, stderr io.Writer) int {
 					if p.Encryption != "" && p.Encryption != "auto" {
 						enc += " (" + p.Encryption + ")"
 					}
-					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", p.Name, orDefault(p.Prefix, "-"), state, at, enc)
+					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, orDefault(p.Prefix, "-"), state, at, enc, orDefault(p.Backup, "none yet"))
 				}
 				return tw.Flush()
 			}
@@ -735,6 +749,75 @@ func cmdAddresses(args []string, stdout, stderr io.Writer) int {
 	})
 }
 
+// invited is the answer to making a code.
+type invited struct {
+	Code    string    `json:"code"`
+	Expires time.Time `json:"expires_at"`
+	Command string    `json:"command"`
+	Name    string    `json:"name"`
+	Worker  bool      `json:"worker"`
+}
+
+// printInvite asks for a code and shows the one line to run on the new machine.
+func printInvite(c *console, stdout io.Writer, path string, req map[string]any, worker bool) error {
+	var out invited
+	if err := c.do("POST", path, req, &out); err != nil {
+		return err
+	}
+	if out.Worker {
+		fmt.Fprintln(stdout, "A worker gets the list of your computers and nothing else: no accounts, keys, settings or data. It can't call your computers, and it has no web interface or gateway.")
+	} else {
+		fmt.Fprintln(stdout, "The new computer will use your accounts, keys and settings.")
+	}
+	fmt.Fprintf(stdout, "\nOn the new machine (%s), run this one line (valid until %s, works once):\n\n    %s\n", orDefault(out.Name, "a new computer"), out.Expires.Local().Format("15:04"), orDefault(out.Command, "llbox join "+out.Code))
+	return nil
+}
+
+// linkReplace makes a code for a computer that takes over from an offline one.
+func linkReplace(args []string, stdout, stderr io.Writer) int {
+	target, flags := splitFirstArg(args)
+	return runConsole("link replace", flags, stderr, func(fs *flag.FlagSet) func(*console) error {
+		without := fs.Bool("without-restore", false, "don't restore its backup: the new computer only takes over the name and prefix")
+		yes := fs.Bool("yes", false, "don't ask for confirmation")
+		return func(c *console) error {
+			if target == "" && fs.NArg() == 1 {
+				target = fs.Arg(0)
+			}
+			if target == "" || fs.NArg() > 1 {
+				return errors.New("usage: llbox link replace <computer> [--without-restore] [--yes]")
+			}
+			r, err := c.status()
+			if err != nil {
+				return err
+			}
+			var found *linkedPeer
+			for i, p := range r.Computers {
+				if p.ID == target || strings.EqualFold(p.Name, target) {
+					found = &r.Computers[i]
+				}
+			}
+			if found == nil {
+				return fmt.Errorf("no linked computer called %q (see `llbox link list`)", target)
+			}
+			if found.Online {
+				return fmt.Errorf("%s is still online. Remove it first, or wait until it is really gone", found.Name)
+			}
+			fmt.Fprintf(stdout, "Replacing %s:\n  - The new computer takes over its name (%s) and its model prefix.\n", found.Name, found.Name)
+			if *without {
+				fmt.Fprintln(stdout, "  - Nothing is restored: it starts empty.")
+			} else {
+				fmt.Fprintln(stdout, "  - Its settings are restored from the last backup: model settings, panel layouts, rules, its engines are installed again, and models download when they are needed.")
+				fmt.Fprintln(stdout, "  - Passwords and tokens are never in a backup: you'll be told what to enter again.")
+			}
+			fmt.Fprintf(stdout, "  - %s can never come back with its old identity (it is removed as soon as the new computer joins).\n", found.Name)
+			if !*yes && !confirm(stdout, "Make the code?") {
+				return errors.New("cancelled")
+			}
+			return printInvite(c, stdout, "/mesh/peers/"+url.PathEscape(found.ID)+"/replace", map[string]any{"without_restore": *without}, found.Worker)
+		}
+	})
+}
+
 func linkJoin(args []string, stdout, stderr io.Writer) int {
 	// Flags may follow the code: `link join <code> --yes`.
 	code, flags := splitFirstArg(args)
@@ -756,14 +839,19 @@ func linkJoin(args []string, stdout, stderr io.Writer) int {
 			if !*yes && !confirm(stdout, "Join now?") {
 				return errors.New("cancelled")
 			}
-			if err := c.do("POST", "/mesh/join", map[string]string{"code": strings.TrimSpace(code)}, nil); err != nil {
+			var res joinAnswer
+			if err := c.do("POST", "/mesh/join", map[string]string{"code": strings.TrimSpace(code)}, &res); err != nil {
 				return err
 			}
 			if worker {
 				fmt.Fprintln(stdout, "Joined as a worker. Manage it from one of your own computers (Network in the web interface), or run `llbox status` here.")
-				return nil
+			} else {
+				fmt.Fprintln(stdout, "Joined. Open the web interface and sign in with an account from the other computer.")
 			}
-			fmt.Fprintln(stdout, "Joined. Open the web interface and sign in with an account from the other computer.")
+			if res.Replace != nil {
+				fmt.Fprintf(stdout, "\nIt took over from %s: same name and model prefix (%s). Restart llbox here to use the old name.\n", res.Replace.Name, orDefault(res.Replace.Prefix, "none"))
+				printRestore(stdout, &res)
+			}
 			return nil
 		}
 	})

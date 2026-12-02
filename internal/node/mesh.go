@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/amenyxia/llbox/internal/api"
 	"github.com/amenyxia/llbox/internal/auth"
 	"github.com/amenyxia/llbox/internal/gateway"
 	"github.com/amenyxia/llbox/internal/httpx"
@@ -699,6 +700,8 @@ type MeshStatus struct {
 	Prefix      string      `json:"prefix"`     // this computer's model prefix ("" until it is linked)
 	Self        Descriptor  `json:"self"`
 	Peers       []mesh.Peer `json:"peers"`
+	// Backup is the backup this computer last published (nil: none yet).
+	Backup *mesh.BackupMeta `json:"backup,omitempty"`
 }
 
 func (m meshAPI) Status(ctx context.Context) (any, error) {
@@ -715,8 +718,12 @@ func (m meshAPI) Status(ctx context.Context) (any, error) {
 	if addrs == nil {
 		addrs = []string{}
 	}
+	for i := range peers {
+		peers[i].Backup = m.n.mesh.BackupMeta(ctx, peers[i].ID)
+	}
 	return MeshStatus{
-		ID: m.n.mesh.ID.ID, Name: m.n.Config.Node.Name, URL: cands0(addrs), Addresses: addrs,
+		Backup: m.n.mesh.BackupMeta(ctx, m.n.mesh.ID.ID),
+		ID:     m.n.mesh.ID.ID, Name: m.n.Config.Node.Name, URL: cands0(addrs), Addresses: addrs,
 		Fingerprint: m.n.mesh.ID.Fingerprint(), Revoked: m.n.mesh.Revoked(), Role: m.n.mesh.Role(), Prefix: m.n.mesh.Prefix(ctx), Encryption: m.n.MeshEncryption(), Self: self, Peers: peers,
 	}, nil
 }
@@ -725,8 +732,65 @@ func (m meshAPI) Invite(ctx context.Context, accountID string, o mesh.InviteOpts
 	return m.n.mesh.InviteWith(ctx, accountID, o)
 }
 
+// joinOutcome is what joining answers: how it went, and, when the code
+// replaced another computer, what was restored from its backup.
+type joinOutcome struct {
+	*mesh.JoinResult
+	Restore *RestoreReport `json:"restore,omitempty"`
+	// RestoreProblem says in plain words why a restore couldn't be done.
+	RestoreProblem string `json:"restore_problem,omitempty"`
+}
+
 func (m meshAPI) Join(ctx context.Context, code string) (any, error) {
-	return m.n.mesh.JoinMesh(ctx, code)
+	res, err := m.n.mesh.JoinMesh(ctx, code)
+	if err != nil {
+		return nil, err
+	}
+	out := joinOutcome{JoinResult: res}
+	if res.Replace != nil && res.Replace.Restore {
+		out.Restore, out.RestoreProblem = m.n.restoreReplaced(ctx, res)
+	}
+	return out, nil
+}
+
+// restoreReplaced fetches the backup of the computer this one replaced from
+// the computer that made the code, and applies it.
+func (n *Node) restoreReplaced(ctx context.Context, res *mesh.JoinResult) (*RestoreReport, string) {
+	fctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	b, err := n.mesh.FetchBackup(fctx, res.Peer, res.Replace.Node)
+	if err != nil {
+		n.Log.Warn("replacing a computer: couldn't get its backup", "err", err)
+		if errors.Is(err, mesh.ErrNoBackup) {
+			return nil, "No backup of " + res.Replace.Name + " was kept, so only its name and prefix were taken over."
+		}
+		return nil, "Couldn't get the backup of " + res.Replace.Name + " from " + res.Peer.Name + ": " + err.Error() + ". Only its name and prefix were taken over."
+	}
+	rep, err := n.restoreBackup(ctx, b, res.Replace)
+	if err != nil {
+		n.Log.Warn("replacing a computer: couldn't apply its backup", "err", err)
+		return nil, "The backup of " + res.Replace.Name + " couldn't be used: " + err.Error()
+	}
+	return rep, ""
+}
+
+// Replace makes a code for a computer that takes over from the offline
+// computer id.
+func (m meshAPI) Replace(ctx context.Context, accountID, id string, withoutRestore bool) (api.ReplaceCode, error) {
+	code, exp, old, err := m.n.mesh.InviteReplace(ctx, accountID, id, withoutRestore)
+	if err != nil {
+		return api.ReplaceCode{}, err
+	}
+	return api.ReplaceCode{Code: code, Expires: exp, Name: old.Name, Worker: old.Role == mesh.RoleWorker}, nil
+}
+
+// Backup returns the bundle of computer id for download.
+func (m meshAPI) Backup(ctx context.Context, id string) (api.BackupFile, error) {
+	f, err := m.n.BackupDownload(ctx, id)
+	if err != nil {
+		return api.BackupFile{}, err
+	}
+	return api.BackupFile{Name: f.Name, Data: f.Data, At: f.At}, nil
 }
 
 func (m meshAPI) Addresses() []string { return m.n.MeshAddresses() }

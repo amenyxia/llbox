@@ -870,7 +870,7 @@ Every piece of data falls in exactly one class:
 | Class | Data | Mechanism |
 |---|---|---|
 | **Shared library** (replicated, any member edits) | recipe files in the recipe book (`library_recipe`: id, YAML, source written/file/url, who and when), `.ini` files (`library_ini`: name, text, who and when) | One copy for the whole group: adding, editing or deleting one on one computer does it on all (the delete is a tombstone). Recipes from the built-in list and remote catalogs are *not* copied in (catalog URLs replicate already); recipes imported before the library existed are added once at the first start. The YAML must parse as a recipe and keep its id, and can't reuse a built-in's id; each file is at most 256 KB, 500 recipes and 500 `.ini` files, 4 MB per kind in all. Writing needs `installs.manage` (recipes) or `models.edit` (`.ini`), reading `installs.read` / `models.read`; the API is `/api/v2/library/recipes` and `/library/ini`, never forwarded to another computer. Using them stays per computer: engines are installed per computer from a book recipe like any other (an install keeps its own exact copy; when the book's copy differs it shows "Your recipe was edited" and can be updated to it), and a computer gets models from an `.ini` by importing it (the import dialog's choice: keep existing models, or update them). Workers hold no library and never receive it: members send the recipe text with install calls and a worker's own records of these kinds are ignored. |
-| **Node-local, backed up** | model settings (models, profiles/layers), installed engines' install choices, actions, panel overlays, rules & groups, the node's config.yaml (minus secrets) | Owned and used only by that node. A copy is kept by every member (see *Backups*) so a dead drive loses nothing. Viewing/editing = forwarded as below. |
+| **Node-local, backed up** | model settings (models, parameter layers, active profiles), installed engines' install choices (recipe, recipe source, inputs without secret ones; not folders, binaries or build locks), actions (they live in those recipes), panel overlays, rules & groups (`sched.policy`), the node's config.yaml (minus anything that looks like a secret) and the *names* of its secrets | Owned and used only by that node. A copy is kept by every member (see *Backups*) so a dead drive loses nothing. Viewing/editing = forwarded as below. |
 | **Node-local** (never copied) | installs themselves (binaries, venvs), model files, tasks, logs, request history, raw metrics, secrets, sessions | Owned by that node. Viewing/editing another node = the API call is forwarded to it over the mesh with your identity; *that* node authorizes it. |
 | **Advertised** (one writer: the node itself) | liveness, route table entries (§8) + load state, hardware summary, live GPU/queue stats | Each node publishes a versioned **descriptor**. Peers hold a long-lived stream to each other (live deltas + heartbeat); a full re-fetch on reconnect or version gap. Replaces ping polling. |
 | **Mesh-replicated** (any node may write) | accounts, roles, API keys (**hashes only**) + scopes + limits, share records, catalog list, gateway pricing, public address, mesh membership & revocations | Small LWW map: every record carries `(hybrid-logical-clock, origin node, tombstone)`. Peers exchange "changes since HLC x" on connect and push changes live. Conflicts are rare (one owner) and resolve deterministically. |
@@ -916,7 +916,7 @@ Two kinds of node, chosen when the pairing code is made:
 - **One command, configured by the member.** "Add a worker" asks for a
   name and, optionally, the address your computers use to reach it (blank =
   the address it connects from). It shows one line to paste on the worker:
-  `llbox worker <code>`. The code carries the member's addresses, the name,
+  `llbox join <code>` (since phase 19b, the same line as for a member). The code carries the member's addresses, the name,
   the port and the worker's address. The worker writes its config (UI off,
   mesh port open, that name), installs itself as a service, starts, and
   joins. The member then checks it can reach the worker back. If it can't,
@@ -938,27 +938,76 @@ Two kinds of node, chosen when the pairing code is made:
 
 ### Joining and backups
 
-- **One command for any computer.** "Link a computer" makes a code for a
-  member or a worker. Either way it shows one line to paste on the new
-  machine: `llbox join <code>`. It sets the machine up from the code and the
-  group (name, port, addresses; members get the web UI on, workers off),
-  installs the service, starts and joins. A member then adopts everything
-  replicated, so a new computer starts with the group's accounts, keys,
-  settings, catalogs and preferences. Nothing is asked. `llbox link join`
-  stays for a computer that's already running.
-- **Backups.** Each node's small configuration (the *backed up* class above)
-  is published as a versioned, signed bundle owned by that node (one
-  writer). Every member keeps the latest bundle of every node, workers
-  included, capped per node (e.g. 20 MB). Members never apply another node's
-  bundle. Workers receive no bundles. Secrets, files, logs and history are
-  never in it.
-- **Replacing a computer.** For an offline computer, "Replace this computer"
-  makes a code like the one above. `llbox join <code>` on the new machine
-  takes over its name and prefix, restores its bundle (actions, panels,
-  rules, config, model settings), reinstalls its engines from the shared recipes and saved
-  choices, and re-downloads Hugging Face models as they're
-  needed. It then revokes the old identity. Secrets (HF token, …) are asked
-  again.
+- **One command for any computer.** "Link a computer" (or `llbox link invite
+  [--worker] [--name] [--address] [--port] [--ui on|local|off]`) makes a code
+  for a member or a worker. Either way it shows one line to paste on the new
+  machine: `llbox join <code>`. The code carries the role, optionally a name,
+  an address, a port, and for a member the web page mode on the new computer
+  (on / only on that computer / off; default = the inviter's mode; a worker's
+  is always off). `llbox join <code> [--data-dir] [--foreground] [--yes]
+  [--user|--system]` sets the machine up from it: it refuses a machine that is
+  already linked, says (and asks, unless `--yes`) that a member join replaces
+  the machine's own accounts with the group's, writes config.yaml (name, link
+  port opened, web page mode, addresses), installs and starts the service (or
+  runs in the window with `--foreground`), joins through the control socket
+  and prints plain results (a worker or a member given an address is probed;
+  an unreachable one that keeps a reverse link is fine). A member then adopts
+  everything replicated, so a new computer starts with the group's accounts,
+  keys, settings, catalogs, library and preferences. The old `llbox worker`
+  command is gone. `llbox link join` stays for a computer that's already
+  running (it does only the linking).
+- **Backups.** Each node packs its backed-up data (the class above) into a
+  *bundle*: gzip of one JSON document `{version, node, created_at, hash,
+  data}`; the hash covers `data` only, so an unchanged configuration has an
+  unchanged hash. Secrets never go in: the secrets table and secret-typed
+  recipe inputs are left out (their names are kept so a restore can say what
+  to enter again), config keys that look like secrets (token, password, key,
+  cookie, session, auth, credential, private, ...) and URLs with credentials
+  are dropped, and so are sessions, accounts, keys, files, logs, history,
+  tasks, widget storage and usage. The bundle is published as a replicated
+  record of kind `backup` keyed by the node's own id (one writer), as an
+  envelope `{v, node, created_at, hash, size, too_big, data}`. Members keep the
+  latest of every node, workers included. Nothing applies another node's
+  bundle. It is made when the configuration changes (looked at once a minute,
+  which debounces edits) and at least daily (a new `created_at` with the same
+  hash), and skipped when the hash is unchanged. A node that isn't linked
+  makes none. Compressed, a bundle is capped at 20 MB; a bigger one is not
+  published, a short `too_big` stand-in is, and the card says "Backup too big".
+  Transport: sync answers and backup answers may be up to about 28 MB (other
+  mesh answers stay at 4 MB); a record bigger than the 1 MB batch budget goes
+  alone, after which the rest follows.
+- **Trust.** Members accept a backup record from any member (all members are
+  trusted), checked against the id it is filed under. From a *worker* a member
+  accepts only the record whose key is that worker's own id (like the worker's
+  own peer record); it restamps it with its own clock and never applies it.
+  Members never send backup records to workers (workers get peer records only,
+  also in the join answer, which leaves backups out for everyone and lets
+  them arrive through ordinary sync). The one exception is a replacement
+  worker, below. The UI shows "Backed up 5 minutes ago (1.2 MB)", "No backup
+  yet" or "Backup too big" on each card, and "Download backup" (mesh.manage)
+  gives the raw gzip.
+- **Replacing a computer.** On an *offline* computer's card (or `llbox link
+  replace <computer> [--without-restore]`), "Replace this computer"
+  (mesh.manage) explains what happens and makes a code with the same role as
+  the old one, carrying its node id. An online computer is refused (409), and
+  so is one with no backup (409; "replace without restoring" then takes over
+  the name and prefix only). `llbox join <code>` on the new machine joins
+  with its own new identity. When the code is used the inviter revokes the old
+  identity (so it can't come back; a fresh code would be needed) and gives
+  the new one the old name, prefix and role. Right after joining, the new
+  node fetches the old bundle from the inviter (a signed `GET /mesh/backup`;
+  a member may read any backup, a worker only that of the computer it replaces
+  and only for a day) and restores it: model settings, layers, profiles, panel
+  overlays, rules and groups, and the safe config keys (name, web page mode,
+  models folder only if that path is valid here, base domain; never listen
+  addresses, admin allow-lists or secrets), then reinstalls each engine from
+  its saved recipe and inputs as ordinary install tasks (progress in
+  Activity; one that can't start is listed in plain words and the rest
+  continue). Models download again when needed (phase 11). It ends with what
+  was restored, what needs attention (each secret name that existed, e.g. "Set
+  your Hugging Face token again"; elevated-command approvals; a restart for a
+  changed name or folder) and what was skipped. A replacement worker gets
+  its predecessor's bundle onto itself and nothing else.
 
 ### Addresses and routing
 
@@ -1141,7 +1190,7 @@ Generic importers only:
     public address.
 14. ✅ **Workers:** worker pairing, filtered replication, member-only trust,
     worker management through the mesh.
-    14c. ✅ **Worker setup & mesh encryption:** `llbox worker <code>` set up by
+    14c. ✅ **Worker setup & mesh encryption:** `llbox worker <code>` (now `llbox join <code>`) set up by
     the member, workers own their name/addresses, rejoin after removal,
     built-in TLS with pinned keys (auto/always/off, required on public paths unless a node opts out), computer prefixes for model names.
 15. ✅ **Indirect links:** reachability in descriptors, reverse links, relaying over members.
@@ -1159,10 +1208,9 @@ Generic importers only:
     model names (costs feature); pricing as one record per computer;
     replicated per-account UI preferences and last state (resume on another
     computer).
-19. **Joining, shared library and backups:** shared recipe book and `.ini`
-    files (built, 19a); `llbox join <code>` for members and workers,
-    per-node config backups kept by every member, "Replace this computer"
-    restore.
+19. ✅ **Joining, shared library and backups:** shared recipe book and `.ini`
+    files (19a); `llbox join <code>` for members and workers, per-node config
+    backups kept by every member, "Replace this computer" restore (19b).
 
 ## 19. Testing strategy
 

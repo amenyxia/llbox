@@ -1,6 +1,7 @@
 package mesh
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -220,6 +221,39 @@ func (s *Records) Merge(ctx context.Context, recs []Record) ([]Record, error) {
 	return won, errors.Join(failed...)
 }
 
+// Store keeps data as this node's own record of (kind, id) without asking
+// the kind for a snapshot: a member vouching for something a worker said
+// about itself. It is stamped here (the sender's clock isn't believed),
+// applied like a merged record, and skipped when the stored data is the
+// same already.
+func (s *Records) Store(ctx context.Context, kind, id string, data json.RawMessage) error {
+	k := s.kinds[kind]
+	if k == nil {
+		return fmt.Errorf("unknown record kind %q", kind)
+	}
+	s.mu.Lock()
+	cur, err := s.get(ctx, kind, id)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	if cur != nil && !cur.Deleted && bytes.Equal(cur.Data, data) {
+		s.mu.Unlock()
+		return nil
+	}
+	r := Record{Kind: kind, ID: id, HLC: s.clock.Stamp(), Origin: s.self, Data: data}
+	if err := k.Apply(ctx, id, data, false); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	err = s.put(ctx, r)
+	s.mu.Unlock()
+	if err == nil && s.OnChange != nil {
+		s.OnChange(r)
+	}
+	return err
+}
+
 // Since lists records changed locally after sequence number since, in
 // change order, at most limit; next is the cursor for the following call.
 func (s *Records) Since(ctx context.Context, since int64, limit int) (out []Record, next int64, err error) {
@@ -231,8 +265,19 @@ func (s *Records) Since(ctx context.Context, since int64, limit int) (out []Reco
 // data would pass maxBytes (0 = no limit), but always returns at least one.
 // more says the budget, not the end of the changes, stopped it.
 func (s *Records) SinceBytes(ctx context.Context, since int64, limit, maxBytes int) (out []Record, next int64, more bool, err error) {
-	rows, err := s.db.QueryContext(ctx,
-		"SELECT kind, id, hlc, origin, deleted, data, seq FROM mesh_records WHERE seq > ? ORDER BY seq LIMIT ?", since, limit)
+	return s.SinceExcept(ctx, since, limit, maxBytes)
+}
+
+// SinceExcept is SinceBytes without the records of the kinds in skip (they
+// are not even read from the database).
+func (s *Records) SinceExcept(ctx context.Context, since int64, limit, maxBytes int, skip ...string) (out []Record, next int64, more bool, err error) {
+	q := "SELECT kind, id, hlc, origin, deleted, data, seq FROM mesh_records WHERE seq > ?"
+	args := []any{since}
+	for _, k := range skip {
+		q += " AND kind <> ?"
+		args = append(args, k)
+	}
+	rows, err := s.db.QueryContext(ctx, q+" ORDER BY seq LIMIT ?", append(args, limit)...)
 	if err != nil {
 		return nil, since, false, err
 	}
@@ -262,6 +307,9 @@ func (s *Records) SinceBytes(ctx context.Context, since int64, limit, maxBytes i
 }
 
 func jsonEqual(a, b json.RawMessage) bool {
+	if bytes.Equal(a, b) {
+		return true
+	}
 	var x, y any
 	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
 		return string(a) == string(b)

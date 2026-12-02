@@ -104,7 +104,8 @@ type Mesh struct {
 	syncMu      sync.Map // peer id -> *sync.Mutex
 	recheckBusy sync.Map // peer id -> true while its addresses are being rechecked
 	pushSoon    atomic.Bool
-	prefixMu    sync.Mutex // serializes changes to computer prefixes (prefix.go)
+	backupDraft atomic.Pointer[json.RawMessage] // this node's backup while it is being published (backup.go)
+	prefixMu    sync.Mutex                      // serializes changes to computer prefixes (prefix.go)
 
 	// Reverse links (reverse.go).
 	revMu      sync.Mutex
@@ -156,6 +157,7 @@ func New(d Deps) *Mesh {
 		revIn: map[string]*revConn{}, revOut: map[string]*revDialer{}}
 	m.Records = NewRecords(d.DB, clock, d.Identity.ID)
 	m.Records.Register(peerKind{m})
+	m.Records.Register(backupKind{m})
 	m.Records.OnChange = func(r Record) { m.schedulePush() }
 	m.verify = &Verifier{Self: d.Identity.ID, Lookup: m.lookupKey, Now: d.Now}
 	m.verifyAny = &Verifier{Self: d.Identity.ID, Lookup: m.lookupKeyAny, Now: d.Now}
@@ -275,6 +277,7 @@ func (m *Mesh) Handler() http.Handler {
 	mux.HandleFunc("GET /mesh/sync", m.signedWith(m.verifyAny, true, true, maxControlBody, m.serveSync))
 	mux.HandleFunc("POST /mesh/poke", m.signedWith(m.verify, false, true, maxControlBody, m.servePoke))
 	mux.HandleFunc("POST /mesh/probe", m.serveProbe)
+	mux.HandleFunc("GET /mesh/backup", m.signedWith(m.verify, false, true, 4<<10, m.serveBackup))
 	mux.HandleFunc("POST /mesh/reverse", m.signedWith(m.verify, false, true, 4<<10, m.serveReverse))
 	mux.HandleFunc(relayPrefix, m.serveRelay)
 	fwd := m.signedWith(m.verify, false, false, maxForwardBody, func(w http.ResponseWriter, r *http.Request, c *Caller) {
@@ -406,7 +409,7 @@ func (m *Mesh) serveSync(w http.ResponseWriter, r *http.Request, c *Caller) {
 				return
 			}
 			resp.Next, resp.More = next, len(recs) == syncBatch
-			resp.Records = ownPeerRecord(recs, m.ID.ID)
+			resp.Records = append(ownPeerRecord(recs, m.ID.ID), ownBackup(recs, m.ID.ID)...)
 		}
 	default:
 		// A batch stays within what a peer reads in one go (the shared
@@ -625,9 +628,10 @@ func (m *Mesh) syncPeer(ctx context.Context, p *Peer) {
 			// Members never take data from a worker, only the news that it
 			// is alive (its descriptor) and what it calls itself and where it
 			// can be reached (its own entry in the member list).
-			own := ownPeerRecord(resp.Records, p.ID)
+			own, backup := ownPeerRecord(resp.Records, p.ID), ownBackup(resp.Records, p.ID)
 			resp.Records, resp.Counters, resp.Rollups, resp.Origins, resp.More = nil, nil, nil, nil, false
 			m.takeWorkerSelf(ctx, p, own)
+			m.takeWorkerBackup(ctx, p, backup)
 		case m.IsWorker():
 			resp.Records, resp.Counters, resp.Rollups, resp.Origins = onlyPeers(resp.Records), nil, nil, nil
 			m.learnPrefix(ctx, p, resp.Records)
@@ -688,9 +692,16 @@ type pairCode struct {
 	// For a worker code: what the worker is called, the port its llbox
 	// listens on, and the address the members reach it at ("" = the address
 	// it connects from).
+	// A member code may carry the same (all optional), and the web interface
+	// mode the new computer starts with ("on", "local", "off").
 	Label         string `json:"l,omitempty"`
 	Port          int    `json:"p,omitempty"`
 	WorkerAddress string `json:"wa,omitempty"`
+	Ui            string `json:"ui,omitempty"`
+	// Replace: the new computer takes over from this offline one (its node
+	// id): name, prefix, role and, unless NoRestore, its backup.
+	Replace   string `json:"r,omitempty"`
+	NoRestore bool   `json:"nr,omitempty"`
 }
 
 // DefaultWorkerPort is the llbox port a worker listens on unless the code
@@ -716,6 +727,35 @@ func CodeWorkerSetup(code string) (ws WorkerSetup, ok bool) {
 		ws.Port = DefaultWorkerPort
 	}
 	return ws, true
+}
+
+// CodeSetup is everything a pairing code tells the new computer to be.
+type CodeSetup struct {
+	Worker  bool
+	Name    string // what to call it ("" = its own choice)
+	Port    int    // the port its llbox listens on (0 = leave as it is; workers: 8470)
+	Address string // the address the others reach it at ("" = none given)
+	Ui      string // a member's web interface mode ("" = leave as it is)
+	// Replace is the node id of the offline computer this one takes over
+	// from ("" = a new computer); Restore says whether its backup is applied.
+	Replace string
+	Restore bool
+}
+
+// ParseCode reads a pairing code.
+func ParseCode(code string) (CodeSetup, error) {
+	pc, err := parsePairCode(code)
+	if err != nil {
+		return CodeSetup{}, err
+	}
+	cs := CodeSetup{Worker: pc.Worker, Name: pc.Label, Port: pc.Port, Address: pc.WorkerAddress, Ui: pc.Ui, Replace: pc.Replace, Restore: pc.Replace != "" && !pc.NoRestore}
+	if cs.Worker {
+		cs.Ui = "off"
+		if cs.Port == 0 {
+			cs.Port = DefaultWorkerPort
+		}
+	}
+	return cs, nil
 }
 
 // CodeInviter is the node id and public key of the node that made a code.
@@ -767,7 +807,16 @@ type InviteOpts struct {
 	Name    string
 	Address string
 	Port    int
+	// A member's web interface mode on the new computer ("" = as it is).
+	Ui string
+	// Replace makes a code for the computer that takes over from the offline
+	// computer with this node id (use InviteReplace).
+	Replace   string
+	NoRestore bool
 }
+
+// ValidUI reports whether s is a web interface mode a code may carry.
+func ValidUI(s string) bool { return s == "on" || s == "local" || s == "off" }
 
 // InviteWith creates a pairing code as described by o.
 func (m *Mesh) InviteWith(ctx context.Context, accountID string, o InviteOpts) (code string, expires time.Time, err error) {
@@ -779,25 +828,39 @@ func (m *Mesh) InviteWith(ctx context.Context, accountID string, o InviteOpts) (
 		return "", time.Time{}, errors.New("set this computer's address first (`llbox addresses set <address>`, or Network in the web interface), so the new computer can reach it")
 	}
 	name, address, port := "", "", 0
-	if o.Worker {
-		if name = strings.TrimSpace(o.Name); name == "" {
+	switch name = strings.TrimSpace(o.Name); {
+	case o.Replace != "":
+		// The name of the computer being replaced: it is taken over when the
+		// new one joins. A name a config file can't hold is left to the
+		// joining computer (it still gets the old name in the member list).
+		if !validNodeName(name) {
+			name = ""
+		}
+	case name == "":
+		if o.Worker {
 			name = m.freeName(ctx, "worker")
-		} else if !validNodeName(name) {
-			return "", time.Time{}, errors.New("a computer's name may use letters, digits, dashes and underscores (no spaces)")
-		} else if m.nameTaken(ctx, name, "") {
-			return "", time.Time{}, fmt.Errorf("a computer called %q is already linked; choose another name", name)
 		}
-		if strings.TrimSpace(o.Address) != "" {
-			if address, err = CheckURL(o.Address); err != nil {
-				return "", time.Time{}, err
-			}
+	case !validNodeName(name):
+		return "", time.Time{}, errors.New("a computer's name may use letters, digits, dashes and underscores (no spaces)")
+	case m.nameTaken(ctx, name, ""):
+		return "", time.Time{}, fmt.Errorf("a computer called %q is already linked; choose another name", name)
+	}
+	if strings.TrimSpace(o.Address) != "" {
+		if address, err = CheckURL(o.Address); err != nil {
+			return "", time.Time{}, err
 		}
-		if port = o.Port; port == 0 {
-			port = DefaultWorkerPort
-		}
-		if port < 1 || port > 65535 {
-			return "", time.Time{}, errors.New("the port must be between 1 and 65535")
-		}
+	}
+	if port = o.Port; port == 0 && o.Worker {
+		port = DefaultWorkerPort
+	}
+	if port < 0 || port > 65535 {
+		return "", time.Time{}, errors.New("the port must be between 1 and 65535")
+	}
+	ui := o.Ui
+	if o.Worker {
+		ui = "" // a worker never has a web interface
+	} else if ui != "" && !ValidUI(ui) {
+		return "", time.Time{}, errors.New("the web interface mode must be on, local or off")
 	}
 	secret := make([]byte, 16)
 	if _, err := rand.Read(secret); err != nil {
@@ -807,18 +870,19 @@ func (m *Mesh) InviteWith(ctx context.Context, accountID string, o InviteOpts) (
 	now := m.now()
 	expires = now.Add(pairingTTL)
 	m.db.ExecContext(ctx, "DELETE FROM mesh_pairing WHERE expires_at < ?", now.UnixMilli())
-	w := 0
+	w, nr := 0, 0
 	if o.Worker {
 		w = 1
 	}
-	if _, err := m.db.ExecContext(ctx, "INSERT INTO mesh_pairing (secret_hash, created_by, created_at, expires_at, worker, name, address, port) VALUES (?,?,?,?,?,?,?,?)",
-		hashSecret(s), accountID, now.UnixMilli(), expires.UnixMilli(), w, name, address, port); err != nil {
+	if o.NoRestore {
+		nr = 1
+	}
+	if _, err := m.db.ExecContext(ctx, "INSERT INTO mesh_pairing (secret_hash, created_by, created_at, expires_at, worker, name, address, port, ui, replace, no_restore) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+		hashSecret(s), accountID, now.UnixMilli(), expires.UnixMilli(), w, name, address, port, ui, o.Replace, nr); err != nil {
 		return "", time.Time{}, err
 	}
-	pc := pairCode{URL: addrs[0], Addresses: addrs, Node: m.ID.ID, Secret: s, Worker: o.Worker, Key: m.ID.PublicKey()}
-	if o.Worker {
-		pc.Label, pc.Port, pc.WorkerAddress = name, port, address
-	}
+	pc := pairCode{URL: addrs[0], Addresses: addrs, Node: m.ID.ID, Secret: s, Worker: o.Worker, Key: m.ID.PublicKey(),
+		Label: name, Port: port, WorkerAddress: address, Ui: ui, Replace: o.Replace, NoRestore: o.NoRestore}
 	b, _ := json.Marshal(pc)
 	return pairPrefix + base64.RawURLEncoding.EncodeToString(b), expires, nil
 }
@@ -885,7 +949,7 @@ func parsePairCode(code string) (*pairCode, error) {
 			pc.WorkerAddress = a
 		}
 	}
-	if pc.Port < 0 || pc.Port > 65535 {
+	if pc.Port < 0 || pc.Port > 65535 || (pc.Ui != "" && !ValidUI(pc.Ui)) || (pc.Label != "" && !validNodeName(pc.Label)) {
 		return nil, errors.New("the pairing code is damaged; copy it again")
 	}
 	return &pc, nil
@@ -918,6 +982,12 @@ type joinResponse struct {
 	Reachable  *bool  `json:"reachable,omitempty"`
 	ReachError string `json:"reach_error,omitempty"`
 	Address    string `json:"address,omitempty"`
+	// When the code replaced an offline computer: its id, name and prefix (now
+	// the joiner's), and whether to restore its backup.
+	ReplaceNode   string `json:"replace_node,omitempty"`
+	ReplaceName   string `json:"replace_name,omitempty"`
+	ReplacePrefix string `json:"replace_prefix,omitempty"`
+	Restore       bool   `json:"restore,omitempty"`
 }
 
 // HeaderPublicKey carries the joining node's key on /mesh/join.
@@ -975,10 +1045,10 @@ func (m *Mesh) serveJoin(w http.ResponseWriter, r *http.Request) {
 	// Consume the secret atomically: exactly one join per code. A fresh code
 	// is the owner's consent, so it also lifts an earlier removal of this
 	// node.
-	var worker, port int
-	var codeName, codeAddr string
-	err = m.db.QueryRowContext(ctx, "SELECT worker, name, address, port FROM mesh_pairing WHERE secret_hash = ? AND expires_at >= ?",
-		hashSecret(in.Secret), m.now().UnixMilli()).Scan(&worker, &codeName, &codeAddr, &port)
+	var worker, port, noRestore int
+	var codeName, codeAddr, codeUI, replace string
+	err = m.db.QueryRowContext(ctx, "SELECT worker, name, address, port, ui, replace, no_restore FROM mesh_pairing WHERE secret_hash = ? AND expires_at >= ?",
+		hashSecret(in.Secret), m.now().UnixMilli()).Scan(&worker, &codeName, &codeAddr, &port, &codeUI, &replace, &noRestore)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeErr(w, http.StatusForbidden, "bad_code", "the pairing code is wrong, used or expired; make a new one")
 		return
@@ -995,6 +1065,13 @@ func (m *Mesh) serveJoin(w http.ResponseWriter, r *http.Request) {
 	if worker != 0 {
 		role = RoleWorker
 	}
+	if replace != "" {
+		// Check what can be checked before the one-time code is used up.
+		if old, perr := m.Peer(ctx, replace); perr != nil || old.RevokedAt != nil || old.Role != role {
+			writeErr(w, http.StatusConflict, "replace_failed", "the computer this code replaces is already gone or replaced; make a new code")
+			return
+		}
+	}
 	res, err := m.db.ExecContext(ctx, "DELETE FROM mesh_pairing WHERE secret_hash = ? AND expires_at >= ?", hashSecret(in.Secret), m.now().UnixMilli())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", "join failed")
@@ -1005,10 +1082,18 @@ func (m *Mesh) serveJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := sanitizeName(in.Name, c.Node)
-	if role == RoleWorker {
-		if codeName != "" {
-			name = codeName // the owner named it when making the code
+	if codeName != "" {
+		name = codeName // the owner named it when making the code
+	}
+	var taken *Peer // the computer this one replaces
+	if replace != "" {
+		if taken, err = m.takeOver(ctx, replace, c.Node, role); err != nil {
+			writeErr(w, http.StatusConflict, "replace_failed", err.Error())
+			return
 		}
+		name = taken.Name
+	}
+	if role == RoleWorker {
 		if len(addrs) == 0 {
 			// It gave no address: use the one it connected from, with the
 			// port the code says.
@@ -1029,12 +1114,21 @@ func (m *Mesh) serveJoin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "internal", "join failed")
 		return
 	}
+	if taken != nil && role == RoleWorker && taken.Prefix != "" {
+		// A worker's prefix is chosen here; the one it replaces keeps its.
+		if _, err := m.db.ExecContext(ctx, "UPDATE mesh_peers SET prefix = ? WHERE id = ?", taken.Prefix, c.Node); err == nil {
+			m.peersChanged()
+			m.Records.Capture(ctx, "peer", c.Node)
+		}
+	}
 	// Prefixes: this computer gets one when it first links, and so does a
 	// worker.
 	m.reconcilePrefixes(ctx)
 	// Make sure our own entry is current before handing over the set.
 	m.Records.Capture(ctx, "peer", m.ID.ID)
-	recs, _, err := m.Records.Since(ctx, 0, 1<<20)
+	// Backups are left out: the new computer pulls them in pieces, like any
+	// other change, once it has joined.
+	recs, _, _, err := m.Records.SinceExcept(ctx, 0, 1<<20, 0, KindBackup)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", "join failed")
 		return
@@ -1045,8 +1139,13 @@ func (m *Mesh) serveJoin(w http.ResponseWriter, r *http.Request) {
 		resp.Role, recs = RoleWorker, onlyPeers(recs)
 	}
 	resp.Records = recs
-	if role == RoleWorker {
-		reachable, msg := m.probeWorker(ctx, c.Node, name)
+	if taken != nil {
+		resp.ReplaceNode, resp.ReplaceName, resp.ReplacePrefix, resp.Restore = taken.ID, taken.Name, taken.Prefix, noRestore == 0
+	}
+	// A worker is always checked; a member only when the owner gave an
+	// address for it (otherwise it tells the others where it is itself).
+	if role == RoleWorker || codeAddr != "" {
+		reachable, msg := m.probeNew(ctx, c.Node, role)
 		resp.Reachable, resp.ReachError = &reachable, msg
 		if len(addrs) > 0 {
 			resp.Address = addrs[0]
@@ -1070,13 +1169,17 @@ func (m *Mesh) clientIP(r *http.Request) string {
 
 const workerProbeTimeout = 6 * time.Second
 
-// probeWorker asks a worker that just joined to answer a signed request at
-// the address(es) it will be reached at, and says in plain words what is
-// wrong when it can't.
-func (m *Mesh) probeWorker(ctx context.Context, id, name string) (bool, string) {
+// probeNew asks a computer that just joined to answer a signed request at the
+// address(es) it will be reached at, and says in plain words what is wrong
+// when it can't.
+func (m *Mesh) probeNew(ctx context.Context, id, role string) (bool, string) {
+	what := "computer"
+	if role == RoleWorker {
+		what = "worker"
+	}
 	p, err := m.Peer(ctx, id)
 	if err != nil || !p.Reachable() {
-		return false, "This computer doesn't know an address for the worker. Set one from " + m.Name() + "'s Network page."
+		return false, "This computer doesn't know an address for the " + what + ". Set one from " + m.Name() + "'s Network page."
 	}
 	cctx, cancel := context.WithTimeout(ctx, workerProbeTimeout)
 	defer cancel()
@@ -1088,9 +1191,9 @@ func (m *Mesh) probeWorker(ctx context.Context, id, name string) (bool, string) 
 	var re *RemoteError
 	switch {
 	case errors.As(err, &re) && re.Status != http.StatusBadGateway && re.Status != http.StatusServiceUnavailable && re.Status != http.StatusGatewayTimeout:
-		return false, fmt.Sprintf("Something answered at %s, but it isn't this worker. Check the address from %s's Network page.", at, m.Name())
+		return false, fmt.Sprintf("Something answered at %s, but it isn't this %s. Check the address from %s's Network page.", at, what, m.Name())
 	case strings.Contains(err.Error(), "answered, but not as"):
-		return false, fmt.Sprintf("Something answered at %s, but it isn't this worker. Check the address from %s's Network page.", at, m.Name())
+		return false, fmt.Sprintf("Something answered at %s, but it isn't this %s. Check the address from %s's Network page.", at, what, m.Name())
 	}
 	port := ""
 	if u, perr := url.Parse(at); perr == nil && u.Port() != "" {
@@ -1102,7 +1205,7 @@ func (m *Mesh) probeWorker(ctx context.Context, id, name string) (bool, string) 
 	if port != "" {
 		open = "Open port " + port + " in your provider's firewall"
 	}
-	return false, fmt.Sprintf("Your computers can't reach this worker at %s. %s, or set the address from %s's Network page.", at, open, m.Name())
+	return false, fmt.Sprintf("Your computers can't reach this %s at %s. %s, or set the address from %s's Network page.", what, at, open, m.Name())
 }
 
 // serveProbe answers a signed "are you there?" from a node that is a member
@@ -1143,6 +1246,9 @@ type JoinResult struct {
 	Reachable *bool  `json:"reachable,omitempty"`
 	Problem   string `json:"problem,omitempty"`
 	Address   string `json:"address,omitempty"`
+	// Replace says what this computer took over, when the code was for
+	// replacing an offline one (backup.go).
+	Replace *ReplaceInfo `json:"replace,omitempty"`
 }
 
 // Join enters the mesh behind code. This node's own replicated data
@@ -1227,6 +1333,9 @@ func (m *Mesh) JoinMesh(ctx context.Context, code string) (*JoinResult, error) {
 	if (jr.Role == RoleWorker) != pc.Worker {
 		return nil, errors.New("the other computer didn't give this one the role the code was made for; make a new code")
 	}
+	if jr.ReplaceNode != pc.Replace {
+		return nil, errors.New("the other computer didn't take over from the computer the code was made for; make a new code")
+	}
 	if m.Revoked() {
 		// Removed from a mesh before: what it knew of that one is gone, and
 		// the new code is the owner saying it may come back.
@@ -1243,6 +1352,13 @@ func (m *Mesh) JoinMesh(ctx context.Context, code string) (*JoinResult, error) {
 	}
 	if err := m.setRole(ctx, jr.Role); err != nil {
 		return nil, err
+	}
+	if jr.ReplaceNode != "" && jr.Role != RoleWorker {
+		// A member picks its own prefix: take the one the old computer had
+		// (a worker's is set by its members).
+		if p, err := CleanPrefix(jr.ReplacePrefix); err == nil {
+			m.db.SetSetting(ctx, prefixSetting, p)
+		}
 	}
 	// The inviter's own peer record is in the set; make sure it's pinned
 	// with the URL we reached it on if it advertised none.
@@ -1264,7 +1380,11 @@ func (m *Mesh) JoinMesh(ctx context.Context, code string) (*JoinResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &JoinResult{Peer: peer, Worker: jr.Role == RoleWorker, Reachable: jr.Reachable, Problem: jr.ReachError, Address: jr.Address}, nil
+	res := &JoinResult{Peer: peer, Worker: jr.Role == RoleWorker, Reachable: jr.Reachable, Problem: jr.ReachError, Address: jr.Address}
+	if jr.ReplaceNode != "" {
+		res.Replace = &ReplaceInfo{Node: jr.ReplaceNode, Name: jr.ReplaceName, Prefix: jr.ReplacePrefix, Restore: jr.Restore, Inviter: pc.Node}
+	}
+	return res, nil
 }
 
 // unlinkWorker is what a worker does when it finds it was removed: it drops

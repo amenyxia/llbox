@@ -46,11 +46,26 @@ use HTTPS or a private network (LAN, VPN) for privacy.
    `mesh: {addresses: [http://192.168.1.20:8470, http://10.8.0.3:8470]}` in
    `config.yaml` (the older single `mesh.url` still works). A bare IP or
    name gets llbox's port. Changes apply at once, without a restart.
-2. On the first node: **Network → Link a computer → Add** shows a one-time
-   code (15 minutes). It carries the node's addresses; the other computer
-   tries them in order.
-3. On the new node: **Network → Link a computer → Join** and paste it. The
-   new node adopts the group's accounts and keys (its own are replaced).
+2. On the first node: **Network → Link a computer** (or `llbox link invite`)
+   makes one line to paste on the new machine (valid 15 minutes, works once):
+
+       llbox join <code>
+
+   It is the same line for one of your own computers and for a worker. You
+   can give the new computer a name, an address and (for your own computers)
+   whether its web page is on, only on that computer, or off. The code
+   carries the first computer's addresses; the new one tries them in order.
+3. On the new machine, paste the line. That's all. `llbox join` writes the
+   settings from the code (name, link port, web page, addresses), installs
+   llbox as a background service, starts it and links. Add `--foreground` to
+   run llbox in that window instead of installing a service (Ctrl-C stops
+   it), `--yes` to skip the questions, `--data-dir DIR` to keep its data
+   elsewhere. A computer of yours adopts the group's accounts, keys and
+   settings; its own accounts are replaced (it says so first and asks), and
+   its models and engines stay. A computer that is already linked is refused,
+   with how to unlink it. For a computer that is already running,
+   **Network → Link a computer → Join** (or `llbox link join <code>`) does
+   only the linking.
 
 Each computer remembers which address works for each of the others and
 switches to the next one if it stops answering. Every five minutes it
@@ -90,7 +105,7 @@ Add one from **Network → Link a computer → A worker**: give it a name and,
 if you know it, the address your computers use to reach it (leave that empty
 to use the address it connects from). You get one line to paste on the worker:
 
-    llbox worker <code>
+    llbox join <code>
 
 That is all. The worker sets itself up (no web interface, link port open,
 that name), installs llbox as a background service, starts it and links. If
@@ -98,7 +113,7 @@ your computers can't reach it afterwards, you're told in plain words what to
 open ("open port 8470 in your provider's firewall"). Add `--foreground` to run
 llbox in that window instead of installing a service (Ctrl-C stops it). The
 same line comes from `llbox link invite --worker [--name N] [--address A]`.
-`llbox init` also offers a worker setup by hand (then `llbox link join <code>`).
+`llbox init --worker` also offers a worker setup by hand (then `llbox link join <code>`).
 
 - A worker learns only the list of your computers (names, keys, addresses).
   No accounts, keys, limits, shares or settings are copied to it, and its own
@@ -120,7 +135,45 @@ same line comes from `llbox link invite --worker [--name N] [--address A]`.
   member list and is an ordinary unlinked computer again (web interface still
   off; `llbox ui on` turns it back on). Its installs and models stay. A
   fresh code lifts the removal: a removed computer or worker joins again with
-  a new code (for a worker, `llbox worker <new code>`).
+  a new code (`llbox join <new code>`).
+
+### Backups, and replacing a computer
+
+Every computer keeps a small backup of its own configuration and every other
+computer keeps a copy, so a dead drive loses nothing. The backup holds the
+model settings and their layers and profiles, what each engine was installed
+from (its recipe and your choices; not the files), panel layouts, the loading
+rules and groups, and the config file without anything that looks like a
+secret. It never holds passwords, tokens, API keys, accounts, models,
+downloaded files, logs, request history or usage. It is made when something
+changes (a minute after, at most) and at least once a day, and a copy kept
+here is never applied here. If one is past 20 MB it isn't kept, and the card
+says "Backup too big". A worker's backup is kept by your computers too; a
+worker is never sent anyone's backup.
+
+Each card on **Network** says "Backed up 5 minutes ago (1.2 MB)" and has
+**Download backup** (the raw bundle: a gzip file of JSON you can read) for
+anyone who may manage the network. `llbox link list` shows the same.
+
+When a computer is gone for good, open its card (it has to be offline) and
+choose **Replace this computer**, or run `llbox link replace <computer>`. You
+get a line like the one above. On the new machine:
+
+    llbox join <code>
+
+The new computer takes over the old one's name, model prefix and role
+(a worker is replaced by a worker). Its settings come back from the last
+backup: model settings, panel layouts, rules, a few config settings, and each
+engine is installed again from its saved recipe and choices, as tasks you can
+watch in Activity. Models download again the first time they're needed. When
+it's done you're told in plain words what was restored, what needs you
+(for example, "Set your Hugging Face token again"; passwords and tokens are
+never in a backup) and what was left alone (where the old computer listened,
+its files). The old computer is removed as soon as the new one joins and can't
+come back with its old identity; a fresh code would be needed. If no backup
+was kept you can still replace it **without restoring**
+(`llbox link replace <computer> --without-restore`): the new computer takes
+over the name and prefix and starts empty.
 
 If a computer's own addresses don't work from where you are (say, a VPN
 address only your computer can use), choose others for just that computer:
@@ -272,10 +325,12 @@ llbox doctor [--fix]     check data dir, config, ports, database, service, expos
 llbox init               first-time setup: name, address other computers use, web access
                          (asks questions on a terminal; flags for scripts)
 llbox status [--json]    this node, linked computers, loaded models, running tasks
-llbox link invite        make a one-time code for another computer (--worker [--name N] [--address A]: the line for a worker)
-llbox worker CODE        set this machine up as a worker and link it (--foreground to run it in this window)
-llbox link join CODE     join the computers behind a code
-llbox link list|remove   see or remove linked computers
+llbox link invite        make the one line to run on a new machine (--worker, --name N, --address A, --port P, --ui on|local|off)
+llbox join CODE          set this machine up from a code and link it: your own computer or a worker
+                         (--foreground to run it in this window, --yes, --data-dir DIR)
+llbox link replace C     make the line for a machine that replaces the offline computer C (--without-restore)
+llbox link join CODE     link a computer that is already running to the computers behind a code
+llbox link list|remove   see (with each one's backup) or remove linked computers
 llbox link pin C ADDR... choose the addresses to reach computer C at (--clear to undo)
 llbox link prefix C P    set the model prefix of computer C (this one, or a worker) to P
 llbox link encryption C auto|always|off   how this computer talks to C (--this-computer required|optional: what it accepts from the internet)
@@ -296,8 +351,8 @@ Everything basic works without the web interface, including over SSH:
 ```sh
 llbox init                      # name, address, web access (flags: --name --address --ui --yes ...)
 llbox status                    # is it up, who is linked, what is loaded
-llbox link invite               # on the first computer: prints a code
-llbox link join <code>          # on the second computer
+llbox link invite               # on the first computer: prints a line to run on the new machine
+llbox join <code>               # on the new machine: sets itself up and links
 llbox ui off                    # turn the web interface off on this computer
 ```
 
