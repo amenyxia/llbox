@@ -100,8 +100,27 @@ func (r *Recipe) Plan(facts expr.Env, inputs map[string]any, installDir string) 
 		}
 		pl.Update = append(pl.Update, extra...)
 	}
+	if r.Launch.Health.HTTP != "" {
+		if u, err := expr.Interpolate(r.Launch.Health.HTTP, env); err == nil {
+			if h := hostOf(u); h != "" && !isLoopbackHost(h) {
+				ws.add("health check calls non-local host %s", h)
+			}
+		}
+	}
+	if r.Mount != nil && r.Mount.Upstream != "" {
+		if u, err := expr.Interpolate(r.Mount.Upstream, env); err == nil {
+			if h := hostOf(u); h != "" && !isLoopbackHost(h) {
+				ws.add("mount proxies to non-local host %s", h)
+			}
+		}
+	}
 	pl.Warnings = ws.list
 	return pl, nil
+}
+
+func isLoopbackHost(h string) bool {
+	h = strings.ToLower(strings.Trim(h, "[]"))
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
 }
 
 type warnSet struct {
@@ -247,16 +266,26 @@ func resolveSteps(steps []Step, field string, env expr.Env, ws *warnSet) ([]Reso
 	return out, nil
 }
 
+func isElevatedCmd(tok string) bool {
+	base := strings.ToLower(tok)
+	if i := strings.LastIndexAny(base, `/\`); i >= 0 {
+		base = base[i+1:]
+	}
+	switch strings.TrimSuffix(base, ".exe") {
+	case "sudo", "doas", "pkexec", "su", "runas":
+		return true
+	}
+	return false
+}
+
 func usesSudo(s ResolvedStep) bool {
 	for _, a := range s.Argv {
-		if a == "sudo" {
+		if isElevatedCmd(a) {
 			return true
 		}
-		if s.Shell {
-			for _, w := range strings.FieldsFunc(a, func(r rune) bool { return strings.ContainsRune(" \t\r\n;&|()`$", r) }) {
-				if w == "sudo" {
-					return true
-				}
+		for _, w := range strings.FieldsFunc(a, func(r rune) bool { return strings.ContainsRune(" \t\r\n;&|()`$", r) }) {
+			if isElevatedCmd(w) {
+				return true
 			}
 		}
 	}

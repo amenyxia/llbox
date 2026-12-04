@@ -38,6 +38,7 @@ type scrubber struct {
 	pairs [][2][]byte
 	pend  []byte // unprocessed input (a possible partial match)
 	out   []byte // processed output not yet returned
+	buf   []byte // reusable read buffer
 	err   error
 }
 
@@ -45,7 +46,7 @@ func newScrubber(src io.ReadCloser, pairs [][2][]byte) io.ReadCloser {
 	if len(pairs) == 0 {
 		return src
 	}
-	return &scrubber{src: src, pairs: pairs}
+	return &scrubber{src: src, pairs: pairs, buf: make([]byte, 32<<10)}
 }
 
 func (s *scrubber) Read(p []byte) (int, error) {
@@ -57,10 +58,9 @@ func (s *scrubber) Read(p []byte) (int, error) {
 			}
 			return 0, s.err
 		}
-		buf := make([]byte, 32<<10)
-		n, err := s.src.Read(buf)
+		n, err := s.src.Read(s.buf)
 		s.err = err
-		s.pend = append(s.pend, buf[:n]...)
+		s.pend = append(s.pend, s.buf[:n]...)
 		var rest []byte
 		s.out, rest = s.process(s.pend, false)
 		// Only unprocessed input is held back, so replacement text is never

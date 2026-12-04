@@ -36,6 +36,11 @@ type Options struct {
 	// resolve to private addresses and be fetched over plain http, such as
 	// configured mesh peers. nil = none.
 	AllowHost func(host string) bool
+	// AllowAddr reports host+port pairs that may resolve to private addresses
+	// and be fetched over plain http. When set, it takes precedence over
+	// AllowHost so only the peer's actual port (not arbitrary services on the
+	// same host) is reachable.
+	AllowAddr func(host, port string) bool
 	// AllowLocalHTTP permits plain http and loopback addresses for
 	// localhost/127.0.0.1/[::1] hosts. For tests only.
 	AllowLocalHTTP bool
@@ -69,8 +74,8 @@ func New(o Options) *Fetcher {
 		MaxIdleConns:          4,
 		IdleConnTimeout:       30 * time.Second,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, _, err := net.SplitHostPort(addr)
-			if err == nil && f.hostAllowed(host) {
+			host, port, err := net.SplitHostPort(addr)
+			if err == nil && f.addrAllowed(host, port) {
 				return plain.DialContext(ctx, network, addr)
 			}
 			return guarded.DialContext(ctx, network, addr)
@@ -94,9 +99,12 @@ func isLocalName(h string) bool {
 	return h == "localhost" || h == "127.0.0.1" || h == "::1"
 }
 
-func (f *Fetcher) hostAllowed(host string) bool {
+func (f *Fetcher) addrAllowed(host, port string) bool {
 	if f.o.AllowLocalHTTP && isLocalName(host) {
 		return true
+	}
+	if f.o.AllowAddr != nil {
+		return f.o.AllowAddr(host, port)
 	}
 	return f.o.AllowHost != nil && f.o.AllowHost(host)
 }
@@ -158,7 +166,11 @@ func (f *Fetcher) checkURL(u *url.URL) error {
 	case "http":
 		// Plain http only for test loopback and the owner's own mesh peers
 		// (often reached over a LAN or VPN without TLS).
-		if !f.hostAllowed(u.Hostname()) {
+		port := u.Port()
+		if port == "" {
+			port = "80"
+		}
+		if !f.addrAllowed(u.Hostname(), port) {
 			return errors.New("only https URLs are allowed")
 		}
 	default:

@@ -163,6 +163,109 @@ func validateGrants(g Grants, actor *Principal) error {
 	if actor == nil || !set.SubsetOf(actor.Caps) {
 		return ErrForbidden
 	}
+	// When an API key creates or edits a key, it cannot widen any grant
+	// dimension beyond its own grants (models, mounts, protocols, nodes,
+	// or choose_computer).
+	if actor.Kind == "key" {
+		if actor.Grants == nil {
+			return ErrForbidden
+		}
+		if !patternsSubset(g.Models, actor.Grants.Models, false) ||
+			!patternsSubset(g.Mounts, actor.Grants.Mounts, false) ||
+			!patternsSubset(g.Protocols, actor.Grants.Protocols, false) ||
+			!patternsSubset(g.Nodes, actor.Grants.Nodes, true) {
+			return ErrForbidden
+		}
+		if g.CanChooseComputer() && !actor.Grants.CanChooseComputer() {
+			return ErrForbidden
+		}
+	}
+	return nil
+}
+
+// patternsSubset reports whether child patterns are no broader than parent
+// patterns. When emptyMeansAll is true (as for Grants.Nodes), an empty parent
+// allows any child list, while a non-empty parent forbids an empty child list.
+func patternsSubset(child, parent []string, emptyMeansAll bool) bool {
+	if emptyMeansAll && len(parent) == 0 {
+		return true
+	}
+	if emptyMeansAll && len(child) == 0 {
+		return false
+	}
+	if len(child) == 0 {
+		return true
+	}
+	have := make(map[string]bool, len(parent))
+	for _, p := range parent {
+		if p == "*" {
+			return true
+		}
+		have[p] = true
+	}
+	for _, c := range child {
+		if !have[c] {
+			return false
+		}
+	}
+	return true
+}
+
+// cidrsSubset reports whether every CIDR in child is contained within at least
+// one CIDR in parent. Empty parent means unrestricted.
+func cidrsSubset(child, parent []string) bool {
+	if len(parent) == 0 {
+		return true
+	}
+	if len(child) == 0 {
+		return false
+	}
+	pNets := make([]netip.Prefix, 0, len(parent))
+	for _, p := range parent {
+		pfx, err := netip.ParsePrefix(p)
+		if err != nil {
+			return false
+		}
+		pNets = append(pNets, pfx.Masked())
+	}
+	for _, c := range child {
+		cfx, err := netip.ParsePrefix(c)
+		if err != nil {
+			return false
+		}
+		cfx = cfx.Masked()
+		ok := false
+		for _, pfx := range pNets {
+			if pfx.Bits() <= cfx.Bits() && pfx.Contains(cfx.Addr()) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// validateKeyActorLimits ensures a key-authenticated actor cannot create or
+// update a key with looser CIDR or expiration limits than its own key.
+func (s *Service) validateKeyActorLimits(ctx context.Context, actor *Principal, cidrs []string, exp *time.Time) error {
+	if actor == nil || actor.Kind != "key" {
+		return nil
+	}
+	ak, err := s.GetKey(ctx, actor.KeyID)
+	if err != nil {
+		return ErrForbidden
+	}
+	if !cidrsSubset(cidrs, ak.AllowCIDRs) {
+		return ErrForbidden
+	}
+	if ak.ExpiresAt != nil {
+		if exp == nil || exp.After(*ak.ExpiresAt) {
+			return ErrForbidden
+		}
+	}
 	return nil
 }
 
@@ -231,6 +334,9 @@ func (s *Service) CreateKey(ctx context.Context, creator *Principal, k NewKey) (
 	if k.ExpiresAt != nil && !k.ExpiresAt.After(s.now()) {
 		return "", nil, &ValidationError{"expires_at", "must be in the future"}
 	}
+	if err := s.validateKeyActorLimits(ctx, creator, k.AllowCIDRs, k.ExpiresAt); err != nil {
+		return "", nil, err
+	}
 	cidrs := k.AllowCIDRs
 	if cidrs == nil {
 		cidrs = []string{}
@@ -291,12 +397,20 @@ func (s *Service) GetKey(ctx context.Context, id string) (*APIKey, error) {
 
 // UpdateKey applies a patch with the same validation as CreateKey.
 func (s *Service) UpdateKey(ctx context.Context, editor *Principal, id string, p KeyPatch) (*APIKey, error) {
+	if editor == nil {
+		return nil, ErrForbidden
+	}
 	cur, err := s.GetKey(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	if cur.RevokedAt != nil {
 		return nil, ErrNotFound
+	}
+	// Editing a key requires holding every capability it currently grants,
+	// so a delegated keys.admin cannot tamper with higher-privileged keys.
+	if !NewCapSet(cur.Grants.Capabilities...).SubsetOf(editor.Caps) {
+		return nil, ErrForbidden
 	}
 	if p.Name != nil {
 		if err := validateKeyName(*p.Name); err != nil {
@@ -325,6 +439,9 @@ func (s *Service) UpdateKey(ctx context.Context, editor *Principal, id string, p
 			return nil, &ValidationError{"expires_at", "must be in the future"}
 		}
 		cur.ExpiresAt = *p.ExpiresAt
+	}
+	if err := s.validateKeyActorLimits(ctx, editor, cur.AllowCIDRs, cur.ExpiresAt); err != nil {
+		return nil, err
 	}
 	gj, _ := json.Marshal(cur.Grants)
 	cj, _ := json.Marshal(cur.AllowCIDRs)

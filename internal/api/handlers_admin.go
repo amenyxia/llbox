@@ -60,6 +60,10 @@ func (a *API) listAccounts(w http.ResponseWriter, r *http.Request, _ *auth.Princ
 }
 
 func (a *API) createAccount(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
+	if p.Kind == "key" {
+		httpx.WriteError(w, http.StatusForbidden, "forbidden", "accounts can only be managed by a signed-in user")
+		return
+	}
 	var in struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -90,6 +94,10 @@ func (a *API) createAccount(w http.ResponseWriter, r *http.Request, p *auth.Prin
 }
 
 func (a *API) updateAccount(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
+	if p.Kind == "key" {
+		httpx.WriteError(w, http.StatusForbidden, "forbidden", "accounts can only be managed by a signed-in user")
+		return
+	}
 	var in struct {
 		Role     *string `json:"role"`
 		Disabled *bool   `json:"disabled"`
@@ -133,6 +141,10 @@ func summarizeAccountPatch(user string, role *string, disabled *bool) string {
 }
 
 func (a *API) deleteAccount(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
+	if p.Kind == "key" {
+		httpx.WriteError(w, http.StatusForbidden, "forbidden", "accounts can only be managed by a signed-in user")
+		return
+	}
 	id := r.PathValue("id")
 	if _, err := a.accountWithin(r.Context(), p, id); err != nil {
 		a.writeAuthErr(w, err)
@@ -148,6 +160,10 @@ func (a *API) deleteAccount(w http.ResponseWriter, r *http.Request, p *auth.Prin
 }
 
 func (a *API) setAccountPassword(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
+	if p.Kind == "key" {
+		httpx.WriteError(w, http.StatusForbidden, "forbidden", "accounts can only be managed by a signed-in user")
+		return
+	}
 	var in struct {
 		Password string `json:"password"`
 	}
@@ -178,6 +194,10 @@ func (a *API) listRoles(w http.ResponseWriter, r *http.Request, _ *auth.Principa
 }
 
 func (a *API) putRole(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
+	if p.Kind == "key" {
+		httpx.WriteError(w, http.StatusForbidden, "forbidden", "roles can only be managed by a signed-in user")
+		return
+	}
 	var in struct {
 		Description  string   `json:"description"`
 		Capabilities []string `json:"capabilities"`
@@ -213,6 +233,10 @@ func (a *API) putRole(w http.ResponseWriter, r *http.Request, p *auth.Principal)
 }
 
 func (a *API) deleteRole(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
+	if p.Kind == "key" {
+		httpx.WriteError(w, http.StatusForbidden, "forbidden", "roles can only be managed by a signed-in user")
+		return
+	}
 	caps, err := a.d.Auth.RoleCaps(r.Context(), r.PathValue("name"))
 	if err != nil {
 		a.writeAuthErr(w, err) // missing role → 404
@@ -236,9 +260,13 @@ func (a *API) listCapabilities(w http.ResponseWriter, _ *http.Request, _ *auth.P
 // ---- API keys -----------------------------------------------------------
 
 // canManageKey reports whether p may see/modify key k: its own keys with
-// keys.manage, anyone's with keys.admin.
+// keys.manage, or another user's key with keys.admin provided p holds every
+// capability k currently grants.
 func canManageKey(p *auth.Principal, k *auth.APIKey) bool {
-	return p.Can(auth.KeysAdmin) || (p.Can(auth.KeysManage) && k.OwnerID == p.AccountID)
+	if p.Can(auth.KeysManage) && k.OwnerID == p.AccountID {
+		return auth.NewCapSet(k.Grants.Capabilities...).SubsetOf(p.Caps)
+	}
+	return p.Can(auth.KeysAdmin) && auth.NewCapSet(k.Grants.Capabilities...).SubsetOf(p.Caps)
 }
 
 func (a *API) listKeys(w http.ResponseWriter, r *http.Request, p *auth.Principal) {

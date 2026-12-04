@@ -157,6 +157,7 @@ func (g *Gateway) serveMountName(w http.ResponseWriter, r *http.Request, name, r
 
 	prefix := "/" + name
 	rp := &httputil.ReverseProxy{
+		Transport: localProxyTransport,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
 			if !subdomain {
@@ -315,12 +316,11 @@ func (g *Gateway) gate(w http.ResponseWriter, r *http.Request) {
 		g.renderGate(w, http.StatusOK, mount, next, msg)
 		return
 	}
-	// Form posts must come from this origin (login CSRF).
-	if o := r.Header.Get("Origin"); o != "" && o != "null" {
-		if u, err := url.Parse(o); err != nil || !strings.EqualFold(u.Host, r.Host) {
-			httpx.WriteError(w, http.StatusForbidden, "forbidden", "cross-site sign-in refused")
-			return
-		}
+	// Form posts must come from this origin (login CSRF); reject Origin: null
+	// (sandboxed iframes) and mismatches against the effective request host.
+	if err := checkGateOrigin(r); err != nil {
+		httpx.WriteError(w, http.StatusForbidden, "forbidden", err.Error())
+		return
 	}
 	ctx := r.Context()
 	ip := clientIP(r)
@@ -374,10 +374,23 @@ func (g *Gateway) gate(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
-// gateLogout ends the mount's gateway session.
+// gateLogout ends the mount's gateway session (POST-only to prevent logout CSRF).
 func (g *Gateway) gateLogout(w http.ResponseWriter, r *http.Request) {
 	httpx.SetOp(r, "gateway.gate_logout", "")
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		httpx.WriteError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST")
+		return
+	}
+	if err := checkGateOrigin(r); err != nil {
+		httpx.WriteError(w, http.StatusForbidden, "forbidden", err.Error())
+		return
+	}
 	mount := r.URL.Query().Get("mount")
+	if mount == "" {
+		_ = r.ParseForm()
+		mount = r.PostForm.Get("mount")
+	}
 	sub, isSub := g.subdomain(r)
 	if isSub {
 		mount = sub
@@ -389,6 +402,28 @@ func (g *Gateway) gateLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(cookieName(mount)); err == nil {
 		_ = g.d.Auth.RevokeGatewaySession(r.Context(), c.Value)
 	}
-	http.SetCookie(w, &http.Cookie{Name: cookieName(mount), Value: "", Path: path, MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	http.SetCookie(w, &http.Cookie{
+		Name: cookieName(mount), Value: "", Path: path, MaxAge: -1,
+		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: httpx.Info(r).Scheme == "https",
+	})
 	http.Redirect(w, r, "/_llbox/gate?"+url.Values{"mount": {mount}}.Encode(), http.StatusSeeOther)
+}
+
+func checkGateOrigin(r *http.Request) error {
+	o := r.Header.Get("Origin")
+	if o == "" {
+		return nil
+	}
+	if o == "null" {
+		return errors.New("cross-site sign-in refused")
+	}
+	host := httpx.Info(r).Host
+	if host == "" {
+		host = r.Host
+	}
+	u, err := url.Parse(o)
+	if err != nil || !strings.EqualFold(u.Host, host) {
+		return errors.New("cross-site sign-in refused")
+	}
+	return nil
 }

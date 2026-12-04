@@ -195,11 +195,14 @@ func bytesOnDisk(dest string, includes []string) int64 {
 	return total
 }
 
-// globMatch implements fnmatch as Python's huggingface_hub uses it: "*"
+func globMatch(pattern, name string) bool { return GlobMatch(pattern, name) }
+
+// GlobMatch implements fnmatch as Python's huggingface_hub uses it: "*"
 // matches any run of characters including "/", "?" matches one character,
 // everything else is literal ("[...]" classes are not supported and are
-// compared literally).
-func globMatch(pattern, name string) bool {
+// compared literally). Runs in O(len(pattern)*len(name)) worst case without
+// exponential backtracking.
+func GlobMatch(pattern, name string) bool {
 	px, nx := 0, 0
 	star, mark := -1, 0
 	for nx < len(name) {

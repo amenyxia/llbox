@@ -71,6 +71,9 @@ func (s *Service) fetchGit(ctx context.Context, r *tasks.Run, dir string, g *rec
 		}
 	}
 	if ref != "HEAD" {
+		if strings.HasPrefix(ref, "-") || strings.ContainsAny(ref, " \t\r\n\x00") {
+			return nil, fmt.Errorf("invalid git ref %q", ref)
+		}
 		r.SetStep("Checking out " + ref)
 		// Prefer the remote branch when ref names one, so updates move forward.
 		target := ref
@@ -239,30 +242,58 @@ func (p *progressReader) Read(b []byte) (int, error) {
 	return n, err
 }
 
-// safeJoin resolves an archive member name inside dir, rejecting absolute
-// paths and anything that escapes dir ("zip slip").
+// safeJoin resolves a relative path inside dir, rejecting absolute paths
+// and anything that escapes dir.
 func safeJoin(dir, name string) (string, error) {
+	rel, err := safeRel(name)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, rel), nil
+}
+
+// safeRel validates an archive member name and returns a clean relative path
+// inside the extraction root, rejecting absolute paths and ".." escapes.
+func safeRel(name string) (string, error) {
 	name = filepath.FromSlash(name)
 	if filepath.IsAbs(name) || strings.HasPrefix(name, `\`) || filepath.VolumeName(name) != "" {
 		return "", fmt.Errorf("archive member %q has an absolute path", name)
 	}
-	p := filepath.Join(dir, name)
-	rel, err := filepath.Rel(dir, p)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	clean := filepath.Clean(name)
+	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("archive member %q escapes the install dir", name)
 	}
-	return p, nil
+	return clean, nil
 }
 
-// checkLink rejects symlinks whose target would point outside dir.
-func checkLink(dir, linkPath, target string) error {
-	if filepath.IsAbs(target) {
-		return fmt.Errorf("symlink %s → %s is absolute", linkPath, target)
+// checkLink rejects symlinks whose target would escape dir, resolving any
+// already-created symlinks in the parent directory so chained symlinks cannot
+// smuggle an escaping target past lexical checks.
+func checkLink(root *os.Root, dir, rel, target string) error {
+	if filepath.IsAbs(target) || strings.HasPrefix(target, `\`) || filepath.VolumeName(target) != "" {
+		return fmt.Errorf("symlink %s → %s is absolute", rel, target)
 	}
-	resolved := filepath.Join(filepath.Dir(linkPath), filepath.FromSlash(target))
-	rel, err := filepath.Rel(dir, resolved)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("symlink %s → %s escapes the install dir", linkPath, target)
+	// Ensure no parent component of rel is itself a symlink.
+	parent := filepath.Dir(rel)
+	if parent != "." && parent != "" {
+		parts := strings.Split(parent, string(filepath.Separator))
+		cur := ""
+		for _, part := range parts {
+			if cur == "" {
+				cur = part
+			} else {
+				cur = filepath.Join(cur, part)
+			}
+			fi, err := root.Lstat(cur)
+			if err == nil && fi.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("symlink %s traverses symlinked parent %s", rel, cur)
+			}
+		}
+	}
+	resolved := filepath.Join(dir, parent, filepath.FromSlash(target))
+	r, err := filepath.Rel(dir, resolved)
+	if err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("symlink %s → %s escapes the install dir", rel, target)
 	}
 	return nil
 }
@@ -270,6 +301,11 @@ func checkLink(dir, linkPath, target string) error {
 const maxExtractBytes = 64 << 30 // guard against decompression bombs
 
 func extractTarGz(f io.Reader, dir string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	gz, err := gzip.NewReader(f)
 	if err != nil {
 		return err
@@ -285,32 +321,39 @@ func extractTarGz(f io.Reader, dir string) error {
 		if err != nil {
 			return err
 		}
-		p, err := safeJoin(dir, h.Name)
+		rel, err := safeRel(h.Name)
 		if err != nil {
 			return err
 		}
+		if rel == "." {
+			continue
+		}
 		switch h.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(p, 0o755); err != nil {
+			if err := root.MkdirAll(rel, 0o755); err != nil {
 				return err
 			}
 		case tar.TypeReg:
-			total += h.Size
-			if total > maxExtractBytes {
+			rem := maxExtractBytes - total
+			if h.Size < 0 || h.Size > rem {
 				return errors.New("archive too large")
 			}
-			if err := writeFile(p, tr, os.FileMode(h.Mode)&0o777); err != nil {
+			n, err := writeFileRoot(root, rel, tr, os.FileMode(h.Mode)&0o777, rem)
+			if err != nil {
 				return err
 			}
+			total += n
 		case tar.TypeSymlink:
-			if err := checkLink(dir, p, h.Linkname); err != nil {
+			if err := checkLink(root, dir, rel, h.Linkname); err != nil {
 				return err
 			}
-			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-				return err
+			if parent := filepath.Dir(rel); parent != "." && parent != "" {
+				if err := root.MkdirAll(parent, 0o755); err != nil {
+					return err
+				}
 			}
-			_ = os.Remove(p)
-			if err := os.Symlink(h.Linkname, p); err != nil {
+			_ = root.Remove(rel)
+			if err := root.Symlink(h.Linkname, rel); err != nil {
 				return err
 			}
 		default:
@@ -320,25 +363,29 @@ func extractTarGz(f io.Reader, dir string) error {
 }
 
 func extractZip(f io.ReaderAt, size int64, dir string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	zr, err := zip.NewReader(f, size)
 	if err != nil {
 		return err
 	}
-	var total uint64
+	var total int64
 	for _, zf := range zr.File {
-		p, err := safeJoin(dir, zf.Name)
+		rel, err := safeRel(zf.Name)
 		if err != nil {
 			return err
 		}
+		if rel == "." {
+			continue
+		}
 		if zf.FileInfo().IsDir() {
-			if err := os.MkdirAll(p, 0o755); err != nil {
+			if err := root.MkdirAll(rel, 0o755); err != nil {
 				return err
 			}
 			continue
-		}
-		total += zf.UncompressedSize64
-		if total > maxExtractBytes {
-			return errors.New("archive too large")
 		}
 		if zf.Mode()&os.ModeSymlink != 0 {
 			rc, err := zf.Open()
@@ -350,14 +397,23 @@ func extractZip(f io.ReaderAt, size int64, dir string) error {
 			if err != nil {
 				return err
 			}
-			if err := checkLink(dir, p, string(target)); err != nil {
+			if err := checkLink(root, dir, rel, string(target)); err != nil {
 				return err
 			}
-			_ = os.Remove(p)
-			if err := os.Symlink(string(target), p); err != nil {
+			if parent := filepath.Dir(rel); parent != "." && parent != "" {
+				if err := root.MkdirAll(parent, 0o755); err != nil {
+					return err
+				}
+			}
+			_ = root.Remove(rel)
+			if err := root.Symlink(string(target), rel); err != nil {
 				return err
 			}
 			continue
+		}
+		rem := maxExtractBytes - total
+		if rem <= 0 {
+			return errors.New("archive too large")
 		}
 		rc, err := zf.Open()
 		if err != nil {
@@ -367,13 +423,39 @@ func extractZip(f io.ReaderAt, size int64, dir string) error {
 		if mode == 0 {
 			mode = 0o644
 		}
-		err = writeFile(p, rc, mode)
+		n, err := writeFileRoot(root, rel, rc, mode, rem)
 		rc.Close()
 		if err != nil {
 			return err
 		}
+		total += n
 	}
 	return nil
+}
+
+func writeFileRoot(root *os.Root, rel string, r io.Reader, mode os.FileMode, limit int64) (int64, error) {
+	if parent := filepath.Dir(rel); parent != "." && parent != "" {
+		if err := root.MkdirAll(parent, 0o755); err != nil {
+			return 0, err
+		}
+	}
+	_ = root.Remove(rel) // replace symlinks rather than writing through them
+	f, err := root.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode|0o200)
+	if err != nil {
+		return 0, err
+	}
+	n, err := io.Copy(f, io.LimitReader(r, limit+1))
+	if err != nil {
+		f.Close()
+		_ = root.Remove(rel)
+		return 0, err
+	}
+	if n > limit {
+		f.Close()
+		_ = root.Remove(rel)
+		return 0, errors.New("archive too large")
+	}
+	return n, f.Close()
 }
 
 func writeFile(p string, r io.Reader, mode os.FileMode) error {

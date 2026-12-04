@@ -37,7 +37,7 @@ func SecretName(name string) bool {
 
 var (
 	// Well-known credential shapes.
-	tokenShapes = regexp.MustCompile(`(?i)\b(?:hf_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|` +
+	tokenShapes = regexp.MustCompile(`(?i)\b(?:llb_[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|` +
 		`AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*|glpat-[A-Za-z0-9_-]{16,})`)
 	bearerRe  = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{12,}`)
 	secretRef = regexp.MustCompile(`(?i)(\$\{?\s*secrets?[.:_ ]|\{\{\s*secrets?[.:_ ]|\bsecret:|\bsecrets://|\$\{?[A-Za-z0-9_]*(?:TOKEN|KEY|SECRET|PASSWORD|PASSWD|CREDENTIAL)[A-Za-z0-9_]*\}?)`)

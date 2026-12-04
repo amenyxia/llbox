@@ -497,6 +497,67 @@ func plural(n int, one, many string) string {
 	return fmt.Sprintf("%d %s", n, many)
 }
 
+// unsafeWorkerFlags are model/layer parameters that can execute arbitrary
+// code or read/write arbitrary host paths when restored from an untrusted
+// worker's backup.
+var unsafeWorkerFlags = map[string]bool{
+	"trust-remote-code":  true,
+	"trust_remote_code":  true,
+	"log-file":           true,
+	"chat-template-file": true,
+	"ssl-key-file":       true,
+	"ssl-cert-file":      true,
+	"lora":               true,
+	"lora-scaled":        true,
+	"control-vector":     true,
+}
+
+func hasUnsafeWorkerParams(params map[string]string) bool {
+	for k, v := range params {
+		norm := strings.ToLower(strings.TrimLeft(k, "-"))
+		if unsafeWorkerFlags[norm] {
+			return true
+		}
+		// Reject absolute paths smuggled inside parameter values.
+		if filepath.IsAbs(v) {
+			return true
+		}
+	}
+	return false
+}
+
+func safeWorkerModel(m models.Model) bool {
+	for _, f := range m.Files {
+		if filepath.IsAbs(f.Path) || strings.HasPrefix(f.Path, "..") {
+			return false
+		}
+	}
+	return !hasUnsafeWorkerParams(m.Params)
+}
+
+func safeWorkerInputs(inputs map[string]any) bool {
+	for k, v := range inputs {
+		s, ok := v.(string)
+		if !ok || s == "" {
+			continue
+		}
+		if strings.ContainsAny(s, "\r\n\x00") {
+			return false
+		}
+		switch strings.ToLower(k) {
+		case "ref":
+			if strings.HasPrefix(s, "-") || strings.ContainsAny(s, " \t") {
+				return false
+			}
+		case "python":
+			if filepath.IsAbs(s) || strings.ContainsAny(s, `/\`) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // restoreBackup applies the backup b of the computer this one replaces.
 func (n *Node) restoreBackup(ctx context.Context, b *mesh.Backup, info *mesh.ReplaceInfo) (*RestoreReport, error) {
 	_, d, err := decodeBundle(b.Data, info.Node)
@@ -509,6 +570,10 @@ func (n *Node) restoreBackup(ctx context.Context, b *mesh.Backup, info *mesh.Rep
 	// Model settings, parameter layers, profiles.
 	made, kept := 0, 0
 	for _, m := range d.Models {
+		if worker && !safeWorkerModel(m) {
+			rep.Skipped = append(rep.Skipped, fmt.Sprintf("the model setting %q (contains an absolute path or unsafe flag in a worker backup)", m.ID))
+			continue
+		}
 		if _, err := n.models.Create(ctx, m); err != nil {
 			if errors.Is(err, models.ErrExists) {
 				kept++
@@ -527,6 +592,10 @@ func (n *Node) restoreBackup(ctx context.Context, b *mesh.Backup, info *mesh.Rep
 	}
 	layers := 0
 	for _, l := range d.ParamLayers {
+		if worker && hasUnsafeWorkerParams(l.Params) {
+			rep.Skipped = append(rep.Skipped, fmt.Sprintf("the settings layer %q (contains unsafe flags in a worker backup)", l.Scope))
+			continue
+		}
 		if err := n.models.SetLayer(ctx, l.Scope, l.Params); err != nil {
 			rep.Skipped = append(rep.Skipped, fmt.Sprintf("the settings layer %q (%v)", l.Scope, err))
 			continue
@@ -604,6 +673,10 @@ func (n *Node) restoreBackup(ctx context.Context, b *mesh.Backup, info *mesh.Rep
 			// A worker isn't fully trusted: what its backup says to run is
 			// only run here when it is a recipe that ships with llbox.
 			rep.Installs = append(rep.Installs, RestoredInstall{ID: id, State: "failed", Message: "a worker's own recipe isn't run from its backup; install it again by hand"})
+			continue
+		}
+		if worker && !safeWorkerInputs(in.Inputs) {
+			rep.Installs = append(rep.Installs, RestoredInstall{ID: id, State: "failed", Message: "a worker's install inputs couldn't be trusted from its backup; install it again by hand"})
 			continue
 		}
 		q := &queuedInstall{id: id, spec: retrySpecOf(ref, in.Inputs)}
@@ -705,7 +778,8 @@ func (n *Node) restoreConfig(ctx context.Context, cfg map[string]any, info *mesh
 		rep.Attention = append(rep.Attention, fmt.Sprintf("Restart llbox on this computer so it uses its old name, %s.", name))
 	}
 	if dir := str("models", "dir"); dir != "" && dir != n.Config.Models.Dir {
-		if validModelsDir(dir) {
+		// Workers cannot redirect models.dir to an arbitrary absolute host path.
+		if (!worker || !filepath.IsAbs(dir)) && validModelsDir(dir) {
 			edits = append(edits, config.Edit{Path: []string{"models", "dir"}, Value: dir})
 			said = append(said, "the models folder")
 			rep.Attention = append(rep.Attention, "The models folder is back to "+dir+". Restart llbox on this computer to use it.")

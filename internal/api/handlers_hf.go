@@ -238,38 +238,12 @@ func globMatch(pattern, name string) bool {
 	if ok, err := path.Match(pattern, name); err == nil && ok {
 		return true
 	}
-	// path.Match's '*' stops at '/'; retry with the pattern's '*' allowed to
-	// span segments by matching against every suffix split.
+	// path.Match's '*' stops at '/'; retry with linear-time GlobMatch where '*'
+	// can span segments.
 	if !strings.Contains(pattern, "*") {
 		return false
 	}
-	return fnmatch(pattern, name)
-}
-
-// fnmatch is a small '*' / '?' matcher where '*' matches any run of bytes.
-func fnmatch(p, s string) bool {
-	for len(p) > 0 {
-		switch p[0] {
-		case '*':
-			for i := len(s); i >= 0; i-- {
-				if fnmatch(p[1:], s[i:]) {
-					return true
-				}
-			}
-			return false
-		case '?':
-			if s == "" {
-				return false
-			}
-			p, s = p[1:], s[1:]
-		default:
-			if s == "" || p[0] != s[0] {
-				return false
-			}
-			p, s = p[1:], s[1:]
-		}
-	}
-	return s == ""
+	return hf.GlobMatch(pattern, name)
 }
 
 func humanBytes(n int64) string {

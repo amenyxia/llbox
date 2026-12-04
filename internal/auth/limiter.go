@@ -5,7 +5,10 @@ import (
 	"time"
 )
 
-const limiterIdle = time.Hour
+const (
+	limiterIdle       = time.Hour
+	limiterMaxEntries = 100_000
+)
 
 // Limiter applies exponential backoff per key after a number of free
 // failures. It lives in memory only: a restart forgives, which is acceptable
@@ -69,6 +72,23 @@ func (l *Limiter) Fail(key string) {
 	}
 	e := l.items[key]
 	if e == nil || now.Sub(e.last) > limiterIdle {
+		if e == nil && len(l.items) >= limiterMaxEntries {
+			// Sweep expired entries first; if still full, evict the stalest entry.
+			var oldestKey string
+			var oldestTime time.Time
+			for k, v := range l.items {
+				if now.Sub(v.last) > limiterIdle {
+					delete(l.items, k)
+					continue
+				}
+				if oldestKey == "" || v.last.Before(oldestTime) {
+					oldestKey, oldestTime = k, v.last
+				}
+			}
+			if len(l.items) >= limiterMaxEntries && oldestKey != "" {
+				delete(l.items, oldestKey)
+			}
+		}
 		e = &limEntry{}
 		l.items[key] = e
 	}

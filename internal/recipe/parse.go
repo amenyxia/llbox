@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -291,6 +292,12 @@ func (p *parser) recipe(n *yaml.Node, r *Recipe) {
 			r.Description, _ = p.scalar(v, "description")
 		case "homepage":
 			r.Homepage, _ = p.scalar(v, "homepage")
+			if r.Homepage != "" {
+				u, err := url.Parse(r.Homepage)
+				if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+					p.add(v, "homepage", "must be an http:// or https:// URL")
+				}
+			}
 		case "inputs":
 			r.Inputs = p.inputs(v)
 		case "requires":

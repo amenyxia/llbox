@@ -56,27 +56,48 @@ func (h *actionHost) AllowURL(u *url.URL) error {
 }
 
 // AllowExec refuses privilege escalation unless the owner approved it for
-// this install.
+// this install. Inspects argv[0] as well as wrapper arguments and shell
+// command strings so wrappers like ["env", "sudo", ...] or ["sh", "-c", "sudo ..."]
+// cannot bypass the approval gate.
 func (h *actionHost) AllowExec(argv []string) error {
 	if len(argv) == 0 {
 		return errors.New("empty command")
 	}
-	// Split on both separators: a recipe may name a Windows path anywhere.
-	base := strings.ToLower(argv[0])
-	if i := strings.LastIndexAny(base, `/\`); i >= 0 {
-		base = base[i+1:]
-	}
-	switch strings.TrimSuffix(base, ".exe") {
-	case "sudo", "doas", "pkexec", "su", "runas":
+	if elev := findElevatedCommand(argv); elev != "" {
 		v, err := h.n.db.Setting(context.Background(), sudoApprovalKey(h.installID))
 		if err != nil {
 			return err
 		}
 		if v != "1" {
-			return fmt.Errorf("this action uses %s; an owner must approve elevated commands for %s first", base, h.installID)
+			return fmt.Errorf("this action uses %s; an owner must approve elevated commands for %s first", elev, h.installID)
 		}
 	}
 	return nil
+}
+
+func findElevatedCommand(argv []string) string {
+	isElev := func(tok string) string {
+		base := strings.ToLower(tok)
+		if i := strings.LastIndexAny(base, `/\`); i >= 0 {
+			base = base[i+1:]
+		}
+		switch strings.TrimSuffix(base, ".exe") {
+		case "sudo", "doas", "pkexec", "su", "runas":
+			return base
+		}
+		return ""
+	}
+	for _, a := range argv {
+		if e := isElev(a); e != "" {
+			return e
+		}
+		for _, w := range strings.FieldsFunc(a, func(r rune) bool { return strings.ContainsRune(" \t\r\n;&|()`$", r) }) {
+			if e := isElev(w); e != "" {
+				return e
+			}
+		}
+	}
+	return ""
 }
 
 // Builtin performs llbox operations on behalf of an action.

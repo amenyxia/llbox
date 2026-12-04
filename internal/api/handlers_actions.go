@@ -436,6 +436,10 @@ func valueStep(cfg map[string]any) (action.Step, error) {
 		if method == "" {
 			method = http.MethodGet
 		}
+		method = strings.ToUpper(method)
+		if method != http.MethodGet && method != http.MethodHead {
+			return action.Step{}, &action.InputError{Field: "source.http.method", Message: "value sources only allow GET or HEAD"}
+		}
 		if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
 			return action.Step{}, &action.InputError{Field: "source.http.path", Message: "must be a path like /queue"}
 		}
