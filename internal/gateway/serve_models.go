@@ -76,7 +76,12 @@ func (g *Gateway) serveModel(w http.ResponseWriter, r *http.Request, proto strin
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxInferenceBody))
 	if err != nil {
-		protocol.WriteError(w, proto, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body too large", 0)
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			protocol.WriteError(w, proto, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body too large", 0)
+			return
+		}
+		protocol.WriteError(w, proto, http.StatusBadRequest, "invalid_request_error", "failed to read request body", 0)
 		return
 	}
 	route, err := protocol.Inspect(r.URL.Path, body)
@@ -163,9 +168,19 @@ func (g *Gateway) serveModel(w http.ResponseWriter, r *http.Request, proto strin
 		// Served here, whatever the mesh could do.
 	case g.d.Remote != nil && !fwd:
 		allow := func(c Computer) bool { return g.allowed(p, dir, c, plain, proto) }
-		if node := g.d.Remote.PickModel(ctx, plain, proto, ok && mr.speaks(proto), allow); node != "" {
-			g.forwardModel(w, r, node, proto, route, forwardBody, p)
-			return
+		localOK := ok && mr.speaks(proto)
+		if node := g.d.Remote.PickModel(ctx, plain, proto, localOK, allow); node != "" {
+			if localOK {
+				// If the chosen peer fails with 502/503 before streaming, fall back locally.
+				fw := newFailoverWriter(w)
+				g.forwardModel(fw, r, node, proto, route, forwardBody, p)
+				if !fw.failed {
+					return
+				}
+			} else {
+				g.forwardModel(w, r, node, proto, route, forwardBody, p)
+				return
+			}
 		}
 	}
 	if !ok {
@@ -217,7 +232,9 @@ func (g *Gateway) serveLocal(w http.ResponseWriter, r *http.Request, proto strin
 	g.d.Runtime.Touch(x.ID)
 
 	start := time.Now()
+	defer func() { finish(http.StatusBadGateway, protocol.Stats{Duration: time.Since(start)}) }()
 	rp := &httputil.ReverseProxy{
+		Transport: localProxyTransport,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme = "http"
 			pr.Out.URL.Host = "127.0.0.1:" + strconv.Itoa(x.Port)

@@ -16,8 +16,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/amenyxia/llbox/internal/store"
 )
 
 // Relaying over members (DESIGN §15, "Addresses and routing").
@@ -462,8 +460,11 @@ func (m *Mesh) serveRelay(w http.ResponseWriter, r *http.Request) {
 		relayErr(w, http.StatusForbidden, "relay_refused", "only your own computers can send requests through a relay")
 		return
 	}
+	// Relayed streams, model loads, and tunnels can run well past llboxSrv's
+	// default 60s WriteTimeout.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	if m.d.Now == nil {
-		m.db.ExecContext(ctx, "UPDATE mesh_peers SET last_seen = ? WHERE id = ?", store.Now(), prev.ID)
+		m.touchLastSeen(ctx, prev.ID)
 	}
 	refuse := func(status int, code, msg string) { relayErr(w, status, code, msg) }
 

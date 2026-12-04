@@ -488,6 +488,7 @@ func (te *tunnelEnd) finish() {
 func (te *tunnelEnd) readLoop() {
 	defer te.close()
 	head := make([]byte, frameHead)
+	buf := make([]byte, frameMax)
 	for {
 		if _, err := io.ReadFull(te.leg, head); err != nil {
 			return
@@ -503,10 +504,15 @@ func (te *tunnelEnd) readLoop() {
 			if n == 0 || n > frameMax {
 				return
 			}
-			te.delivering.Store(true)
-			_, err := io.CopyN(te.c2, te.leg, int64(n))
-			te.delivering.Store(false)
+			// Read the frame from the network leg first with delivering=false,
+			// so watch() still detects a peer that drops mid-frame.
+			if _, err := io.ReadFull(te.leg, buf[:n]); err != nil {
+				return
+			}
 			te.lastRx.Store(time.Now().UnixNano())
+			te.delivering.Store(true)
+			_, err := te.c2.Write(buf[:n])
+			te.delivering.Store(false)
 			if err != nil {
 				return
 			}

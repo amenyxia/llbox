@@ -13,8 +13,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -71,6 +74,7 @@ type Instance struct {
 	proc   *proc.Process
 	recipe *recipe.Recipe
 	env    expr.Env
+	done   chan struct{} // closed by watch() once final state is written
 }
 
 // StartRequest configures a start.
@@ -106,7 +110,10 @@ func New(inst *installer.Service, facts *detect.Cache, events Publisher, logDir 
 	}
 	return &Manager{
 		inst: inst, facts: facts, events: events, logDir: logDir, log: log,
-		http:      &http.Client{Timeout: 30 * time.Second},
+		http: &http.Client{
+			Timeout:   30 * time.Second,
+			Transport: &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 8},
+		},
 		instances: map[string]*Instance{},
 	}
 }
@@ -213,7 +220,7 @@ func (m *Manager) Start(ctx context.Context, installID string, req StartRequest)
 		return nil, err
 	}
 	x := &Instance{ID: id, InstallID: installID, Kind: in.Kind, Model: req.Model, Port: port,
-		State: StateStarting, Started: time.Now(), recipe: r}
+		State: StateStarting, Started: time.Now(), recipe: r, done: make(chan struct{})}
 	m.instances[id] = x
 	m.mu.Unlock()
 
@@ -229,7 +236,15 @@ func (m *Manager) Start(ctx context.Context, installID string, req StartRequest)
 	} else {
 		env["model"] = map[string]any{}
 	}
+	m.mu.Lock()
 	x.env = env
+	if x.State == StateStopping {
+		x.State = StateStopped
+		close(x.done)
+		m.mu.Unlock()
+		return nil, context.Canceled
+	}
+	m.mu.Unlock()
 
 	params := req.Params
 	if req.Model != nil && req.Model.Path != "" {
@@ -242,6 +257,11 @@ func (m *Manager) Start(ctx context.Context, installID string, req StartRequest)
 	healthURL, expect, err := r.HealthURL(env)
 	if err != nil {
 		return nil, m.fail(x, err)
+	}
+	if healthURL != "" {
+		if err := checkLoopbackURL(healthURL); err != nil {
+			return nil, m.fail(x, err)
+		}
 	}
 	if err := os.MkdirAll(m.logDir, 0o700); err != nil {
 		return nil, m.fail(x, err)
@@ -259,24 +279,55 @@ func (m *Manager) Start(ctx context.Context, installID string, req StartRequest)
 	}
 	m.mu.Lock()
 	x.proc, x.PID = p, p.PID()
+	aborted := x.State == StateStopping
 	m.mu.Unlock()
+	if aborted {
+		_ = p.Stop("TERM", 5*time.Second)
+		<-p.Done()
+		m.mu.Lock()
+		x.State = StateStopped
+		close(x.done)
+		m.mu.Unlock()
+		m.publish(x)
+		return nil, context.Canceled
+	}
 	m.publish(x)
 
 	timeout := r.Launch.ReadyTimeout
 	if timeout <= 0 {
 		timeout = 10 * time.Minute
 	}
-	go m.watch(x, healthURL, expect, timeout)
+	go m.watch(x, p, healthURL, expect, timeout)
 	return m.snapshot(x), nil
 }
 
+func checkLoopbackURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return fmt.Errorf("health URL %q must be http(s) on loopback", raw)
+	}
+	h := strings.ToLower(u.Hostname())
+	ip := net.ParseIP(h)
+	if h != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		return fmt.Errorf("health URL %q must target loopback (127.0.0.1/localhost), not %s", raw, u.Host)
+	}
+	return nil
+}
+
 // watch waits for health, then for the process to exit.
-func (m *Manager) watch(x *Instance, url string, expect int, timeout time.Duration) {
+func (m *Manager) watch(x *Instance, p *proc.Process, healthURL string, expect int, timeout time.Duration) {
+	defer close(x.done)
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() { <-x.proc.Done(); cancel() }()
-	err := error(nil)
-	if url != "" {
-		err = proc.WaitHealthy(ctx, x.proc, url, expect, timeout)
+	go func() { <-p.Done(); cancel() }()
+	var err error
+	if healthURL != "" {
+		err = proc.WaitHealthy(ctx, p, healthURL, expect, timeout)
+	}
+	if err != nil {
+		// Stop the failed process before exposing StateFailed so a new Start
+		// cannot collide on VRAM or port while the old process is still exiting.
+		_ = p.Stop("TERM", 5*time.Second)
+		<-p.Done()
 	}
 	m.mu.Lock()
 	if x.State == StateStarting {
@@ -288,12 +339,9 @@ func (m *Manager) watch(x *Instance, url string, expect int, timeout time.Durati
 		}
 	}
 	m.mu.Unlock()
-	if err != nil {
-		_ = x.proc.Stop("TERM", 5*time.Second)
-	}
 	m.publish(x)
 
-	<-x.proc.Done()
+	<-p.Done()
 	cancel()
 	m.mu.Lock()
 	switch x.State {
@@ -301,7 +349,7 @@ func (m *Manager) watch(x *Instance, url string, expect int, timeout time.Durati
 		x.State = StateStopped
 	case StateReady, StateStarting:
 		x.State = StateFailed
-		if e := x.proc.ExitErr(); e != nil {
+		if e := p.ExitErr(); e != nil {
 			x.Error = "exited: " + e.Error()
 		} else {
 			x.Error = "exited unexpectedly"
@@ -334,6 +382,13 @@ func (m *Manager) fail(x *Instance, err error) error {
 	msg, output := startFailure(err)
 	m.mu.Lock()
 	x.State, x.Error, x.Output = StateFailed, msg, output
+	if x.done != nil {
+		select {
+		case <-x.done:
+		default:
+			close(x.done)
+		}
+	}
 	m.mu.Unlock()
 	m.publish(x)
 	return err
@@ -343,7 +398,7 @@ func (m *Manager) fail(x *Instance, err error) error {
 func (m *Manager) Stop(ctx context.Context, id string) error {
 	m.mu.Lock()
 	x, ok := m.instances[id]
-	if !ok || x.proc == nil {
+	if !ok {
 		m.mu.Unlock()
 		return ErrNotFound
 	}
@@ -352,17 +407,30 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 		return nil
 	}
 	x.State = StateStopping
+	p := x.proc
+	done := x.done
 	sig, grace := x.recipe.Lifecycle.Stop.Signal, x.recipe.Lifecycle.Stop.Grace
 	m.mu.Unlock()
 	m.publish(x)
-	if sig == "" {
-		sig = "TERM"
+	var err error
+	if p != nil {
+		if sig == "" {
+			sig = "TERM"
+		}
+		if grace <= 0 {
+			grace = 10 * time.Second
+		}
+		err = p.Stop(sig, grace)
 	}
-	if grace <= 0 {
-		grace = 10 * time.Second
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			if err == nil {
+				err = ctx.Err()
+			}
+		}
 	}
-	err := x.proc.Stop(sig, grace)
-	<-x.proc.Done()
 	return err
 }
 
@@ -370,11 +438,17 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 func (m *Manager) Free(ctx context.Context, id string) error {
 	m.mu.Lock()
 	x, ok := m.instances[id]
-	m.mu.Unlock()
 	if !ok || x.proc == nil || x.State != StateReady {
+		m.mu.Unlock()
 		return ErrNotFound
 	}
 	node := x.recipe.Lifecycle.Free
+	port := x.Port
+	env := make(expr.Env, len(x.env))
+	for k, v := range x.env {
+		env[k] = v
+	}
+	m.mu.Unlock()
 	if node.Kind == 0 {
 		return ErrNoFree
 	}
@@ -384,41 +458,89 @@ func (m *Manager) Free(ctx context.Context, id string) error {
 			URL    string         `yaml:"url"`
 			JSON   map[string]any `yaml:"json"`
 		} `yaml:"http"`
+		Exec *struct {
+			Argv    []string `yaml:"argv"`
+			Timeout string   `yaml:"timeout"`
+		} `yaml:"exec"`
 	}
-	if err := node.Decode(&spec); err != nil || spec.HTTP == nil {
-		return fmt.Errorf("unsupported free action (phase 2 supports http only): %v", err)
+	if err := node.Decode(&spec); err != nil || (spec.HTTP == nil && spec.Exec == nil) {
+		return fmt.Errorf("unsupported free action (expected http or exec): %v", err)
 	}
-	url, err := expr.Interpolate(spec.HTTP.URL, x.env)
-	if err != nil {
-		return err
-	}
-	if !strings.HasPrefix(url, fmt.Sprintf("http://127.0.0.1:%d/", x.Port)) {
-		// Actions may only reach their own instance (DESIGN.md §12.6).
-		return fmt.Errorf("free action URL %q must target this instance", url)
-	}
-	method := strings.ToUpper(spec.HTTP.Method)
-	if method == "" {
-		method = http.MethodPost
-	}
-	var body io.Reader
-	if spec.HTTP.JSON != nil {
-		b, _ := json.Marshal(spec.HTTP.JSON)
-		body = bytes.NewReader(b)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, url, body)
-	if err != nil {
-		return err
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	res, err := m.http.Do(req)
-	if err != nil {
-		return err
-	}
-	res.Body.Close()
-	if res.StatusCode >= 300 {
-		return fmt.Errorf("free action: %s", res.Status)
+	if spec.Exec != nil {
+		if len(spec.Exec.Argv) == 0 {
+			return errors.New("free exec action has empty argv")
+		}
+		argv := make([]string, len(spec.Exec.Argv))
+		for i, a := range spec.Exec.Argv {
+			s, err := expr.Interpolate(a, env)
+			if err != nil {
+				return err
+			}
+			argv[i] = s
+		}
+		// Never allow unapproved privilege escalation from lifecycle.free.
+		for _, tok := range argv {
+			base := strings.ToLower(filepath.Base(tok))
+			switch strings.TrimSuffix(base, ".exe") {
+			case "sudo", "doas", "pkexec", "su", "runas":
+				return fmt.Errorf("free exec action may not invoke %s", base)
+			}
+		}
+		timeout := 30 * time.Second
+		if spec.Exec.Timeout != "" {
+			if d, err := time.ParseDuration(spec.Exec.Timeout); err == nil && d > 0 && d <= 2*time.Minute {
+				timeout = d
+			}
+		}
+		ectx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		cmd := exec.CommandContext(ectx, argv[0], argv[1:]...)
+		if dir, ok := env["install_dir"].(string); ok && dir != "" {
+			cmd.Dir = dir
+		}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			msg := strings.TrimSpace(string(out))
+			if len(msg) > 200 {
+				msg = msg[:200]
+			}
+			if msg != "" {
+				return fmt.Errorf("free exec action: %w (%s)", err, msg)
+			}
+			return fmt.Errorf("free exec action: %w", err)
+		}
+	} else {
+		rawURL, err := expr.Interpolate(spec.HTTP.URL, env)
+		if err != nil {
+			return err
+		}
+		if !strings.HasPrefix(rawURL, fmt.Sprintf("http://127.0.0.1:%d/", port)) {
+			// Actions may only reach their own instance (DESIGN.md §12.6).
+			return fmt.Errorf("free action URL %q must target this instance", rawURL)
+		}
+		method := strings.ToUpper(spec.HTTP.Method)
+		if method == "" {
+			method = http.MethodPost
+		}
+		var body io.Reader
+		if spec.HTTP.JSON != nil {
+			b, _ := json.Marshal(spec.HTTP.JSON)
+			body = bytes.NewReader(b)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, rawURL, body)
+		if err != nil {
+			return err
+		}
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		res, err := m.http.Do(req)
+		if err != nil {
+			return err
+		}
+		res.Body.Close()
+		if res.StatusCode >= 300 {
+			return fmt.Errorf("free action: %s", res.Status)
+		}
 	}
 	m.mu.Lock()
 	x.Freed = true
@@ -474,11 +596,15 @@ func (m *Manager) Get(id string) (*Instance, error) {
 func (m *Manager) Logs(id string, n int) ([]string, error) {
 	m.mu.Lock()
 	x, ok := m.instances[id]
+	var p *proc.Process
+	if ok {
+		p = x.proc
+	}
 	m.mu.Unlock()
-	if !ok || x.proc == nil {
+	if !ok || p == nil {
 		return nil, ErrNotFound
 	}
-	return x.proc.Tail(n), nil
+	return p.Tail(n), nil
 }
 
 // Running reports whether any instance of install id is up.
@@ -509,7 +635,7 @@ func (m *Manager) Forget(installID string) {
 func (m *Manager) Shutdown(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, x := range m.List() {
-		if x.State == StateStarting || x.State == StateReady {
+		if x.State == StateStarting || x.State == StateReady || x.State == StateStopping {
 			wg.Add(1)
 			go func(id string) { defer wg.Done(); _ = m.Stop(ctx, id) }(x.ID)
 		}

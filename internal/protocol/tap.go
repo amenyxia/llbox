@@ -217,6 +217,7 @@ type payload struct {
 			Content          json.RawMessage `json:"content"`
 			ReasoningContent json.RawMessage `json:"reasoning_content"`
 			Reasoning        json.RawMessage `json:"reasoning"`
+			ToolCalls        json.RawMessage `json:"tool_calls"`
 		} `json:"delta"`
 		Text json.RawMessage `json:"text"`
 	} `json:"choices"`
@@ -283,7 +284,7 @@ func (a *acc) addPlainError(b []byte) {
 func (a *acc) merge(p *payload) (content bool) {
 	for _, c := range p.Choices {
 		if nonEmpty(c.Delta.Content) || nonEmpty(c.Delta.ReasoningContent) ||
-			nonEmpty(c.Delta.Reasoning) || nonEmpty(c.Text) {
+			nonEmpty(c.Delta.Reasoning) || nonEmptyArray(c.Delta.ToolCalls) || nonEmpty(c.Text) {
 			content = true
 		}
 	}
@@ -335,7 +336,16 @@ func (a *acc) merge(p *payload) (content bool) {
 	return content
 }
 
+func nonEmptyArray(r json.RawMessage) bool {
+	s := strings.TrimSpace(string(r))
+	return s != "" && s != "null" && s != "[]"
+}
+
 func (a *acc) usage(u *usageJSON) {
+	if u.PromptTokens == 0 && u.InputTokens == 0 && u.CompletionTokens == 0 && u.OutputTokens == 0 &&
+		u.CacheRead == 0 && u.CacheCreate == 0 && u.PromptDetails.Cached == 0 && u.InputDetails.Cached == 0 {
+		return // ignore empty "usage": {} chunks so llama.cpp timings fallback still works
+	}
 	a.sawUsage = true
 	setI(&a.in, u.PromptTokens)
 	setI(&a.in, u.InputTokens)

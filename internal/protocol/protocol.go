@@ -64,7 +64,15 @@ func Inspect(reqPath string, body []byte) (*Route, error) {
 		r.Path = strings.TrimPrefix(reqPath, anthropicPrefix)
 	case strings.HasPrefix(reqPath, "/v1/"):
 		r.Protocol = OpenAI
-		r.Path = reqPath
+		// Route /v1/tokenize and /v1/detokenize to llama-server's native endpoints.
+		switch reqPath {
+		case "/v1/tokenize":
+			r.Path = "/tokenize"
+		case "/v1/detokenize":
+			r.Path = "/detokenize"
+		default:
+			r.Path = reqPath
+		}
 	default:
 		return nil, &Error{Status: http.StatusNotFound, Type: "not_found_error", Message: "unknown path " + reqPath}
 	}
@@ -130,7 +138,7 @@ func SetModel(body []byte, model string) (out []byte, ok bool) {
 // (the client already set include_usage, either value).
 func addIncludeUsage(body, opts []byte) ([]byte, error) {
 	o := bytes.TrimSpace(opts)
-	if len(o) == 0 || string(o) == "null" {
+	if len(o) == 0 {
 		// Splice before the final brace so the rest stays byte-identical.
 		end := bytes.LastIndexByte(body, '}')
 		if end < 0 {
@@ -145,6 +153,15 @@ func addIncludeUsage(body, opts []byte) ([]byte, error) {
 		out = append(out, sep+`"stream_options":{"include_usage":true}`...)
 		out = append(out, body[end:]...)
 		return out, nil
+	}
+	if string(o) == "null" {
+		// Replace the existing null key instead of appending a duplicate key.
+		var top map[string]json.RawMessage
+		if err := json.Unmarshal(body, &top); err != nil {
+			return nil, badRequest("invalid JSON body")
+		}
+		top["stream_options"] = json.RawMessage(`{"include_usage":true}`)
+		return json.Marshal(top)
 	}
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(o, &m); err != nil {

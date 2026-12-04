@@ -117,6 +117,27 @@ func newID() string {
 	return "tsk_" + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b[:])[:16])
 }
 
+// Shutdown cancels every running task and waits for them to exit until ctx
+// expires, so background work stops cleanly before the database closes.
+func (m *Manager) Shutdown(ctx context.Context) {
+	m.mu.Lock()
+	runs := make([]*Run, 0, len(m.runs))
+	for _, r := range m.runs {
+		runs = append(runs, r)
+	}
+	m.mu.Unlock()
+	for _, r := range runs {
+		r.cancel()
+	}
+	for _, r := range runs {
+		select {
+		case <-r.done:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
 func (m *Manager) logPath(id string) string { return filepath.Join(m.logDir, "tasks", id+".log") }
 
 // Start runs fn in a goroutine and returns the new task's initial snapshot.
@@ -457,14 +478,22 @@ func (m *Manager) Logs(id string, from int) ([]string, int, error) {
 		return nil, 0, err
 	}
 	defer f.Close()
+	const maxReadBytes = 16 << 20 // cap per-call memory on huge finished build logs
 	var out []string
+	var readBytes int
 	n := 0
 	br := bufio.NewReaderSize(f, 8192)
 	for {
 		line, err := br.ReadString('\n')
 		if len(line) > 0 {
 			if n >= from {
-				out = append(out, strings.TrimSuffix(line, "\n"))
+				s := strings.TrimSuffix(line, "\n")
+				out = append(out, s)
+				readBytes += len(s)
+				if readBytes >= maxReadBytes {
+					n++
+					break
+				}
 			}
 			n++
 		}

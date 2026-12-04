@@ -243,9 +243,14 @@ func (n *Node) serveMeshForward(w http.ResponseWriter, r *http.Request, c *mesh.
 			httpx.WriteError(w, http.StatusNotFound, "not_found", "no API")
 			return
 		}
+		// Forwarded API calls (model loads, prompt tests, action runs, SSE)
+		// may outlive llboxSrv's default 60s WriteTimeout.
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 		r.URL.Path, r.URL.RawPath = strings.TrimPrefix(path, "/mesh"), ""
 		n.api.ServeAs(w, r, p)
 	case strings.HasPrefix(path, "/mesh/gateway/"):
+		// Forwarded inference streams and cold model loads can run for many minutes.
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 		r.URL.Path, r.URL.RawPath = strings.TrimPrefix(path, "/mesh/gateway"), ""
 		n.gw.ServeForwarded(w, r, p)
 	default:
@@ -656,20 +661,42 @@ func (n *Node) registerSharedKinds() {
 	}
 }
 
-// isPeerHost lets the safe fetcher reach mesh peers on private networks
-// (another node's /s/ links and catalogs).
+// isPeerHost lets the safe fetcher reach member mesh peers on private networks
+// (another node's /s/ links and catalogs). Workers are excluded: they never
+// host shares or catalogs, and their self-advertised addresses are untrusted.
 func (n *Node) isPeerHost(host string) bool {
+	return n.isPeerAddr(host, "")
+}
+
+// isPeerAddr reports whether host (and, when port is non-empty, port) matches
+// an active member peer's configured or pinned address.
+func (n *Node) isPeerAddr(host, port string) bool {
 	peers, err := n.mesh.Peers(context.Background())
 	if err != nil {
 		return false
 	}
 	for _, p := range peers {
-		if p.RevokedAt != nil {
+		if p.RevokedAt != nil || p.Role == mesh.RoleWorker {
 			continue
 		}
-		// Every address the peer advertises and every one pinned for it.
+		// Every address the member advertises and every one pinned for it.
 		for _, a := range append(append([]string{p.URL}, p.Addresses...), p.Pinned...) {
-			if u, err := url.Parse(a); err == nil && u.Hostname() != "" && strings.EqualFold(u.Hostname(), host) {
+			u, err := url.Parse(a)
+			if err != nil || u.Hostname() == "" || !strings.EqualFold(u.Hostname(), host) {
+				continue
+			}
+			if port == "" {
+				return true
+			}
+			uPort := u.Port()
+			if uPort == "" {
+				if u.Scheme == "https" {
+					uPort = "443"
+				} else {
+					uPort = "80"
+				}
+			}
+			if uPort == port {
 				return true
 			}
 		}

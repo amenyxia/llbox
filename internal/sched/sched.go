@@ -41,9 +41,12 @@ type Options struct {
 	Claims func(ctx context.Context, x *engine.Instance) Resources
 	// Drain waits for an instance's in-flight requests before eviction
 	// (the gateway provides it). Optional.
-	Drain  func(ctx context.Context, id string) error
-	Events Publisher
-	Log    *slog.Logger
+	Drain func(ctx context.Context, id string) error
+	// InFlight reports the number of active requests on an instance so
+	// idle reaping never evicts an instance mid-request. Optional.
+	InFlight func(id string) int
+	Events   Publisher
+	Log      *slog.Logger
 	// Poll is how often Ensure checks readiness (default 250ms).
 	Poll time.Duration
 }
@@ -242,8 +245,17 @@ func (s *Scheduler) ReapIdle(ctx context.Context) {
 	}
 	defer s.switchMu.Unlock()
 	for _, e := range s.Policy().IdleVictims(s.Snapshot(ctx), time.Now()) {
+		if s.o.InFlight != nil && s.o.InFlight(e.ID) > 0 {
+			s.Touch(e.ID) // still actively serving a request
+			continue
+		}
 		s.o.Log.Info("unloading idle instance", "instance", e.ID, "via", e.Via, "reason", e.Reason)
-		if err := s.o.Engine.Evict(ctx, e.ID, e.Via); err != nil && !errors.Is(err, engine.ErrNotFound) {
+		err := s.o.Engine.Evict(ctx, e.ID, e.Via)
+		if err != nil && !errors.Is(err, engine.ErrNotFound) && e.Via == ViaFree {
+			s.o.Log.Warn("idle free failed, stopping instead", "instance", e.ID, "err", err)
+			err = s.o.Engine.Evict(ctx, e.ID, ViaStop)
+		}
+		if err != nil && !errors.Is(err, engine.ErrNotFound) {
 			s.o.Log.Warn("idle unload failed", "instance", e.ID, "err", err)
 			continue
 		}

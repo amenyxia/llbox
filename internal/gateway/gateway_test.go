@@ -403,6 +403,9 @@ func TestGateFlow(t *testing.T) {
 	if res, _ := post(url.Values{"mount": {"comfyui"}, "username": {"alice"}, "password": {"correct horse battery"}}, "https://evil.example"); res.StatusCode != 403 {
 		t.Fatalf("cross-site: %d", res.StatusCode)
 	}
+	if res, _ := post(url.Values{"mount": {"comfyui"}, "username": {"alice"}, "password": {"correct horse battery"}}, "null"); res.StatusCode != 403 {
+		t.Fatalf("null origin: %d", res.StatusCode)
+	}
 	res, _ = post(url.Values{"mount": {"comfyui"}, "next": {"//evil.example/x"}, "username": {"alice"}, "password": {"correct horse battery"}}, "")
 	if res.StatusCode != 303 || res.Header.Get("Location") != "/comfyui/" {
 		t.Fatalf("login: %d %v", res.StatusCode, res.Header)
@@ -427,8 +430,16 @@ func TestGateFlow(t *testing.T) {
 		t.Fatalf("gateway cookie leaked: %v", up.Header)
 	}
 
-	// Logout ends it.
-	get("/_llbox/gate/logout?mount=comfyui")
+	// GET logout is refused (logout CSRF); POST logout ends the session.
+	if res := get("/_llbox/gate/logout?mount=comfyui"); res.StatusCode != 405 {
+		t.Fatalf("GET logout should be 405, got %d", res.StatusCode)
+	}
+	logoutReq, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/_llbox/gate/logout?mount=comfyui", nil)
+	logoutRes, err := c.Do(logoutReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logoutRes.Body.Close()
 	if res := get("/comfyui/page"); res.StatusCode != 303 {
 		t.Fatalf("after logout: %d", res.StatusCode)
 	}

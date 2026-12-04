@@ -252,7 +252,15 @@ func (o *output) subscribe(fn func(string)) {
 func WaitHealthy(ctx context.Context, p *Process, url string, expect int, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	client := &http.Client{Timeout: healthReqTTL}
+	client := &http.Client{
+		Timeout: healthReqTTL,
+		Transport: &http.Transport{
+			Proxy: nil,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	var done <-chan struct{}
 	if p != nil {
 		done = p.done

@@ -56,7 +56,7 @@ func (n *Node) startControl() (*http.Server, net.Listener, error) {
 		httpx.WithHistory(n.history, nil),
 	)
 	srv := httpx.NewServer(sock, h, httpx.ServerOptions{
-		ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second,
+		ReadTimeout: 30 * time.Second, WriteTimeout: 10 * time.Minute,
 	})
 	return srv, ln, nil
 }

@@ -57,6 +57,7 @@ type Query struct {
 	Since, Until                                          time.Time
 	ActorKind, ActorID, Port, Operation, PathPrefix, Text string // Text: substring over path/operation/target/summary/actor
 	MinStatus                                             int
+	HideUI                                                bool  // omit noisy read-only admin polling and mesh background sync
 	Before                                                int64 // id cursor (exclusive); 0 = newest
 	Limit                                                 int   // default 100, max 1000
 }
@@ -237,6 +238,9 @@ func (s *Store) Query(ctx context.Context, q Query) ([]StoredEntry, error) {
 	}
 	if q.MinStatus > 0 {
 		add("status >= ?", q.MinStatus)
+	}
+	if q.HideUI {
+		add(`NOT (status < 400 AND ((method = 'GET' AND port = 'llbox' AND path LIKE '/api/v2/%') OR path LIKE '/mesh/%'))`)
 	}
 	if q.Before > 0 {
 		add("id < ?", q.Before)

@@ -103,6 +103,7 @@ type Mesh struct {
 	joining        atomic.Pointer[pendingJoin]
 	peerGen        atomic.Int64
 	syncMu         sync.Map // peer id -> *sync.Mutex
+	lastSeenAt     sync.Map // peer id -> int64 unix ms of last DB last_seen write
 	recheckBusy    sync.Map // peer id -> true while its addresses are being rechecked
 	pushSoon       atomic.Bool
 	backupDraft    atomic.Pointer[json.RawMessage] // this node's backup while it is being published (backup.go)
@@ -357,11 +358,23 @@ func (m *Mesh) signedWith(v *Verifier, allowRevoked, workerOK bool, maxBody int6
 			return
 		}
 		if m.d.Now == nil && !c.Revoked {
-			m.db.ExecContext(r.Context(), "UPDATE mesh_peers SET last_seen = ? WHERE id = ?", store.Now(), c.Node)
+			m.touchLastSeen(r.Context(), c.Node)
 		}
 		r = r.WithContext(context.WithValue(r.Context(), callerKey{}, c))
 		h(w, r, c)
 	}
+}
+
+// touchLastSeen records that peer id was seen, debounced to at most one
+// SQLite write per 30 seconds per peer so hot mesh traffic avoids DB churn.
+func (m *Mesh) touchLastSeen(ctx context.Context, peerID string) {
+	now := store.Now()
+	const debounceMS = 30_000
+	if prev, ok := m.lastSeenAt.Load(peerID); ok && now-prev.(int64) < debounceMS {
+		return
+	}
+	m.lastSeenAt.Store(peerID, now)
+	_, _ = m.db.ExecContext(ctx, "UPDATE mesh_peers SET last_seen = ? WHERE id = ?", now, peerID)
 }
 
 // writeSigned writes a JSON response signed for the request's nonce.

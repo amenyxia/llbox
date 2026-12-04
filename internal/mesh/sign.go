@@ -112,8 +112,9 @@ type Verifier struct {
 	Lookup KeyLookup
 	Now    func() time.Time
 
-	mu     sync.Mutex
-	nonces map[string]time.Time
+	mu        sync.Mutex
+	nonces    map[string]time.Time
+	lastSweep time.Time
 }
 
 // Caller is the verified origin of a request.
@@ -218,12 +219,13 @@ func (v *Verifier) remember(key string, now time.Time) bool {
 	if _, seen := v.nonces[key]; seen {
 		return false
 	}
-	if len(v.nonces) > 4096 {
+	if len(v.nonces) > 4096 && now.Sub(v.lastSweep) >= 5*time.Second {
 		for k, t := range v.nonces {
 			if now.Sub(t) > 2*replayWindow {
 				delete(v.nonces, k)
 			}
 		}
+		v.lastSweep = now
 	}
 	v.nonces[key] = now
 	return true

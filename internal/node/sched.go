@@ -45,6 +45,12 @@ func (n *Node) openScheduler(ctx context.Context) error {
 			}
 			return n.gw.Drain(ctx, id, time.Minute)
 		},
+		InFlight: func(id string) int {
+			if n.gw == nil {
+				return 0
+			}
+			return n.gw.InFlight(id)
+		},
 		Events: n.events,
 		Log:    n.Log,
 	}, p)

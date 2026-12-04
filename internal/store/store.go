@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -66,7 +67,9 @@ func Open(ctx context.Context, path string, opts ...Option) (*DB, error) {
 	// concurrent writers wait on busy_timeout instead of failing with
 	// SQLITE_BUSY when a deferred transaction tries to upgrade its lock.
 	q.Set("_txlock", "immediate")
-	dsn := "file:" + path + "?" + q.Encode()
+	// Properly encode SQLite URI path (handle Windows backslashes and ?, #, %).
+	uriPath := strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23").Replace(filepath.ToSlash(path))
+	dsn := "file:" + uriPath + "?" + q.Encode()
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -74,6 +77,7 @@ func Open(ctx context.Context, path string, opts ...Option) (*DB, error) {
 	// SQLite allows one writer at a time; a small pool avoids lock churn
 	// while still letting reads proceed under WAL.
 	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(4)
 	db.SetConnMaxIdleTime(5 * time.Minute)
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()

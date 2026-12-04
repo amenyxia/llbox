@@ -187,6 +187,16 @@ func (g *Gateway) servePath(w http.ResponseWriter, r *http.Request) {
 	g.serveMountName(w, r, name, "/"+rest)
 }
 
+// localProxyTransport talks to local 127.0.0.1 engine & service upstreams
+// directly without honoring HTTP_PROXY and with enough idle connections to
+// avoid ephemeral port churn under concurrent inference load.
+var localProxyTransport = &http.Transport{
+	Proxy:               nil,
+	MaxIdleConns:        128,
+	MaxIdleConnsPerHost: 32,
+	IdleConnTimeout:     90 * time.Second,
+}
+
 // Routes returns the current route table.
 func (g *Gateway) Routes(ctx context.Context) Table { return g.routes.get(ctx) }
 

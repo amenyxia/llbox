@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"strings"
 
@@ -471,7 +472,7 @@ func (m *Mesh) takeWorkerSelf(ctx context.Context, p *Peer, recs []Record) {
 		if name != p.Name && m.nameTaken(ctx, name, p.ID) {
 			name = p.Name // a worker can't pass for one of your own computers
 		}
-		addrs := pr.addresses()
+		addrs := filterWorkerAddrs(pr.addresses())
 		if len(addrs) == 0 {
 			addrs = p.Addresses // it can't clear the address its members reach it at
 		}
@@ -518,4 +519,24 @@ func slicesEqual(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// filterWorkerAddrs drops link-local (cloud metadata 169.254.0.0/16, fe80::/10)
+// and unspecified (0.0.0.0, ::) addresses advertised by untrusted workers.
+func filterWorkerAddrs(addrs []string) []string {
+	out := make([]string, 0, len(addrs))
+	for _, raw := range addrs {
+		u, err := url.Parse(raw)
+		if err != nil {
+			continue
+		}
+		if ip, err := netip.ParseAddr(u.Hostname()); err == nil {
+			ip = ip.Unmap()
+			if ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+				continue
+			}
+		}
+		out = append(out, raw)
+	}
+	return out
 }

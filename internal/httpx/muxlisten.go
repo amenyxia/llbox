@@ -12,7 +12,10 @@ import (
 // DefaultPeekTimeout is how long a new connection may stay silent before
 // it is dropped: the listener has to see its first byte to tell TLS from
 // plain HTTP.
-const DefaultPeekTimeout = 5 * time.Second
+const (
+	DefaultPeekTimeout = 5 * time.Second
+	maxClassify        = 256 // cap concurrent TLS/HTTP peek goroutines under connection floods
+)
 
 // NewMuxListener serves plain HTTP and TLS on one port. The first byte of
 // a connection tells them apart: 0x16 is a TLS handshake, anything else is
@@ -28,7 +31,11 @@ func NewMuxListener(ln net.Listener, cfg *tls.Config, peek time.Duration) net.Li
 	if peek <= 0 {
 		peek = DefaultPeekTimeout
 	}
-	l := &muxListener{Listener: ln, cfg: cfg, peek: peek, out: make(chan muxResult), done: make(chan struct{})}
+	l := &muxListener{
+		Listener: ln, cfg: cfg, peek: peek,
+		out: make(chan muxResult), done: make(chan struct{}),
+		sem: make(chan struct{}, maxClassify),
+	}
 	go l.run()
 	return l
 }
@@ -44,6 +51,7 @@ type muxListener struct {
 	peek time.Duration
 	out  chan muxResult
 	done chan struct{}
+	sem  chan struct{}
 	once sync.Once
 }
 
@@ -57,7 +65,16 @@ func (l *muxListener) run() {
 			}
 			return
 		}
-		go l.classify(c)
+		select {
+		case l.sem <- struct{}{}:
+			go func() {
+				defer func() { <-l.sem }()
+				l.classify(c)
+			}()
+		case <-l.done:
+			c.Close()
+			return
+		}
 	}
 }
 

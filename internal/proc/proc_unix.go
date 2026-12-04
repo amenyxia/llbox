@@ -7,10 +7,6 @@ import (
 	"syscall"
 )
 
-// setProcAttr puts the child in its own process group so the whole tree can
-// be signaled with kill(-pgid).
-func setProcAttr(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} }
-
 func signalGroup(cmd *exec.Cmd, sig string) error {
 	s := syscall.SIGTERM
 	switch sig {

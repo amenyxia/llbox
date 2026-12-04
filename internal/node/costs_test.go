@@ -161,8 +161,10 @@ func TestCostSummaryMatchesRollups(t *testing.T) {
 	putHourly(t, a, aid, `{"kind":"rent","per_hour":3.6}`)
 	addRollup(t, a.n, aid, "m", 0, 4, 100, 10, 1800)
 	addRollup(t, a.n, aid, "m2", 0, 1, 100, 10, 1800)
-	today := time.Now().UTC().Format("2006-01-02")
-	s, body := a.do(t, "GET", "/api/v2/costs/summary?from="+today+"&to="+today, "")
+	nowUTC := time.Now().UTC()
+	from := nowUTC.AddDate(0, 0, -1).Format("2006-01-02")
+	today := nowUTC.Format("2006-01-02")
+	s, body := a.do(t, "GET", "/api/v2/costs/summary?from="+from+"&to="+today, "")
 	if s != 200 {
 		t.Fatalf("summary: %d %s", s, body)
 	}
@@ -175,7 +177,7 @@ func TestCostSummaryMatchesRollups(t *testing.T) {
 	if !near(c.BusySeconds, 3600) || !near(c.Estimated, 3.6) {
 		t.Fatalf("estimated: %+v", c)
 	}
-	if !near(c.Running, sum.Hours*3.6) || sum.Hours <= 0 || sum.Hours > 24 {
+	if !near(c.Running, sum.Hours*3.6) || sum.Hours <= 24 || sum.Hours > 48 {
 		t.Fatalf("running %v over %v hours", c.Running, sum.Hours)
 	}
 	if !near(sum.Estimated, 3.6) || !near(sum.Running, c.Running) {
@@ -183,7 +185,7 @@ func TestCostSummaryMatchesRollups(t *testing.T) {
 	}
 	// Your own hardware: only idle electricity is a running cost.
 	putHourly(t, a, aid, `{"kind":"own","watts_busy":500,"watts_idle":50,"kwh_price":0.2}`)
-	_, body = a.do(t, "GET", "/api/v2/costs/summary?from="+today+"&to="+today, "")
+	_, body = a.do(t, "GET", "/api/v2/costs/summary?from="+from+"&to="+today, "")
 	json.Unmarshal(body, &sum)
 	c = sum.Computers[0]
 	if !near(c.Estimated, 0.1) || !near(c.Running, (sum.Hours-1)*0.01) {
@@ -191,7 +193,7 @@ func TestCostSummaryMatchesRollups(t *testing.T) {
 	}
 	// Clearing it.
 	putHourly(t, a, aid, `{}`)
-	_, body = a.do(t, "GET", "/api/v2/costs/summary?from="+today+"&to="+today, "")
+	_, body = a.do(t, "GET", "/api/v2/costs/summary?from="+from+"&to="+today, "")
 	sum = costs.Summary{}
 	json.Unmarshal(body, &sum)
 	if sum.Computers[0].Hourly != nil || sum.Estimated != 0 || sum.Running != 0 {

@@ -208,6 +208,8 @@ func (f *failoverWriter) Flush() {
 	}
 }
 
+func (f *failoverWriter) Unwrap() http.ResponseWriter { return f.w }
+
 // serveChosen serves a request that asked for the cheapest or fastest
 // computer. Candidates are the computers the key may use that serve the model
 // (permission comes first), this one and workers included: asking for the
