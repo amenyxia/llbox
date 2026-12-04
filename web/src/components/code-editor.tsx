@@ -1,16 +1,28 @@
 import { useEffect, useRef } from "react";
 import { EditorView, basicSetup } from "codemirror";
 import { EditorState } from "@codemirror/state";
+import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { tags } from "@lezer/highlight";
 import { yaml } from "@codemirror/lang-yaml";
 import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
 import { problemRange, type Problem } from "@/lib/check";
 import { cn } from "@/lib/utils";
 
+// CSS-variable syntax colors so CodeMirror stays sharp in both light and dark modes.
+const tokenHighlight = HighlightStyle.define([
+  { tag: [tags.propertyName, tags.attributeName, tags.definition(tags.variableName)], color: "var(--cm-key)" },
+  { tag: [tags.string, tags.special(tags.string)], color: "var(--cm-str)" },
+  { tag: [tags.number, tags.integer, tags.float], color: "var(--cm-num)" },
+  { tag: [tags.bool, tags.null, tags.atom, tags.keyword], color: "var(--cm-bool)" },
+  { tag: [tags.comment, tags.lineComment, tags.blockComment], color: "var(--cm-comment)", fontStyle: "italic" },
+  { tag: [tags.punctuation, tags.separator, tags.bracket], color: "var(--cm-punct)" },
+]);
+
 const theme = EditorView.theme({
   "&": { fontSize: "12.5px", backgroundColor: "var(--color-surface)", color: "var(--color-fg)" },
   ".cm-content": { fontFamily: "var(--font-mono)", caretColor: "var(--color-accent)" },
-  ".cm-gutters": { backgroundColor: "var(--color-raised)", color: "var(--color-faint)", border: "none" },
-  ".cm-activeLine": { backgroundColor: "color-mix(in oklch, var(--color-accent) 6%, transparent)" },
+  ".cm-gutters": { backgroundColor: "var(--color-raised)", color: "var(--color-faint)", borderRight: "1px solid var(--color-line)" },
+  ".cm-activeLine": { backgroundColor: "color-mix(in oklch, var(--color-accent) 7%, transparent)" },
   ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--color-fg)" },
   "&.cm-focused": { outline: "none" },
   ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": { backgroundColor: "var(--color-accent-soft) !important" },
@@ -78,6 +90,7 @@ export function CodeEditor({
           basicSetup,
           lintGutter(),
           theme,
+          syntaxHighlighting(tokenHighlight),
           ...(language === "yaml" ? [yaml()] : []),
           EditorState.readOnly.of(!!readOnly),
           EditorView.lineWrapping,
@@ -123,7 +136,10 @@ export function CodeEditor({
     <div
       ref={host}
       style={{ minHeight }}
-      className={cn("overflow-hidden rounded-xl border border-line [&_.cm-editor]:min-h-[inherit] [&_.cm-scroller]:min-h-[inherit]", className)}
+      className={cn(
+        "overflow-hidden rounded-xl border border-line transition-colors focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20 [&_.cm-editor]:min-h-[inherit] [&_.cm-scroller]:min-h-[inherit]",
+        className,
+      )}
     />
   );
 }

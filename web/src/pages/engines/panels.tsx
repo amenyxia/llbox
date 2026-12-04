@@ -3,14 +3,15 @@ import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, Play, Puzzle, Search } from "lucide-react";
 import { toast } from "sonner";
-import { api, errorMessage, seg } from "@/lib/api";
-import { useHardware, useInstances, useModels, useScheduler, isLive } from "@/lib/queries";
+import { api, errorMessage, getTarget, seg } from "@/lib/api";
+import { useCan } from "@/lib/auth";
+import { useHardware, useInstances, useModels, useScheduler, useTelemetry, isLive } from "@/lib/queries";
 import type { Stat } from "@/lib/types";
 import { cn, formatBytes, formatDuration, formatNumber } from "@/lib/utils";
 import { PromptTester } from "@/components/prompt-tester";
 import { LineChart } from "@/components/chart";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonClass } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Progress, Skeleton } from "@/components/ui/misc";
@@ -114,18 +115,22 @@ export function parseInterval(v: unknown, fallback = 10_000): number {
 const memory = new Map<string, { t: number; v: number[] }[]>();
 
 function useSamples(key: string, stamp: number, sample: number[] | null, max = 90) {
-  const [rows, setRows] = useState(() => memory.get(key) ?? []);
+  const scopedKey = `${getTarget() || "local"}:${key}`;
+  const [rows, setRows] = useState(() => memory.get(scopedKey) ?? []);
+  useEffect(() => {
+    setRows(memory.get(scopedKey) ?? []);
+  }, [scopedKey]);
   useEffect(() => {
     if (!stamp || !sample) return;
     setRows((r) => {
       const t = Math.floor(stamp / 1000);
       if (r.length && r[r.length - 1].t === t) return r;
       const n = [...r, { t, v: sample }].slice(-max);
-      memory.set(key, n);
+      memory.set(scopedKey, n);
       return n;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stamp]);
+  }, [scopedKey, stamp]);
   return rows;
 }
 
@@ -202,6 +207,7 @@ function TesterWidget({ install }: { install: string }) {
 // ---- models ----
 
 function ModelsWidget({ install }: { install: string }) {
+  const canLoad = useCan("models.load");
   const models = useModels(install);
   const inst = useInstances();
   const sched = useScheduler();
@@ -240,20 +246,22 @@ function ModelsWidget({ install }: { install: string }) {
               </Link>
               <div className="text-xs text-muted">{st ? st.label : "Not loaded"}</div>
             </div>
-            {x ? (
-              <Button
-                size="sm"
-                variant="outline"
-                loading={unload.isPending && unload.variables?.id === x.id}
-                onClick={() => unload.mutate({ id: x.id, how: loaded?.can_free && loaded.prefer === "free" ? "free" : "stop" })}
-              >
-                Unload
-              </Button>
-            ) : (
-              <Button size="sm" variant="outline" loading={load.isPending && load.variables === m.id} onClick={() => load.mutate(m.id)}>
-                Load
-              </Button>
-            )}
+            {canLoad ? (
+              x ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  loading={unload.isPending && unload.variables?.id === x.id}
+                  onClick={() => unload.mutate({ id: x.id, how: loaded?.can_free && loaded.prefer === "free" ? "free" : "stop" })}
+                >
+                  Unload
+                </Button>
+              ) : (
+                <Button size="sm" variant="outline" loading={load.isPending && load.variables === m.id} onClick={() => load.mutate(m.id)}>
+                  Load
+                </Button>
+              )
+            ) : null}
           </li>
         );
       })}
@@ -325,9 +333,46 @@ export function LogView({ instanceId, running, compact }: { instanceId: string; 
 // ---- gpu / memory ----
 
 function GpuWidget() {
-  const hw = useHardware();
+  const canSystem = useCan("system.read");
+  const hw = useHardware(canSystem);
+  const tel = useTelemetry(canSystem, 3_000);
   const sched = useScheduler();
-  if (sched.isPending) return <Skeleton className="h-20" />;
+  if (sched.isPending && tel.isPending) return <Skeleton className="h-20" />;
+  const gpus = tel.data?.gpus ?? [];
+  const mem = tel.data?.memory;
+  if (gpus.length > 0 || (mem && mem.total_bytes > 0)) {
+    return (
+      <div className="space-y-3">
+        {gpus.map((g) => {
+          const frac = g.vram_total_bytes ? g.vram_used_bytes / g.vram_total_bytes : 0;
+          return (
+            <div key={g.index} className="space-y-1">
+              <div className="flex items-baseline justify-between gap-3 text-[13px]">
+                <span className="min-w-0 truncate font-medium">{g.name}</span>
+                <span className="shrink-0 text-xs text-muted tabular">
+                  {formatBytes(g.vram_used_bytes)} / {formatBytes(g.vram_total_bytes)}
+                  {g.util_percent != null ? ` · ${Math.round(g.util_percent)}%` : ""}
+                  {g.temp_c != null ? ` · ${Math.round(g.temp_c)}°C` : ""}
+                </span>
+              </div>
+              <Progress value={frac} tone={frac > 0.9 ? "bad" : frac > 0.75 ? "warn" : "accent"} />
+            </div>
+          );
+        })}
+        {mem && mem.total_bytes > 0 ? (
+          <div className="space-y-1">
+            <div className="flex items-baseline justify-between gap-3 text-[13px]">
+              <span className="min-w-0 truncate font-medium">System memory</span>
+              <span className="shrink-0 text-xs text-muted tabular">
+                {formatBytes(mem.used_bytes)} / {formatBytes(mem.total_bytes)} ({Math.round(mem.percent)}%)
+              </span>
+            </div>
+            <Progress value={mem.percent / 100} tone={mem.percent > 90 ? "bad" : mem.percent > 75 ? "warn" : "accent"} />
+          </div>
+        ) : null}
+      </div>
+    );
+  }
   const s = sched.data;
   if (!s) return <Note>Memory use isn't available.</Note>;
   const keys = Object.keys(s.capacity).sort();
@@ -358,11 +403,13 @@ function GpuWidget() {
 // ---- actions ----
 
 function ActionPanelWidget({ install, instance, names }: { install: string; instance?: string; names: string[] }) {
+  const canRun = useCan("actions.run");
   const q = useActions(install, instance, true);
   if (q.isPending) return <Skeleton className="h-10" />;
   if (q.isError) return <p className="text-[13px] text-bad">{errorMessage(q.error)}</p>;
   const list = names.map((n) => q.data?.find((a) => a.name === n)).filter((a) => !!a);
   if (!list.length) return <Note>These actions aren't available right now.</Note>;
+  if (!canRun) return <Note>You don't have permission to run actions on this engine.</Note>;
   return (
     <div className="flex flex-wrap gap-2">
       {list.map((a) => (
@@ -444,13 +491,26 @@ function ValueWidget({ install, panel, instance }: { install: string; panel: Pan
 // ---- form ----
 
 function FormWidget({ install, instance, action, render }: { install: string; instance?: string; action: string; render: string }) {
+  const canRun = useCan("actions.run");
   const acts = useActions(install, instance);
   const run = useRunAction(install, instance);
   const a = acts.data?.find((x) => x.name === action);
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [out, setOut] = useState<RunOut | null>(null);
+  const seeded = useRef<string>("");
+  useEffect(() => {
+    if (!a || seeded.current === a.name) return;
+    seeded.current = a.name;
+    const init: Record<string, unknown> = {};
+    for (const inp of a.inputs) {
+      if (inp.default !== undefined) init[inp.name] = inp.default;
+      else if (inp.type === "bool") init[inp.name] = false;
+    }
+    setValues(init);
+  }, [a]);
   if (acts.isPending) return <Skeleton className="h-24" />;
   if (!a) return <Note>This tool's action ("{action}") isn't available.</Note>;
+  if (!canRun) return <Note>You don't have permission to run actions on this engine.</Note>;
   return (
     <form
       className="space-y-3"
@@ -488,10 +548,8 @@ function LinkWidget({ url, embed }: { url: string; embed: boolean }) {
   return (
     <div className="space-y-2">
       <Note>{embed ? "This opens in its own tab." : url}</Note>
-      <a href={href} target="_blank" rel="noopener noreferrer">
-        <Button variant="outline" size="sm" tabIndex={-1}>
-          <ExternalLink /> Open
-        </Button>
+      <a href={href} target="_blank" rel="noopener noreferrer" className={buttonClass("outline", "sm")}>
+        <ExternalLink /> Open
       </a>
     </div>
   );

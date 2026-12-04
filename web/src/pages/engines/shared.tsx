@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, seg } from "@/lib/api";
+import { useCan } from "@/lib/auth";
 import { onEvent } from "@/lib/events";
 import { useInstances, useSystem } from "@/lib/queries";
 import type { Install, Instance, SystemInfo, Task } from "@/lib/types";
@@ -115,7 +116,10 @@ export function TaskLog({ taskId, height = "max-h-72" }: { taskId: string; heigh
 
   useEffect(() => {
     let stop = false;
+    let inFlight = false;
     const pull = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         const r = await api.get<{ lines: string[]; next: number }>(`/tasks/${seg(taskId)}/logs`, { from: next.current });
         if (stop) return;
@@ -123,11 +127,16 @@ export function TaskLog({ taskId, height = "max-h-72" }: { taskId: string; heigh
         next.current = r.next;
       } catch {
         /* the log may not exist yet */
+      } finally {
+        inFlight = false;
       }
     };
     void pull();
-    const off = onEvent((type) => {
-      if (type === "task.log") void pull();
+    const off = onEvent((type, data) => {
+      if (type !== "task.log") return;
+      const d = data as { task_id?: string; id?: string } | undefined;
+      if (d && (d.task_id || d.id) && d.task_id !== taskId && d.id !== taskId) return;
+      void pull();
     });
     const timer = running ? setInterval(pull, 2500) : undefined;
     return () => {
@@ -139,7 +148,9 @@ export function TaskLog({ taskId, height = "max-h-72" }: { taskId: string; heigh
 
   useEffect(() => {
     const el = box.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+    if (nearBottom) el.scrollTop = el.scrollHeight;
   }, [lines]);
 
   return (
@@ -153,7 +164,8 @@ export function TaskLog({ taskId, height = "max-h-72" }: { taskId: string; heigh
 
 /** Where the gateway can be reached from this browser. */
 export function useGateway(): { origin: string; localOnly: boolean; host: string; baseDomain?: string; bound: boolean } {
-  const sys = useSystem().data as SystemInfo | undefined;
+  const canSystem = useCan("system.read");
+  const sys = useSystem(canSystem).data as SystemInfo | undefined;
   const addr = sys?.listen.gateway ?? "";
   const i = addr.lastIndexOf(":");
   let host = i >= 0 ? addr.slice(0, i).replace(/^\[|\]$/g, "") : addr;
@@ -161,8 +173,9 @@ export function useGateway(): { origin: string; localOnly: boolean; host: string
   const localOnly = host === "127.0.0.1" || host === "localhost" || host === "::1";
   if (host === "" || host === "0.0.0.0" || host === "::") host = window.location.hostname;
   const h = host.includes(":") ? `[${host}]` : host;
+  const proto = localOnly ? "http:" : window.location.protocol;
   // A worker has no gateway: its apps are opened through your own computers.
-  return { origin: `http://${h}${port ? `:${port}` : ""}`, localOnly, host, baseDomain: sys?.base_domain, bound: addr !== "" || !sys };
+  return { origin: `${proto}//${h}${port ? `:${port}` : ""}`, localOnly, host, baseDomain: sys?.base_domain, bound: addr !== "" || !sys };
 }
 
 export function mountUrl(m: MountRoute, gw: { origin: string; baseDomain?: string; bound?: boolean }): string | null {

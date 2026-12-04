@@ -121,7 +121,9 @@ function StatusCard({ canManage }: { canManage: boolean }) {
             <KeyRound className="size-4 text-muted" /> Access token
             {s.token_set ? <Badge tone="ok">set</Badge> : <Badge>not set</Badge>}
           </div>
-          {editing || !s.token_set ? (
+          {!canManage ? (
+            <p className="text-xs text-muted">You need file-management permission to set or replace the Hugging Face token.</p>
+          ) : editing || !s.token_set ? (
             <form
               className="flex flex-wrap gap-2"
               onSubmit={(e) => {
@@ -180,7 +182,7 @@ function RepoPicker({
   useEffect(() => {
     setQuant("");
     setMm(new Set());
-    setDest(repo.split("/").pop() ?? repo);
+    setDest(repo);
   }, [repo]);
 
   const quants = q.data?.files.quants ?? [];

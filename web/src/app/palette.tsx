@@ -3,7 +3,7 @@ import { Command } from "cmdk";
 import * as D from "@radix-ui/react-dialog";
 import { useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { Boxes, Cpu, Moon, Play, Sun } from "lucide-react";
+import { Boxes, Cpu, Monitor, Moon, Play, Sun } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
 import { useMe } from "@/lib/auth";
@@ -37,8 +37,8 @@ export function CommandPalette({ state }: { state: { open: boolean; setOpen: (v:
   const nav = useNavigate();
   const qc = useQueryClient();
   const [, setTheme] = useTheme();
-  const models = useModels(undefined, can("models.read"));
-  const installs = useInstalls(can("installs.read"));
+  const models = useModels(undefined, state.open && can("models.read"));
+  const installs = useInstalls(state.open && can("installs.read"));
   const go = (to: string) => {
     state.setOpen(false);
     nav({ to });
@@ -123,6 +123,9 @@ export function CommandPalette({ state }: { state: { open: boolean; setOpen: (v:
                 </Command.Item>
                 <Command.Item value="theme dark" onSelect={() => run(() => setTheme("dark"))} className={item}>
                   <Moon /> Dark theme
+                </Command.Item>
+                <Command.Item value="theme system match" onSelect={() => run(() => setTheme("system"))} className={item}>
+                  <Monitor /> Match system
                 </Command.Item>
               </Command.Group>
             </Command.List>

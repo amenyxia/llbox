@@ -1,21 +1,16 @@
-import { useEffect, useState } from "react";
+import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, errorMessage } from "@/lib/api";
+import { useDebounced } from "@/lib/use-debounced";
 import { Skeleton } from "@/components/ui/misc";
-
-/** A value that follows `value` after it has stopped changing for `ms`. */
-function useDebounced<T>(value: T, ms: number): T {
-  const [v, setV] = useState(value);
-  useEffect(() => {
-    const t = setTimeout(() => setV(value), ms);
-    return () => clearTimeout(t);
-  }, [value, ms]);
-  return v;
-}
 
 /** The model names a key with these grants can use, as the gateway itself would list them. */
 export function ModelPreview({ models, protocols, choose }: { models: string[]; protocols: string[]; choose: boolean }) {
-  const grants = useDebounced({ models, protocols, mounts: [], nodes: [], capabilities: [], choose_computer: choose }, 300);
+  const raw = useMemo(
+    () => ({ models, protocols, mounts: [] as string[], nodes: [] as string[], capabilities: [] as string[], choose_computer: choose }),
+    [models, protocols, choose],
+  );
+  const grants = useDebounced(raw, 300, JSON.stringify(raw));
   const q = useQuery({
     queryKey: ["status", "key-preview", grants],
     queryFn: async () => (await api.post<{ models: string[] }>("/keys/preview-models", { grants })).models,

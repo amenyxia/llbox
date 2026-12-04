@@ -48,12 +48,18 @@ export function PricingPanel() {
     [self, linked],
   );
   const [currency, setCurrency] = useState("$");
+  const [baseCurrency, setBaseCurrency] = useState<string | null>(null);
   useEffect(() => {
-    if (pricing.data) setCurrency(pricing.data.currency);
-  }, [pricing.data]);
+    if (!pricing.data) return;
+    if (baseCurrency === null || currency === baseCurrency) {
+      setCurrency(pricing.data.currency);
+      setBaseCurrency(pricing.data.currency);
+    }
+  }, [pricing.data, baseCurrency, currency]);
   const saveCurrency = useMutation({
     mutationFn: () => api.put("/gateway/pricing", { currency }),
     onSuccess: () => {
+      setBaseCurrency(currency);
       toast.success("Currency saved");
       void qc.invalidateQueries({ queryKey: ["pricing"] });
       void qc.invalidateQueries({ queryKey: ["costs"] });
@@ -75,16 +81,16 @@ export function PricingPanel() {
             <em>tokens</em> (roughly ¾ of a word). Prices are per single token, so 2 per million tokens is 0.000002; the “per 1M” helper under each token price shows the friendlier number. Words the engine had already
             worked out for an earlier request (<em>cached</em>) are counted and priced on their own.
           </p>
-          <div className="flex flex-wrap items-end gap-2">
-            <Field label="Money symbol or code" htmlFor="currency" help="Used everywhere prices and costs are shown, by all your computers." className="w-44">
-              <Input id="currency" value={currency} disabled={!can} maxLength={8} onChange={(e) => setCurrency(e.target.value)} placeholder="$" />
-            </Field>
-            {can ? (
-              <Button variant="outline" size="sm" className="mb-6" disabled={currency === pricing.data?.currency} loading={saveCurrency.isPending} onClick={() => saveCurrency.mutate()}>
-                Save
-              </Button>
-            ) : null}
-          </div>
+          <Field label="Money symbol or code" htmlFor="currency" help="Used everywhere prices and costs are shown, by all your computers.">
+            <div className="flex flex-wrap items-center gap-2">
+              <Input id="currency" value={currency} disabled={!can} maxLength={8} onChange={(e) => setCurrency(e.target.value)} placeholder="$" className="w-36" />
+              {can ? (
+                <Button variant="outline" size="md" disabled={currency === pricing.data?.currency} loading={saveCurrency.isPending} onClick={() => saveCurrency.mutate()}>
+                  Save
+                </Button>
+              ) : null}
+            </div>
+          </Field>
         </CardBody>
       </Card>
       {pricing.isLoading ? <Skeleton className="h-40" /> : null}

@@ -8,11 +8,16 @@ import { apiUrl } from "./api";
 const invalidates: Record<string, string[][]> = {
   "task.": [["tasks"], ["task"]],
   "install.": [["installs"], ["install"], ["restore"]],
+  "installs.": [["installs"], ["install"], ["restore"]],
   "restore.": [["restore"]],
   "instance.": [["instances"], ["scheduler"], ["status"]],
+  "models.": [["models"]],
   "sched.": [["scheduler"], ["instances"]],
   "account.": [["accounts"]],
+  "accounts.": [["accounts"]],
   "key.": [["keys"]],
+  "keys.": [["keys"]],
+  "mesh.": [["mesh"], ["status"]],
   "library.": [["library"], ["recipes"]],
   "settings.": [["features"]],
   "settings.prefs": [["auth", "prefs"]],
@@ -22,9 +27,11 @@ type Listener = (type: string, data: unknown) => void;
 const listeners = new Set<Listener>();
 
 /** Subscribe to raw events (e.g. task progress for a toast). */
-export function onEvent(fn: Listener) {
+export function onEvent(fn: Listener): () => void {
   listeners.add(fn);
-  return () => listeners.delete(fn);
+  return () => {
+    listeners.delete(fn);
+  };
 }
 
 function refresh(qc: QueryClient, type: string) {
@@ -67,9 +74,12 @@ export function useEventStream(node: string) {
           }, 250);
       };
       for (const t of [
-        "task.updated", "task.log", "install.updated", "install.removed", "instance.updated",
+        "task.updated", "task.log", "install.updated", "install.removed", "installs.changed",
+        "restore.changed", "instance.updated", "models.changed",
         "sched.plan", "sched.idle", "sched.load_failed",
-        "account.created", "account.updated", "account.deleted", "key.created", "settings.features", "settings.prefs", "library.changed",
+        "account.created", "account.updated", "account.deleted", "accounts.changed",
+        "key.created", "keys.changed", "mesh.changed",
+        "settings.features", "settings.prefs", "library.changed",
       ]) es.addEventListener(t, handle as EventListener);
       es.addEventListener("resync", () => qc.invalidateQueries());
       es.onmessage = handle;

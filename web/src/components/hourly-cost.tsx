@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
@@ -6,6 +6,7 @@ import { busyRate, money, type Hourly } from "@/lib/costs";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/input";
+import { SegmentedControl } from "@/components/ui/segmented";
 
 const num = (v: string) => (v.trim() === "" ? undefined : Number(v));
 const str = (n: number | undefined) => (n === undefined ? "" : String(n));
@@ -36,19 +37,27 @@ export function HourlyCostEditor({
   const [busy, setBusy] = useState(str(current?.watts_busy));
   const [idle, setIdle] = useState(str(current?.watts_idle));
   const [kwh, setKwh] = useState(str(current?.kwh_price));
+  const [dirty, setDirty] = useState(false);
+  const currentKey = JSON.stringify(current ?? null);
+  const prevKey = useRef(currentKey);
   useEffect(() => {
-    setKind(current?.kind ?? "rent");
-    setPerHour(str(current?.per_hour));
-    setBusy(str(current?.watts_busy));
-    setIdle(str(current?.watts_idle));
-    setKwh(str(current?.kwh_price));
-  }, [current]);
+    if (currentKey === prevKey.current) return;
+    prevKey.current = currentKey;
+    if (!dirty) {
+      setKind(current?.kind ?? "rent");
+      setPerHour(str(current?.per_hour));
+      setBusy(str(current?.watts_busy));
+      setIdle(str(current?.watts_idle));
+      setKwh(str(current?.kwh_price));
+    }
+  }, [currentKey, current, dirty]);
 
   const draft: Hourly = kind === "rent" ? { kind, per_hour: num(perHour) ?? 0 } : { kind, watts_busy: num(busy) ?? 0, watts_idle: num(idle), kwh_price: num(kwh) ?? 0 };
   const bad = [draft.per_hour, draft.watts_busy, draft.watts_idle, draft.kwh_price].some((v) => v !== undefined && !(v >= 0));
   const save = useMutation({
     mutationFn: (h: Hourly | null) => api.put(`/costs/computers/${seg(computer)}/hourly`, h ?? {}),
     onSuccess: (_, h) => {
+      setDirty(false);
       toast.success(h ? `Saved what ${name} costs per hour` : `Removed the hourly cost of ${name}`);
       for (const k of ["pricing", "costs", "features"]) void qc.invalidateQueries({ queryKey: [k] });
     },
@@ -59,39 +68,33 @@ export function HourlyCostEditor({
 
   return (
     <div className="space-y-3">
-      <div role="group" aria-label={`How ${name} is paid for`} className="inline-flex rounded-lg border border-line bg-surface p-0.5">
-        {(
-          [
-            ["rent", "I pay per hour"],
-            ["own", "My own hardware"],
-          ] as const
-        ).map(([k, label]) => (
-          <button
-            key={k}
-            type="button"
-            aria-pressed={kind === k}
-            disabled={!canEdit}
-            onClick={() => setKind(k)}
-            className={cn("h-7 rounded-md px-3 text-[13px] font-medium", kind === k ? "bg-raised text-fg" : "text-muted hover:text-fg")}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <SegmentedControl
+        label={`How ${name} is paid for`}
+        value={kind}
+        disabled={!canEdit}
+        onChange={(k) => {
+          setKind(k);
+          setDirty(true);
+        }}
+        options={[
+          { value: "rent", label: "I pay per hour" },
+          { value: "own", label: "My own hardware" },
+        ]}
+      />
       {kind === "rent" ? (
         <Field label={`Price per hour (${currency})`} htmlFor={`${id}-rent`} help="What the provider charges for this computer for one hour, whether you use it or not.">
-          <Input id={`${id}-rent`} type="number" min={0} step="any" disabled={!canEdit} value={perHour} onChange={(e) => setPerHour(e.target.value)} placeholder="e.g. 0.50" className="max-w-48" />
+          <Input id={`${id}-rent`} type="number" min={0} step="any" disabled={!canEdit} value={perHour} onChange={(e) => { setPerHour(e.target.value); setDirty(true); }} placeholder="e.g. 0.50" className="max-w-48" />
         </Field>
       ) : (
         <div className={cn("grid gap-3", compact ? "sm:grid-cols-1" : "sm:grid-cols-3")}>
           <Field label="Watts while working" htmlFor={`${id}-w`} help="How much power it draws when a model is running. Check the plug or the card's spec.">
-            <Input id={`${id}-w`} type="number" min={0} step="any" disabled={!canEdit} value={busy} onChange={(e) => setBusy(e.target.value)} placeholder="e.g. 450" />
+            <Input id={`${id}-w`} type="number" min={0} step="any" disabled={!canEdit} value={busy} onChange={(e) => { setBusy(e.target.value); setDirty(true); }} placeholder="e.g. 450" />
           </Field>
           <Field label="Watts when idle (optional)" htmlFor={`${id}-i`} help="Power it draws while waiting. Leave empty to ignore.">
-            <Input id={`${id}-i`} type="number" min={0} step="any" disabled={!canEdit} value={idle} onChange={(e) => setIdle(e.target.value)} placeholder="e.g. 60" />
+            <Input id={`${id}-i`} type="number" min={0} step="any" disabled={!canEdit} value={idle} onChange={(e) => { setIdle(e.target.value); setDirty(true); }} placeholder="e.g. 60" />
           </Field>
           <Field label={`Electricity price per kWh (${currency})`} htmlFor={`${id}-k`} help="From your power bill.">
-            <Input id={`${id}-k`} type="number" min={0} step="any" disabled={!canEdit} value={kwh} onChange={(e) => setKwh(e.target.value)} placeholder="e.g. 0.30" />
+            <Input id={`${id}-k`} type="number" min={0} step="any" disabled={!canEdit} value={kwh} onChange={(e) => { setKwh(e.target.value); setDirty(true); }} placeholder="e.g. 0.30" />
           </Field>
         </div>
       )}

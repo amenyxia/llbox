@@ -47,6 +47,7 @@ let loaded = false;
 let pendingUI: Record<string, unknown> = {};
 let pendingLast: string | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
+let failures = 0;
 let version = 0;
 const listeners = new Set<() => void>();
 
@@ -86,9 +87,9 @@ export function setLast(path: string) {
   emit();
 }
 
-function schedule() {
+function schedule(delay = SEND_AFTER_MS) {
   clearTimeout(timer);
-  timer = setTimeout(() => void flushPrefs(), SEND_AFTER_MS);
+  timer = setTimeout(() => void flushPrefs(), delay);
 }
 
 /** Saves what changed. `keepalive` lets the request outlive a closing page. */
@@ -105,11 +106,15 @@ export async function flushPrefs(keepalive = false) {
   if (sendLast !== null) body.last = { path: sendLast };
   try {
     await api.patch("/me/prefs", body, keepalive);
+    failures = 0;
   } catch {
     // Keep it for the next try, unless something newer was set meanwhile.
     for (const [k, v] of Object.entries(sendUI)) if (!(k in pendingUI)) pendingUI[k] = v;
     if (pendingLast === null) pendingLast = sendLast;
-    if (!keepalive) schedule();
+    failures++;
+    if (!keepalive && failures <= 4) {
+      schedule(SEND_AFTER_MS * Math.pow(2, failures - 1));
+    }
   }
 }
 
@@ -139,6 +144,7 @@ export function resetPrefs() {
   last = null;
   pendingUI = {};
   pendingLast = null;
+  failures = 0;
   loaded = false;
   writeCache({ ui });
   emit();

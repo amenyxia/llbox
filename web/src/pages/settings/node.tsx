@@ -29,7 +29,8 @@ function Row({ k, children }: { k: string; children: React.ReactNode }) {
 }
 
 export function NodePanel() {
-  const sys = useSystem();
+  const canSystem = useCan("system.read");
+  const sys = useSystem(canSystem);
   const canExpose = useCan("settings.manage");
   const exp = useQuery({ queryKey: ["status", "exposure"], queryFn: () => api.get<Exposure>("/system/exposure"), enabled: canExpose });
   const s = sys.data;
@@ -38,7 +39,11 @@ export function NodePanel() {
       <Card>
         <CardHeader title="About this node" />
         <CardBody>
-          {!s ? (
+          {!canSystem ? (
+            <p className="text-[13px] text-muted">You don't have permission to view node details.</p>
+          ) : sys.isError ? (
+            <p className="text-[13px] text-bad">{errorMessage(sys.error)}</p>
+          ) : !s ? (
             <Skeleton className="h-32" />
           ) : (
             <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-[13px]">

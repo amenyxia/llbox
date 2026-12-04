@@ -77,7 +77,9 @@ export function money(v: number, currency: string): string {
 export function speedSource(e: Estimate): string {
   const parts: string[] = [];
   if (e.tg_source === "measured") parts.push(`averaged over ${e.tg_requests} recent requests`);
-  else if (e.tg_source === "benchmark" || e.pp_source === "benchmark") parts.push(`from a benchmark on ${new Date(e.benchmark_at ?? 0).toLocaleDateString()}`);
+  else if (e.tg_source === "benchmark" || e.pp_source === "benchmark") {
+    parts.push(e.benchmark_at ? `from a benchmark on ${new Date(e.benchmark_at).toLocaleDateString()}` : "from a benchmark");
+  }
   else if (e.pp_source === "measured") parts.push(`averaged over ${e.pp_requests} recent requests`);
   return parts.join(", ");
 }

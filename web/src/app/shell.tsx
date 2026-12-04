@@ -1,10 +1,11 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, Outlet, useNavigate, useRouterState, useSearch } from "@tanstack/react-router";
+import * as Dialog from "@radix-ui/react-dialog";
 import * as Popover from "@radix-ui/react-popover";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Activity, Boxes, Cpu, FolderOpen, Home, KeyRound, LogOut, Menu as MenuIcon, Monitor, Moon, Network, Search,
-  Settings, Square, Store, Sun, X, Zap, ListChecks,
+  Settings, Square, Store, Sun, X, ListChecks,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage, seg, setTarget } from "@/lib/api";
@@ -16,6 +17,7 @@ import { useComputers } from "@/lib/managed";
 import { resetPrefs } from "@/lib/prefs";
 import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
+import { BrandMark } from "@/components/brand-mark";
 import { Button } from "@/components/ui/button";
 import { StatusDot } from "@/components/ui/badge";
 import { Kbd, Progress, Spinner } from "@/components/ui/misc";
@@ -26,12 +28,12 @@ import { ManagingBanner, SharedNote } from "@/components/remote";
 import { CommandPalette, useCommandPalette } from "./palette";
 import { usePrefsAndResume } from "./resume";
 
-type NavItem = { to: string; label: string; icon: ReactNode; cap?: string; exact?: boolean; feature?: FeatureName };
+type NavItem = { to: string; label: string; icon: ReactNode; cap?: string; exact?: boolean; feature?: FeatureName; accountOrCap?: string };
 
 export const NAV: { section?: string; items: NavItem[] }[] = [
-  { items: [{ to: "/", label: "Home", icon: <Home />, exact: true }] },
+  { items: [{ to: "/", label: "Overview", icon: <Home />, exact: true }] },
   {
-    section: "Run",
+    section: "Workbench",
     items: [
       { to: "/models", label: "Models", icon: <Boxes />, cap: "models.read" },
       { to: "/files", label: "Files & downloads", icon: <FolderOpen />, cap: "files.read" },
@@ -40,29 +42,34 @@ export const NAV: { section?: string; items: NavItem[] }[] = [
     ],
   },
   {
-    section: "Manage",
+    section: "System",
     items: [
       { to: "/activity", label: "Activity", icon: <Activity /> },
       { to: "/network", label: "Network", icon: <Network />, cap: "system.read", feature: "linking" },
-      { to: "/access", label: "Access", icon: <KeyRound />, cap: "keys.manage" },
+      // Account users can always reach /access to manage their own sessions and password.
+      { to: "/access", label: "Access", icon: <KeyRound />, accountOrCap: "keys.manage" },
       { to: "/settings", label: "Settings", icon: <Settings /> },
     ],
   },
 ];
 
 function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
-  const { can } = useMe();
+  const { me, can } = useMe();
   const on = useFeaturesOn();
   const path = useRouterState({ select: (s) => s.location.pathname });
   return (
-    <nav className="flex flex-col gap-4">
+    <nav className="flex flex-col gap-5" aria-label="Primary">
       {NAV.map((group, i) => {
-        const items = group.items.filter((it) => (!it.cap || can(it.cap)) && (!it.feature || on(it.feature)));
+        const items = group.items.filter((it) => {
+          if (it.feature && !on(it.feature)) return false;
+          if (it.accountOrCap) return me.kind === "account" || can(it.accountOrCap);
+          return !it.cap || can(it.cap);
+        });
         if (!items.length) return null;
         return (
           <div key={i} className="flex flex-col gap-0.5">
             {group.section ? (
-              <div className="px-2.5 pb-1 text-[11px] font-medium tracking-wide text-faint uppercase">{group.section}</div>
+              <div className="px-2.5 pb-1.5 text-[11.5px] font-medium text-faint">{group.section}</div>
             ) : null}
             {items.map((it) => {
               const active = it.exact ? path === it.to : path === it.to || path.startsWith(it.to + "/");
@@ -71,12 +78,15 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
                   key={it.to}
                   to={it.to}
                   onClick={onNavigate}
+                  aria-current={active ? "page" : undefined}
                   className={cn(
-                    "flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-[13.5px] font-medium transition-colors [&_svg]:size-4",
-                    active ? "bg-surface text-fg shadow-card ring-1 ring-line" : "text-muted hover:bg-raised hover:text-fg",
+                    "relative flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-[13.5px] font-medium transition-colors [&_svg]:size-4",
+                    active
+                      ? "bg-surface text-fg ring-1 ring-line before:absolute before:top-1.5 before:bottom-1.5 before:left-0 before:w-0.5 before:rounded-full before:bg-accent"
+                      : "text-muted hover:bg-raised/80 hover:text-fg",
                   )}
                 >
-                  <span className={active ? "text-accent" : ""}>{it.icon}</span>
+                  <span className={active ? "text-accent" : "text-muted"}>{it.icon}</span>
                   {it.label}
                 </Link>
               );
@@ -92,13 +102,13 @@ function Brand() {
   const { can } = useMe();
   const sys = useSystem(can("system.read"));
   return (
-    <Link to="/" className="flex items-center gap-2.5 px-2.5">
-      <div className="grid size-7 place-items-center rounded-lg bg-accent text-accent-fg shadow-sm">
-        <Zap className="size-4" />
+    <Link to="/" className="flex items-center gap-2.5 px-2">
+      <div className="grid size-7 place-items-center rounded-lg bg-accent text-accent-fg shadow-card">
+        <BrandMark className="size-4" />
       </div>
       <div className="min-w-0 leading-tight">
-        <div className="text-[14px] font-semibold">llbox</div>
-        <div className="truncate text-[11.5px] text-muted">{sys.data?.node ?? "…"}</div>
+        <div className="text-[14px] font-semibold tracking-[-0.02em]">llbox</div>
+        <div className="truncate font-mono text-[11px] text-muted">{sys.data?.node ?? "node"}</div>
       </div>
     </Link>
   );
@@ -119,17 +129,20 @@ function LoadedPill() {
   return (
     <Popover.Root>
       <Popover.Trigger asChild>
-        <button className="flex h-8 items-center gap-2 rounded-full border border-line bg-surface px-3 text-[13px] font-medium hover:bg-raised">
+        <button
+          type="button"
+          className="flex h-8 items-center gap-2 rounded-lg border border-line bg-surface px-2.5 text-[12.5px] font-medium transition-colors hover:border-line-strong hover:bg-raised"
+        >
           <StatusDot tone={live.length ? "ok" : "neutral"} pulse={live.some((x) => x.state === "starting")} />
-          <span className="hidden sm:inline">{live.length ? `${live.length} loaded` : "Nothing loaded"}</span>
-          <span className="sm:hidden">{live.length}</span>
+          <span className="hidden tabular sm:inline">{live.length ? `${live.length} loaded` : "Idle"}</span>
+          <span className="tabular sm:hidden">{live.length}</span>
         </button>
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content align="end" sideOffset={8} className="z-50 w-80 rounded-xl border border-line bg-surface p-2 shadow-pop data-[state=open]:animate-in">
           <div className="px-2 pt-1 pb-2 text-xs font-medium text-muted">Running now</div>
           {live.length === 0 ? (
-            <p className="px-2 pb-2 text-[13px] text-muted">Nothing is loaded. Models load automatically when they're used.</p>
+            <p className="px-2 pb-2 text-[13px] text-muted">Nothing is loaded. Models load on demand when requested.</p>
           ) : (
             live.map((x) => (
               <div key={x.id} className="flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-raised">
@@ -159,16 +172,17 @@ function LoadedPill() {
 /** Running background tasks with progress. */
 function TaskIndicator() {
   const { can } = useMe();
+  const [open, setOpen] = useState(false);
   const tasks = useTasks({ status: "running", limit: 20 }, can("installs.read"));
   if (!can("installs.read")) return null;
   const running = tasks.data ?? [];
   return (
-    <Popover.Root>
+    <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild>
-        <Button variant="ghost" size="icon" aria-label="Tasks" className="relative">
+        <Button variant="ghost" size="icon" aria-label="Background tasks" className="relative">
           <ListChecks />
           {running.length ? (
-            <span className="absolute top-1 right-1 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[10px] font-semibold text-accent-fg">
+            <span className="absolute top-1 right-1 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[10px] font-semibold text-accent-fg tabular">
               {running.length}
             </span>
           ) : null}
@@ -178,7 +192,7 @@ function TaskIndicator() {
         <Popover.Content align="end" sideOffset={8} className="z-50 w-80 rounded-xl border border-line bg-surface p-2 shadow-pop data-[state=open]:animate-in">
           <div className="flex items-center justify-between px-2 pt-1 pb-2">
             <span className="text-xs font-medium text-muted">Background tasks</span>
-            <Link to="/activity" className="text-xs text-accent hover:underline">
+            <Link to="/activity" onClick={() => setOpen(false)} className="text-xs font-medium text-accent hover:underline">
               All activity
             </Link>
           </div>
@@ -191,7 +205,7 @@ function TaskIndicator() {
                   <span className="truncate font-medium">{t.title}</span>
                   <span className="shrink-0 text-xs text-muted tabular">{t.progress != null ? `${Math.round(t.progress * 100)}%` : ""}</span>
                 </div>
-                <Progress value={t.progress} />
+                <Progress value={t.progress} label={t.title} />
                 {t.step ? <div className="truncate text-xs text-muted">{t.step}</div> : null}
               </div>
             ))
@@ -210,7 +224,11 @@ function AccountMenu() {
   return (
     <Menu>
       <MenuTrigger asChild>
-        <button className="grid size-8 place-items-center rounded-full bg-accent-soft text-[13px] font-semibold text-accent uppercase hover:brightness-95" aria-label="Account">
+        <button
+          type="button"
+          className="grid size-8 place-items-center rounded-lg border border-line bg-surface text-[12.5px] font-semibold text-fg uppercase transition-colors hover:border-line-strong hover:bg-raised"
+          aria-label="Account"
+        >
           {name.slice(0, 1)}
         </button>
       </MenuTrigger>
@@ -259,14 +277,16 @@ const SHARED_PAGES = ["/network", "/access"];
 /** Picks the computer being managed (`?on=`) and rebuilds the screen when it changes. */
 export function Shell() {
   const on = useSearch({ strict: false }).on ?? "";
-  // Before any child renders, so its first request already goes to the right computer.
+  // Synchronously align the API target before keyed ShellFrame mounts its queries.
   setTarget(on);
+  useEffect(() => {
+    setTarget(on);
+  }, [on]);
   const { linked, loaded } = useComputers();
   const navigate = useNavigate();
   const ready = usePrefsAndResume();
   const unknown = !!on && loaded && !linked.some((c) => c.id === on);
   useEffect(() => {
-    // A stale or mistyped address: fall back to this computer.
     if (unknown) navigate({ to: ".", search: (p: { on?: string }) => ({ ...p, on: undefined }), replace: true });
   }, [unknown, navigate]);
   if (!ready) {
@@ -285,12 +305,7 @@ function ShellFrame({ node }: { node: string }) {
   const [drawer, setDrawer] = useState(false);
   const path = useRouterState({ select: (s) => s.location.pathname });
   useEffect(() => setDrawer(false), [path]);
-  useEffect(() => {
-    if (!drawer) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setDrawer(false);
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [drawer]);
+  const isSharedPage = SHARED_PAGES.includes(path);
 
   return (
     <div className="flex min-h-dvh">
@@ -300,42 +315,53 @@ function ShellFrame({ node }: { node: string }) {
       >
         Skip to content
       </a>
+
       {/* Sidebar (desktop) */}
-      <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col gap-6 border-r border-line bg-bg px-3 py-4 lg:flex">
+      <aside className="sticky top-0 hidden h-dvh w-56 shrink-0 flex-col gap-5 border-r border-line bg-bg px-3 py-3.5 lg:flex">
         <Brand />
         <div className="min-h-0 flex-1 overflow-y-auto">
           <NavLinks />
         </div>
       </aside>
 
-      {/* Drawer (mobile) */}
-      {drawer ? (
-        <div className="fixed inset-0 z-40 lg:hidden">
-          <div className="absolute inset-0 bg-black/40" onClick={() => setDrawer(false)} />
-          <aside className="absolute inset-y-0 left-0 flex w-72 flex-col gap-6 bg-bg px-3 py-4 shadow-pop animate-in">
+      {/* Accessible Drawer (mobile) */}
+      <Dialog.Root open={drawer} onOpenChange={setDrawer}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-40 bg-black/45 backdrop-blur-[2px] lg:hidden" />
+          <Dialog.Content
+            aria-label="Navigation menu"
+            className="fixed inset-y-0 left-0 z-50 flex w-72 flex-col gap-5 border-r border-line bg-bg px-3 py-3.5 shadow-pop focus:outline-none data-[state=open]:animate-in lg:hidden"
+          >
+            <Dialog.Title className="sr-only">Navigation menu</Dialog.Title>
+            <Dialog.Description className="sr-only">Navigate between sections of llbox</Dialog.Description>
             <div className="flex items-center justify-between">
               <Brand />
-              <Button variant="ghost" size="icon-sm" onClick={() => setDrawer(false)} aria-label="Close menu">
-                <X />
-              </Button>
+              <Dialog.Close asChild>
+                <Button variant="ghost" size="icon-sm" aria-label="Close menu">
+                  <X />
+                </Button>
+              </Dialog.Close>
             </div>
-            <NavLinks onNavigate={() => setDrawer(false)} />
-          </aside>
-        </div>
-      ) : null}
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <NavLinks onNavigate={() => setDrawer(false)} />
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b border-line bg-bg/85 px-4 backdrop-blur-md">
-          <Button variant="ghost" size="icon" className="lg:hidden" onClick={() => setDrawer(true)} aria-label="Menu">
+        <header className="sticky top-0 z-30 flex h-13 items-center gap-2 border-b border-line bg-bg/90 px-4 backdrop-blur-md">
+          <Button variant="ghost" size="icon" className="lg:hidden" onClick={() => setDrawer(true)} aria-label="Open menu">
             <MenuIcon />
           </Button>
           <button
+            type="button"
             onClick={() => palette.setOpen(true)}
             aria-label="Search or jump to"
-            className="flex h-8 max-sm:shrink-0 items-center gap-2 rounded-lg border border-line bg-surface px-2.5 text-[13px] text-faint hover:border-line-strong max-sm:w-8 max-sm:justify-center max-sm:px-0 sm:w-full sm:max-w-80"
+            className="flex h-8 max-sm:shrink-0 items-center gap-2 rounded-lg border border-line bg-surface px-2.5 text-[13px] text-muted transition-colors hover:border-line-strong max-sm:w-8 max-sm:justify-center max-sm:px-0 sm:w-full sm:max-w-72"
           >
-            <Search className="size-4" />
-            <span className="flex-1 text-left max-sm:hidden">Search or jump to…</span>
+            <Search className="size-3.5 shrink-0" />
+            <span className="flex-1 text-left max-sm:hidden">Jump to model, engine, page…</span>
             <span className="hidden gap-0.5 sm:flex">
               <Kbd>⌘</Kbd>
               <Kbd>K</Kbd>
@@ -348,9 +374,8 @@ function ShellFrame({ node }: { node: string }) {
             <AccountMenu />
           </div>
         </header>
-        <main id="main" tabIndex={-1} className="mx-auto outline-none  w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 lg:py-8">
-          <ManagingBanner />
-          {SHARED_PAGES.includes(path) ? <SharedNote /> : null}
+        <main id="main" tabIndex={-1} className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 outline-none sm:px-6 lg:py-7">
+          {isSharedPage ? <SharedNote /> : <ManagingBanner />}
           <Outlet />
         </main>
       </div>
@@ -358,4 +383,3 @@ function ShellFrame({ node }: { node: string }) {
     </div>
   );
 }
-

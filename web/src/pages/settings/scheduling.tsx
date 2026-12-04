@@ -127,15 +127,22 @@ export function SchedulingPanel() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["scheduler", "policy"], queryFn: () => api.get<{ yaml: string }>("/scheduler/policy") });
   const [text, setText] = useState("");
+  const [baseYaml, setBaseYaml] = useState<string | null>(null);
   const [err, setErr] = useState("");
   const [broken, setBroken] = useState(false);
   useEffect(() => {
-    if (q.data) setText(q.data.yaml);
-  }, [q.data]);
+    if (!q.data) return;
+    // Only adopt refreshed server YAML when the user has no unsaved local edits.
+    if (baseYaml === null || text === baseYaml) {
+      setText(q.data.yaml);
+      setBaseYaml(q.data.yaml);
+    }
+  }, [q.data, baseYaml, text]);
   const save = useMutation({
     mutationFn: () => api.put("/scheduler/policy", { yaml: text }),
     onSuccess: () => {
       setErr("");
+      setBaseYaml(text);
       toast.success("Scheduling saved");
       qc.invalidateQueries({ queryKey: ["scheduler"] });
     },

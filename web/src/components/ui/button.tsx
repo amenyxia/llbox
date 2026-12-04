@@ -6,11 +6,11 @@ type Variant = "primary" | "secondary" | "ghost" | "danger" | "outline";
 type Size = "sm" | "md" | "icon" | "icon-sm";
 
 const variants: Record<Variant, string> = {
-  primary: "bg-accent text-accent-fg hover:brightness-110 shadow-sm",
-  secondary: "bg-raised text-fg hover:bg-line/70",
-  outline: "border border-line bg-surface text-fg hover:bg-raised",
+  primary: "bg-accent text-accent-fg hover:brightness-108 active:brightness-95 shadow-card",
+  secondary: "bg-raised text-fg hover:bg-line/70 active:bg-line",
+  outline: "border border-line bg-surface text-fg hover:border-line-strong hover:bg-raised/70",
   ghost: "text-muted hover:text-fg hover:bg-raised",
-  danger: "bg-bad text-white hover:brightness-110 shadow-sm",
+  danger: "bg-bad text-bad-fg hover:brightness-108 active:brightness-95 shadow-card",
 };
 const sizes: Record<Size, string> = {
   sm: "h-7 px-2.5 text-[13px] gap-1.5 rounded-lg",
@@ -19,10 +19,10 @@ const sizes: Record<Size, string> = {
   "icon-sm": "h-7 w-7 rounded-md",
 };
 
-/** Button styling for elements that aren't buttons (e.g. a router Link). */
+/** Button styling for elements that aren't buttons (e.g. a router Link or <a>). */
 export const buttonClass = (variant: Variant = "secondary", size: Size = "md", className?: string) =>
   cn(
-    "inline-flex shrink-0 items-center justify-center font-medium whitespace-nowrap transition-[background,filter,color] select-none [&_svg]:size-4 [&_svg]:shrink-0",
+    "inline-flex shrink-0 items-center justify-center font-medium whitespace-nowrap transition-[background,border-color,filter,color] select-none [&_svg]:size-4 [&_svg]:shrink-0",
     variants[variant],
     sizes[size],
     className,
@@ -35,15 +35,16 @@ export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
 };
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
-  { variant = "secondary", size = "md", loading, disabled, className, children, ...rest },
+  { variant = "secondary", size = "md", loading, disabled, className, children, type = "button", ...rest },
   ref,
 ) {
   return (
     <button
       ref={ref}
+      type={type}
       disabled={disabled || loading}
       className={cn(
-        "inline-flex shrink-0 items-center justify-center font-medium whitespace-nowrap transition-[background,filter,color] select-none",
+        "inline-flex shrink-0 items-center justify-center font-medium whitespace-nowrap transition-[background,border-color,filter,color] select-none",
         "disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0",
         variants[variant],
         sizes[size],

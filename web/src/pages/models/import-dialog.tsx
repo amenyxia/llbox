@@ -58,6 +58,7 @@ export function ImportDialog({
   const qc = useQueryClient();
   const [install, setInstall] = useState("");
   const [text, setText] = useState("");
+  const [broken, setBroken] = useState(false);
   const [replace, setReplace] = useState(false);
   const [keep, setKeep] = useState(true);
   const [libName, setLibName] = useState("models");
@@ -113,7 +114,7 @@ export function ImportDialog({
             <Button variant="ghost" onClick={() => onOpenChange(false)}>
               {result ? "Close" : "Cancel"}
             </Button>
-            <Button variant="primary" loading={run.isPending} disabled={!installId || !text.trim() || (keep && !initial && !nameOk(libName))} onClick={() => run.mutate()}>
+            <Button variant="primary" loading={run.isPending} disabled={broken || !installId || !text.trim() || (keep && !initial && !nameOk(libName))} onClick={() => run.mutate()}>
               Import
             </Button>
           </>
@@ -145,7 +146,7 @@ export function ImportDialog({
                 }}
               />
             </div>
-            <CheckedEditor kind="ini" language="text" value={text} onChange={setText} minHeight={220} />
+            <CheckedEditor kind="ini" language="text" value={text} onChange={setText} onChecked={setBroken} minHeight={220} />
           </div>
           <fieldset className="space-y-1.5">
             <legend className="text-[13px] font-medium">Models that already exist on this computer</legend>

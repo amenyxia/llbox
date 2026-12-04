@@ -97,6 +97,74 @@ export async function request<T = unknown>(
   return data as T;
 }
 
+/**
+ * POST an SSE-streaming API endpoint, invoking `onEvent` for each parsed event.
+ * Carries session cookies, CSRF header, and active remote-node targeting.
+ */
+export async function streamPost(
+  path: string,
+  body: unknown,
+  onEvent: (event: string, data: unknown) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const headers: Record<string, string> = {
+    Accept: "text/event-stream",
+    "Content-Type": "application/json",
+  };
+  if (csrf) headers["X-CSRF-Token"] = csrf;
+  const res = await fetch(apiUrl(path), {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+    credentials: "same-origin",
+    signal,
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = text;
+    }
+    const err = (parsed as { error?: { code?: string; message?: string } })?.error;
+    if (res.status === 401) onUnauthorized?.();
+    throw new ApiError(res.status, err?.code ?? `http_${res.status}`, err?.message ?? res.statusText, parsed);
+  }
+  const reader = res.body?.getReader();
+  if (!reader) return;
+  const dec = new TextDecoder();
+  let buf = "";
+  let eventName = "message";
+  const dispatch = (rawEvent: string, rawData: string) => {
+    if (!rawData) return;
+    let payload: unknown = rawData;
+    try {
+      payload = JSON.parse(rawData);
+    } catch {
+      /* keep raw string */
+    }
+    onEvent(rawEvent, payload);
+  };
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let idx: number;
+    while ((idx = buf.indexOf("\n\n")) !== -1) {
+      const block = buf.slice(0, idx);
+      buf = buf.slice(idx + 2);
+      eventName = "message";
+      const dataLines: string[] = [];
+      for (const line of block.split("\n")) {
+        if (line.startsWith("event:")) eventName = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+      }
+      dispatch(eventName, dataLines.join("\n"));
+    }
+  }
+}
+
 export const api = {
   get: <T = unknown>(path: string, query?: Query, signal?: AbortSignal) => request<T>("GET", path, { query, signal }),
   post: <T = unknown>(path: string, body?: unknown, query?: Query) => request<T>("POST", path, { body, query }),

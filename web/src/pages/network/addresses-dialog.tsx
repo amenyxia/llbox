@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api, errorMessage } from "@/lib/api";
@@ -11,8 +11,11 @@ import type { AddressSuggestion } from "./types";
 export function AddressesDialog({ open, onOpenChange, current }: { open: boolean; onOpenChange: (o: boolean) => void; current: string[] }) {
   const qc = useQueryClient();
   const [list, setList] = useState(current);
+  const wasOpen = useRef(false);
   useEffect(() => {
-    if (open) setList(current);
+    // Only seed when the dialog transitions from closed → open so 5s /mesh polling doesn't wipe edits.
+    if (open && !wasOpen.current) setList(current);
+    wasOpen.current = open;
   }, [open, current]);
   const sugg = useQuery({
     queryKey: ["mesh-address-suggestions"],

@@ -33,12 +33,19 @@ export function PublicAddressCard() {
   const canEdit = useCan("settings.manage");
   const q = useQuery({ queryKey: ["public-url"], queryFn: () => api.get<PublicURL>("/network/public-url") });
   const [value, setValue] = useState("");
+  const [base, setBase] = useState<string | null>(null);
   useEffect(() => {
-    if (q.data) setValue(q.data.public_url);
-  }, [q.data]);
+    if (!q.data) return;
+    if (base === null || value === base) {
+      setValue(q.data.public_url);
+      setBase(q.data.public_url);
+    }
+  }, [q.data, base, value]);
   const save = useMutation({
     mutationFn: (v: string) => api.put<PublicURL>("/network/public-url", { public_url: v.trim() }),
     onSuccess: (r) => {
+      setBase(r.public_url);
+      setValue(r.public_url);
       toast.success(r.public_url ? "Public address saved" : "Public address cleared");
       qc.setQueryData(["public-url"], r);
     },

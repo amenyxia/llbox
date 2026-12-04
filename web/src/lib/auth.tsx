@@ -7,6 +7,7 @@ type AuthState =
   | { status: "loading" }
   | { status: "setup" } // first run: no owner yet
   | { status: "signed-out" }
+  | { status: "error"; error: unknown; retry: () => void }
   | { status: "signed-in"; me: Me; can: (cap: string) => boolean };
 
 const Ctx = createContext<AuthState>({ status: "loading" });
@@ -41,7 +42,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const caps = new Set(q.data.me.capabilities);
     state = { status: "signed-in", me: q.data.me, can: (c) => caps.has(c) };
   } else if (q.data?.setup) state = { status: "setup" };
-  else if (q.data || q.isError) state = { status: "signed-out" };
+  else if (q.data) state = { status: "signed-out" };
+  else if (q.isError) state = { status: "error", error: q.error, retry: () => void q.refetch() };
   return <Ctx.Provider value={state}>{children}</Ctx.Provider>;
 }
 

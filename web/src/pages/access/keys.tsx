@@ -50,7 +50,9 @@ function reach(k: ApiKey): string[] {
 function gatewayBase(listen: string | undefined): string {
   const port = listen?.split(":").pop();
   const host = window.location.hostname || "localhost";
-  return `http://${host.includes(":") ? `[${host}]` : host}${port ? `:${port}` : ""}`;
+  const local = host === "127.0.0.1" || host === "localhost" || host === "::1";
+  const proto = local ? "http:" : window.location.protocol;
+  return `${proto}//${host.includes(":") ? `[${host}]` : host}${port ? `:${port}` : ""}`;
 }
 
 export function KeysPanel() {

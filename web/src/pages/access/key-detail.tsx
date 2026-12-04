@@ -140,7 +140,9 @@ function LimitsTab({ id }: { id: string }) {
 
   const save = useMutation({
     mutationFn: () => {
-      if (quotas.some((x) => !(x.max >= 1))) throw new Error("Each quota needs a maximum of at least 1. Remove the quota if you don't want a limit.");
+      if (quotas.some((x) => (x.unit === "cost" ? !(x.max > 0) : !(x.max >= 1)))) {
+        throw new Error("Each quota needs a positive maximum (at least 1 for counts, or above 0 for spend).");
+      }
       if (Number(warn) > 100) throw new Error("“Warn me at” is a percentage between 1 and 100.");
       return api.put(`/keys/${seg(id)}/limits`, {
         rpm: Math.max(0, Number(rpm) || 0),

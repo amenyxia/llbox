@@ -48,6 +48,7 @@ function validate(p: Param, v: string): string | null {
 }
 
 function Control({ p, value, onChange, disabled, invalid }: { p: Param; value: string; onChange: (v: string) => void; disabled: boolean; invalid: boolean }) {
+  const macros = useFeature("macros");
   if (p.type === "bool") {
     return (
       <div className="flex h-9 items-center gap-2">
@@ -59,9 +60,8 @@ function Control({ p, value, onChange, disabled, invalid }: { p: Param; value: s
   if (p.type === "choice") {
     const opts = (p.options ?? []).map((o) => ({ value: o.value, label: o.label || o.value }));
     if (value && !opts.some((o) => o.value === value)) opts.push({ value, label: value });
-    return <Select value={value} onChange={onChange} options={opts} disabled={disabled} />;
+    return <Select aria-label={p.label} value={value} onChange={onChange} options={opts} disabled={disabled} />;
   }
-  const macros = useFeature("macros");
   const numeric = p.type === "int" || p.type === "float";
   const listId = p.type === "path" ? `paths-${p.key}` : undefined;
   return (
@@ -255,8 +255,10 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
   useEffect(() => {
     setDraft(model.params);
     setRaw(rawOf(model.params));
+    // Only reset draft when switching models or when the saved model actually updates on disk,
+    // NOT when `known` gets a new Set reference on background catalog refetch.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [model.id, model.updated_at, known]);
+  }, [model.id, model.updated_at]);
 
   const effMap = useMemo(() => new Map((effective.data ?? []).map((e) => [e.key, e])), [effective.data]);
   const all = catalog.data?.params ?? [];

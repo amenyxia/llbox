@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { AlertTriangle, ChevronRight, File as FileIcon, Folder, FolderPlus, HardDrive, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
@@ -129,9 +129,13 @@ function NameDialog({
 function DeleteDialog({ entry, onClose }: { entry: FileEntry | null; onClose: () => void }) {
   const qc = useQueryClient();
   const [inUse, setInUse] = useState<string[] | null>(null);
+  useEffect(() => {
+    setInUse(null);
+  }, [entry?.path]);
   const del = useMutation({
     mutationFn: (force: boolean) => api.post("/files/delete", { path: entry!.path, force }),
     onSuccess: () => {
+      setInUse(null);
       qc.invalidateQueries({ queryKey: ["files"] });
       toast.success(`Deleted ${entry!.name}`);
       onClose();

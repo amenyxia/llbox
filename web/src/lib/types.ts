@@ -67,6 +67,34 @@ export type Hardware = {
   warnings?: string[];
 };
 
+export type GPUTelemetry = {
+  index: number;
+  vendor: string;
+  name: string;
+  util_percent?: number;
+  vram_used_bytes: number;
+  vram_total_bytes: number;
+  temp_c?: number;
+  power_w?: number;
+};
+
+export type ProcSample = {
+  pid: number;
+  name: string;
+  percent?: number;
+  bytes?: number;
+};
+
+export type Telemetry = {
+  sampled_at: string;
+  cpu: { percent?: number; load_1?: number; cores: number };
+  memory: { used_bytes: number; total_bytes: number; percent: number };
+  gpus: GPUTelemetry[];
+  top_cpu: ProcSample[];
+  top_memory: ProcSample[];
+  top_gpu: ProcSample[];
+};
+
 export type Task = {
   id: string;
   kind: string;

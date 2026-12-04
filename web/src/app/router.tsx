@@ -1,18 +1,49 @@
+import { lazy, Suspense, type ComponentType } from "react";
 import { createRootRoute, createRoute, createRouter, Link, retainSearchParams } from "@tanstack/react-router";
-import { Empty } from "@/components/ui/misc";
+import { Empty, Skeleton } from "@/components/ui/misc";
 import { Compass } from "lucide-react";
 import { Shell } from "./shell";
 import { HomePage } from "@/pages/home";
-import { ModelsPage } from "@/pages/models";
-import { ModelDetailPage } from "@/pages/models/detail";
-import { FilesPage } from "@/pages/files";
-import { EnginesPage } from "@/pages/engines";
-import { EngineDetailPage } from "@/pages/engines/detail";
-import { CatalogPage } from "@/pages/catalog";
-import { ActivityPage } from "@/pages/activity";
-import { NetworkPage } from "@/pages/network";
-import { AccessPage } from "@/pages/access";
-import { SettingsPage } from "@/pages/settings";
+
+const pageFallback = (
+  <div className="space-y-4">
+    <Skeleton className="h-9 w-52" />
+    <Skeleton className="h-64" />
+  </div>
+);
+
+function lazyRoute(loader: () => Promise<ComponentType>) {
+  const Comp = lazy(() => loader().then((c) => ({ default: c })));
+  return function LazyRoute() {
+    return (
+      <Suspense fallback={pageFallback}>
+        <Comp />
+      </Suspense>
+    );
+  };
+}
+
+function lazyDetailRoute(loader: () => Promise<ComponentType<{ id: string }>>) {
+  const Comp = lazy(() => loader().then((c) => ({ default: c })));
+  return function LazyDetailRoute({ id }: { id: string }) {
+    return (
+      <Suspense fallback={pageFallback}>
+        <Comp id={id} />
+      </Suspense>
+    );
+  };
+}
+
+const ModelsPage = lazyRoute(() => import("@/pages/models").then((m) => m.ModelsPage));
+const ModelDetailPage = lazyDetailRoute(() => import("@/pages/models/detail").then((m) => m.ModelDetailPage));
+const FilesPage = lazyRoute(() => import("@/pages/files").then((m) => m.FilesPage));
+const EnginesPage = lazyRoute(() => import("@/pages/engines").then((m) => m.EnginesPage));
+const EngineDetailPage = lazyDetailRoute(() => import("@/pages/engines/detail").then((m) => m.EngineDetailPage));
+const CatalogPage = lazyRoute(() => import("@/pages/catalog").then((m) => m.CatalogPage));
+const ActivityPage = lazyRoute(() => import("@/pages/activity").then((m) => m.ActivityPage));
+const NetworkPage = lazyRoute(() => import("@/pages/network").then((m) => m.NetworkPage));
+const AccessPage = lazyRoute(() => import("@/pages/access").then((m) => m.AccessPage));
+const SettingsPage = lazyRoute(() => import("@/pages/settings").then((m) => m.SettingsPage));
 
 // `?on=<computer id>` says which linked computer is being managed (see
 // lib/managed.ts); it's kept on every link so reloads and shared URLs keep it.

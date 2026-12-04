@@ -7,7 +7,7 @@ import { api, errorMessage, seg } from "@/lib/api";
 import type { Hardware } from "@/lib/types";
 import { cn, formatBytes, formatDuration, formatDate, timeAgo } from "@/lib/utils";
 import { Badge, StatusDot } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonClass } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Confirm } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/misc";
@@ -146,10 +146,8 @@ export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: 
         {!removed ? (
           <div className="flex flex-wrap items-center gap-2">
             {peer.url && peer.role !== "worker" ? ( // a worker has no web interface
-              <a href={peer.url} target="_blank" rel="noopener noreferrer">
-                <Button size="sm" variant="outline" tabIndex={-1}>
-                  Open its llbox <ExternalLink />
-                </Button>
+              <a href={peer.url} target="_blank" rel="noopener noreferrer" className={buttonClass("outline", "sm")}>
+                Open its llbox <ExternalLink />
               </a>
             ) : null}
             {canManage && !online ? <ReplaceButton peer={peer} /> : null}

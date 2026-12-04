@@ -13,6 +13,7 @@ import { Empty, PageHeader, Skeleton } from "@/components/ui/misc";
 import { Tooltip } from "@/components/ui/tooltip";
 import { Select } from "@/components/ui/select";
 import { Confirm } from "@/components/ui/dialog";
+import { safeHref } from "../engines/render";
 import { ImportFlow } from "../shared/import-flow";
 import { InstallDialog, type RecipeRef } from "./install-dialog";
 import { RecipeEditor, useDeleteRecipe } from "./library";
@@ -87,8 +88,8 @@ export function CatalogPage() {
                 onConfirm={() => del.mutateAsync(r.id).catch(() => undefined)}
               />
             </div>
-          ) : r.homepage ? (
-            <a href={r.homepage} target="_blank" rel="noopener noreferrer" className="ml-auto inline-flex items-center gap-1 text-xs text-muted hover:text-fg">
+          ) : r.homepage && safeHref(r.homepage) ? (
+            <a href={safeHref(r.homepage) ?? undefined} target="_blank" rel="noopener noreferrer" className="ml-auto inline-flex items-center gap-1 text-xs text-muted hover:text-fg">
               Website <ExternalLink className="size-3" />
             </a>
           ) : null}

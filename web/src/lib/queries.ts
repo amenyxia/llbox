@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
-import type { Install, Instance, SchedulerState, SystemInfo, Task, Model, Hardware } from "./types";
+import type { Install, Instance, SchedulerState, SystemInfo, Task, Model, Hardware, Telemetry } from "./types";
 
 // Shared queries used across pages. Keys are arrays starting with a resource
 // name so live events can invalidate them by prefix (see events.ts).
@@ -13,6 +13,15 @@ export const useSystem = (enabled = true) =>
 
 export const useHardware = (enabled = true) =>
   useQuery({ enabled, queryKey: ["status", "hardware"], queryFn: () => api.get<Hardware>("/system/hardware"), staleTime: 5 * 60_000 });
+
+export const useTelemetry = (enabled = true, intervalMs = 3_000) =>
+  useQuery({
+    enabled,
+    queryKey: ["status", "telemetry"],
+    queryFn: () => api.get<Telemetry>("/system/telemetry"),
+    refetchInterval: intervalMs,
+    staleTime: 1_500,
+  });
 
 export const useInstances = (enabled = true) =>
   useQuery({

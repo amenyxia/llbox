@@ -432,7 +432,17 @@ function InstallTab({ id }: { id: string }) {
           <CardHeader title="What's installed" description="The exact version, so it can be reproduced." />
           <CardBody>
             <dl className="divide-y divide-line">
-              <Row label="Recipe">{i.recipe_id} {i.recipe_version} ({i.recipe_source === "import" ? "imported" : "built in"})</Row>
+              <Row label="Recipe">
+                {i.recipe_id} {i.recipe_version} (
+                {i.recipe_source === "import"
+                  ? "imported"
+                  : i.recipe_source === "library"
+                    ? "your recipe"
+                    : i.recipe_source === "catalog"
+                      ? "catalog"
+                      : "built in"}
+                )
+              </Row>
               {lock?.git ? <Row label="Source">{lock.git.repo} @ {lock.git.ref}</Row> : null}
               {lock?.git?.commit ? <Row label="Commit"><code className="font-mono text-xs break-all">{lock.git.commit.slice(0, 12)}</code></Row> : null}
               {lock?.release ? <Row label="Release">{lock.release.repo} {lock.release.tag}</Row> : null}

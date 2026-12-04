@@ -4,7 +4,7 @@ import { Download, RefreshCw } from "lucide-react";
 import { apiUrl, api, errorMessage } from "@/lib/api";
 import { agoText, fullTime } from "@/lib/since";
 import { formatBytes } from "@/lib/utils";
-import { Button } from "@/components/ui/button";
+import { Button, buttonClass } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { JoinLine, type Invited } from "./link-dialog";
 import type { Backup, Peer } from "./types";
@@ -29,10 +29,8 @@ export function BackupLine({ id, backup, canManage, self }: { id: string; backup
         {backup?.too_big ? <span className="block text-xs">It's past the 20 MB limit, so it isn't being kept. Its other settings still work.</span> : null}
       </p>
       {canManage && (usable || self) ? (
-        <a href={apiUrl(`/mesh/peers/${encodeURIComponent(id)}/backup`)} download>
-          <Button size="sm" variant="ghost" tabIndex={-1}>
-            <Download /> Download backup
-          </Button>
+        <a href={apiUrl(`/mesh/peers/${encodeURIComponent(id)}/backup`)} download className={buttonClass("ghost", "sm")}>
+          <Download /> Download backup
         </a>
       ) : null}
     </div>

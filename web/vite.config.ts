@@ -13,10 +13,20 @@ export default defineConfig({
   build: {
     outDir: "../internal/webui/dist",
     emptyOutDir: true,
-    chunkSizeWarningLimit: 1500,
+    chunkSizeWarningLimit: 600,
     sourcemap: false,
     // No data: URLs: the CSP only allows same-origin fonts and scripts.
     assetsInlineLimit: 0,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("@codemirror") || id.includes("codemirror") || id.includes("@lezer")) return "editor";
+          if (id.includes("uplot")) return "charts";
+          if (id.includes("@radix-ui") || id.includes("cmdk") || id.includes("sonner")) return "ui-vendor";
+          if (id.includes("@tanstack")) return "tanstack";
+        },
+      },
+    },
   },
   server: {
     proxy: { "/api": { target, changeOrigin: false }, "/mcp": target },

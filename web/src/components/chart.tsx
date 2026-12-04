@@ -1,10 +1,10 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
 
 /**
  * A small uPlot line chart. x is unix seconds; each series is one line.
- * Colors come from the design tokens so it follows the theme.
+ * Colors come from the design tokens and update live when light/dark changes.
  */
 export function LineChart({
   x,
@@ -18,6 +18,14 @@ export function LineChart({
   yLabel?: string;
 }) {
   const host = useRef<HTMLDivElement>(null);
+  const [themeRev, setThemeRev] = useState(0);
+
+  useEffect(() => {
+    const mo = new MutationObserver(() => setThemeRev((n) => n + 1));
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+    return () => mo.disconnect();
+  }, []);
+
   useEffect(() => {
     const el = host.current!;
     const css = getComputedStyle(document.documentElement);
@@ -43,6 +51,6 @@ export function LineChart({
       ro.disconnect();
       plot.destroy();
     };
-  }, [x, series, height, yLabel]);
+  }, [x, series, height, yLabel, themeRev]);
   return <div ref={host} className="w-full [&_.u-legend]:text-xs [&_.u-legend]:text-muted" />;
 }

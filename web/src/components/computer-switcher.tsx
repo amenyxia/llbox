@@ -37,7 +37,7 @@ export function ComputerSwitcher() {
           <ChevronDown className="size-3.5 shrink-0 text-muted" />
         </button>
       </MenuTrigger>
-      <MenuContent align="start" className="min-w-56">
+      <MenuContent align="start" className="min-w-64 max-w-80">
         <MenuLabel>Manage computer</MenuLabel>
         <MenuItem onSelect={() => choose("")}>
           <span className="flex-1 truncate">{self.name}</span>
@@ -45,16 +45,20 @@ export function ComputerSwitcher() {
           {!m.remote ? <Check className="text-accent" /> : null}
         </MenuItem>
         {linked.map((c) => (
-          <MenuItem key={c.id} disabled={!c.online} onSelect={() => choose(c.id)}>
-            <span className="flex-1 truncate">{c.name}</span>
-            {c.role === "worker" ? <Badge>worker</Badge> : null}
-            {!c.online ? (
-              <span className="text-xs text-muted">
-                {offlineSince(c.lastSeen)}
-                {c.models ? ` · last known: ${c.models} model${c.models === 1 ? "" : "s"}` : ""}
-              </span>
-            ) : null}
-            {m.id === c.id ? <Check className="text-accent" /> : null}
+          <MenuItem key={c.id} disabled={!c.online} onSelect={() => choose(c.id)} className={!c.online ? "h-auto items-start py-1.5" : undefined}>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate">{c.name}</span>
+                {c.role === "worker" ? <Badge>worker</Badge> : null}
+              </div>
+              {!c.online ? (
+                <div className="mt-0.5 truncate text-[11.5px] text-muted">
+                  {offlineSince(c.lastSeen)}
+                  {c.models ? ` · last known: ${c.models} model${c.models === 1 ? "" : "s"}` : ""}
+                </div>
+              ) : null}
+            </div>
+            {m.id === c.id ? <Check className="shrink-0 text-accent" /> : null}
           </MenuItem>
         ))}
       </MenuContent>

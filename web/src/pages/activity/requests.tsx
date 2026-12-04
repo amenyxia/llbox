@@ -62,7 +62,7 @@ export function RequestsPanel() {
   const [hideUi, setHideUi] = useState(true);
 
   const query = useQuery({
-    queryKey: ["history", { q, actor, port, onlyErrors, range, limit }],
+    queryKey: ["history", { q, actor, port, onlyErrors, range, limit, hideUi }],
     queryFn: async () =>
       (
         await api.get<{ entries: Entry[] }>("/history", {
@@ -70,17 +70,15 @@ export function RequestsPanel() {
           actor_kind: actor === "any" ? undefined : actor,
           port: port === "any" ? undefined : port,
           min_status: onlyErrors ? 400 : undefined,
+          hide_ui: hideUi ? 1 : undefined,
           since: RANGES[range] ? Date.now() - RANGES[range] : undefined,
           limit,
         })
       ).entries,
     refetchInterval: auto ? 5000 : false,
   });
-  // The admin UI itself makes constant read-only calls; hide those unless asked.
-  // Background sync between linked nodes is noise too.
-  const isUiNoise = (e: Entry) => e.status < 400 && ((e.method === "GET" && e.port === "llbox" && e.path.startsWith("/api/v2/")) || e.path.startsWith("/mesh/"));
   const all = query.data ?? [];
-  const rows = hideUi ? all.filter((e) => !isUiNoise(e)) : all;
+  const rows = all;
 
   return (
     <div className="space-y-3">

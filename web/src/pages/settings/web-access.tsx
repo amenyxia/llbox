@@ -19,9 +19,10 @@ const OPTIONS = [
 
 /** Who can open this computer's web interface. */
 export function WebAccessCard() {
+  const canRead = useCan("system.read");
   const can = useCan("settings.manage");
   const qc = useQueryClient();
-  const q = useQuery({ queryKey: ["status", "ui"], queryFn: () => api.get<{ mode: Mode }>("/system/ui") });
+  const q = useQuery({ queryKey: ["status", "ui"], queryFn: () => api.get<{ mode: Mode }>("/system/ui"), enabled: canRead });
   const [pending, setPending] = useState<Mode | null>(null);
   const save = useMutation({
     mutationFn: (mode: Mode) => api.put<{ mode: Mode }>("/system/ui", { mode }),
@@ -39,7 +40,11 @@ export function WebAccessCard() {
     <Card>
       <CardHeader title="Web access" description="Who can open this web interface." />
       <CardBody>
-        {!mode ? (
+        {!canRead ? (
+          <p className="text-[13px] text-muted">You don't have permission to view web access settings.</p>
+        ) : q.isError ? (
+          <p className="text-[13px] text-bad">{errorMessage(q.error)}</p>
+        ) : !mode ? (
           <Skeleton className="h-16" />
         ) : (
           <div className="space-y-3">

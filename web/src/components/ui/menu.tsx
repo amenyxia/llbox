@@ -28,12 +28,14 @@ export function MenuItem({
   danger,
   icon,
   disabled,
+  className,
 }: {
   children: ReactNode;
   onSelect?: () => void;
   danger?: boolean;
   icon?: ReactNode;
   disabled?: boolean;
+  className?: string;
 }) {
   return (
     <M.Item
@@ -43,9 +45,10 @@ export function MenuItem({
         "flex h-8 cursor-default items-center gap-2 rounded-lg px-2 text-[13px] outline-none select-none data-[disabled]:opacity-50",
         "data-[highlighted]:bg-raised [&_svg]:size-4",
         danger ? "text-bad" : "text-fg",
+        className,
       )}
     >
-      {icon ? <span className="text-muted">{icon}</span> : null}
+      {icon ? <span className={danger ? "text-bad" : "text-muted"}>{icon}</span> : null}
       {children}
     </M.Item>
   );
@@ -56,5 +59,5 @@ export function MenuSeparator() {
 }
 
 export function MenuLabel({ children }: { children: ReactNode }) {
-  return <M.Label className="px-2 pt-1.5 pb-1 text-[11px] font-medium tracking-wide text-faint uppercase">{children}</M.Label>;
+  return <M.Label className="px-2 pt-1.5 pb-1 text-[11.5px] font-medium text-muted">{children}</M.Label>;
 }

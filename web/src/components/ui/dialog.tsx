@@ -93,6 +93,8 @@ export function Confirm({
                 try {
                   await onConfirm();
                   setOpen(false);
+                } catch {
+                  // Callers toast/display their own mutation error; keep dialog open and avoid unhandled rejections.
                 } finally {
                   setBusy(false);
                 }

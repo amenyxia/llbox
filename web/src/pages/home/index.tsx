@@ -1,36 +1,33 @@
 import { useMemo } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Boxes, Cpu, Download, Gauge, ListChecks, MemoryStick, Play, Server, Store } from "lucide-react";
+import {
+  Activity, Boxes, Cpu, Download, Gauge, ListChecks, MemoryStick, Play, Server, Store,
+} from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
 import { useCan, useMe } from "@/lib/auth";
 import { useComputers } from "@/lib/managed";
 import { usePref } from "@/lib/prefs";
 import { Select } from "@/components/ui/select";
-import { isLive, useSystem, useTasks } from "@/lib/queries";
-import type { Hardware, Install, Instance, Model, SchedulerState, Stat } from "@/lib/types";
+import { isLive, useHardware, useInstances, useInstalls, useModels, useScheduler, useSystem, useTasks, useTelemetry } from "@/lib/queries";
+import type { Hardware, Instance, SchedulerState, Stat } from "@/lib/types";
 import { formatBytes, formatDuration, formatNumber, timeAgo } from "@/lib/utils";
 import { Badge, StatusDot } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonClass } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Confirm } from "@/components/ui/dialog";
-import { Empty, PageHeader, Progress, Skeleton, Stat as StatBox } from "@/components/ui/misc";
+import { Empty, Progress, Skeleton, Stat as StatBox } from "@/components/ui/misc";
 import { RestoreNotice } from "@/components/restore-notice";
 import { PanelView, type PanelDef } from "@/pages/engines/panels";
+import { TelemetryStrip } from "./telemetry-strip";
 
-function greeting(): string {
-  const h = new Date().getHours();
-  return h < 5 ? "Hello" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
-}
-
-/** "gpu0" → "Graphics card 0 (RTX 4090)"; "ram" → "System memory". */
 function resourceLabel(name: string, hw?: Hardware): string {
-  if (name === "ram") return "System memory (RAM)";
+  if (name === "ram") return "System memory";
   const m = /^gpu(\d+)$/.exec(name);
   if (m) {
     const g = hw?.gpus.find((x) => x.index === Number(m[1]));
-    return g ? `Graphics card ${m[1]} — ${g.name}` : `Graphics card ${m[1]}`;
+    return g ? `GPU ${m[1]} (${g.name})` : `GPU ${m[1]}`;
   }
   return name;
 }
@@ -44,12 +41,12 @@ function MemoryCard({ s, hw }: { s: SchedulerState; hw?: Hardware }) {
     <Card>
       <CardHeader
         icon={<MemoryStick />}
-        title="Memory"
-        description="Models live in your graphics card or system memory while they are loaded. When it fills up, llbox unloads something to make room."
+        title="Scheduler budget"
+        description="Estimated memory claims llbox uses when deciding which models fit together."
       />
-      <CardBody className="space-y-5">
+      <CardBody className="space-y-4">
         {names.length === 0 ? (
-          <p className="text-[13px] text-muted">No memory information yet.</p>
+          <p className="text-[13px] text-muted">No memory budget data yet.</p>
         ) : (
           names.map((n) => {
             const cap = s.capacity[n] ?? 0;
@@ -61,27 +58,25 @@ function MemoryCard({ s, hw }: { s: SchedulerState; hw?: Hardware }) {
               .filter((x) => x.bytes > 0)
               .sort((a, b) => b.bytes - a.bytes);
             return (
-              <div key={n} className="space-y-2">
+              <div key={n} className="space-y-1.5">
                 <div className="flex flex-wrap items-baseline justify-between gap-x-3">
                   <div className="text-[13px] font-medium">{resourceLabel(n, hw)}</div>
-                  <div className="text-[13px] text-muted tabular">
-                    {formatBytes(used)} of {formatBytes(cap)} in use · {formatBytes(Math.max(0, cap - used))} free
+                  <div className="font-mono text-[12px] text-muted tabular">
+                    {formatBytes(used)} / {formatBytes(cap)} claimed
                   </div>
                 </div>
-                <Progress value={frac} tone={toneFor(frac)} className="h-2" />
-                {reserve > 0 ? <p className="text-xs text-faint">{formatBytes(reserve)} is kept free on purpose (set in Settings).</p> : null}
+                <Progress value={frac} tone={toneFor(frac)} label={resourceLabel(n, hw)} />
+                {reserve > 0 ? <p className="text-xs text-faint">{formatBytes(reserve)} reserved free in Settings.</p> : null}
                 {holders.length > 0 ? (
-                  <ul className="space-y-1 text-[13px]">
+                  <ul className="space-y-1 pt-0.5 text-[12.5px]">
                     {holders.map((h) => (
                       <li key={h.id} className="flex items-center justify-between gap-3">
                         <span className="min-w-0 truncate text-muted">{h.id}</span>
-                        <span className="shrink-0 tabular">{formatBytes(h.bytes)}</span>
+                        <span className="shrink-0 font-mono text-xs tabular">{formatBytes(h.bytes)}</span>
                       </li>
                     ))}
                   </ul>
-                ) : (
-                  <p className="text-xs text-faint">Nothing is using it right now.</p>
-                )}
+                ) : null}
               </div>
             );
           })
@@ -116,19 +111,28 @@ function RunningCard({ instances }: { instances: Instance[] }) {
   });
   return (
     <Card>
-      <CardHeader icon={<Play />} title="What's running" description="Loaded models and apps. They answer requests right away." />
+      <CardHeader
+        icon={<Play />}
+        title="Active workloads"
+        description="Loaded models and apps ready to answer requests."
+        actions={
+          <Link to="/models" className={buttonClass("ghost", "sm")}>
+            All models
+          </Link>
+        }
+      />
       <CardBody>
         {instances.length === 0 ? (
-          <p className="text-[13px] text-muted">Nothing is loaded. Models load automatically when someone uses them, or you can load one yourself.</p>
+          <p className="text-[13px] text-muted">Nothing is loaded right now. Models start on demand when called, or load one from Models.</p>
         ) : (
           <ul className="divide-y divide-line">
             {instances.map((x) => (
-              <li key={x.id} className="flex items-center gap-3 py-2.5">
-                <StatusDot tone={x.state === "ready" ? "ok" : "warn"} pulse={x.state === "starting"} />
+              <li key={x.id} className="flex items-center gap-3 py-2.5 first:pt-0 last:pb-0">
+                <StatusDot tone={x.state === "ready" ? (x.freed ? "warn" : "ok") : "warn"} pulse={x.state === "starting"} />
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[13.5px] font-medium">{x.model?.id ?? x.install_id}</div>
                   <div className="text-xs text-muted">
-                    {x.kind === "service" ? "App" : "Model"} · started {timeAgo(x.started)}
+                    {x.kind === "service" ? "Service" : x.install_id} · up {timeAgo(x.started)}
                   </div>
                 </div>
                 {stateBadge(x.state)}
@@ -136,7 +140,7 @@ function RunningCard({ instances }: { instances: Instance[] }) {
                   <Confirm
                     trigger={<Button size="sm" variant="outline">Unload</Button>}
                     title={`Unload ${x.model?.id ?? x.install_id}?`}
-                    description="It stops answering requests and frees its memory. It loads again the next time someone asks for it."
+                    description="It stops answering requests and frees its memory. It loads again the next time it is requested."
                     confirmLabel="Unload"
                     onConfirm={() => stop.mutateAsync(x.id)}
                   />
@@ -155,11 +159,9 @@ type GroupStats = {
   targets: { target: string; requests: number; errors: number; gen_per_sec: number; prompt_per_sec: number; ttft_ms: number; computers: { computer: string; name: string; requests: number }[] }[];
 };
 
-/** Speed numbers from every computer's hourly summaries (this computer's live hour included). */
 function GroupSpeedCard() {
   const { self, linked } = useComputers();
   const [saved, setComputer] = usePref<string>("home.computer", "all");
-  // A computer that has gone away (or isn't known yet) shows everyone's numbers.
   const computer = saved === "all" || saved === self?.id || linked.some((c) => c.id === saved) ? saved : "all";
   const q = useQuery({
     queryKey: ["status", "group-stats", computer],
@@ -176,26 +178,30 @@ function GroupSpeedCard() {
     <Card>
       <CardHeader
         icon={<Gauge />}
-        title="How fast are your models?"
-        description="Averages over the last 24 hours. Higher words-per-second is faster; lower wait is better."
-        actions={<div className="w-44 sm:w-56"><Select value={computer} onChange={setComputer} options={options} /></div>}
+        title="Model throughput"
+        description="24-hour averages across your computers."
+        actions={
+          <div className="w-44 sm:w-52">
+            <Select aria-label="Filter throughput by computer" value={computer} onChange={setComputer} options={options} />
+          </div>
+        }
       />
       <CardBody>
         {rows.length === 0 ? (
-          <p className="text-[13px] text-muted">Nothing to show for this choice yet. A computer's numbers for the current hour appear once the hour is over.</p>
+          <p className="text-[13px] text-muted">No completed requests recorded for this selection in the last 24 hours.</p>
         ) : (
           <div className="grid gap-3 sm:grid-cols-2">
             {rows.map((t) => (
-              <div key={t.target} className="rounded-xl border border-line p-3">
-                <div className="truncate text-[13.5px] font-medium">{t.target}</div>
+              <div key={t.target} className="rounded-lg border border-line bg-raised/35 p-3">
+                <div className="truncate font-mono text-[12.5px] font-medium">{t.target}</div>
                 <div className="mt-2 grid grid-cols-3 gap-2">
-                  <StatBox label="Writing" value={t.gen_per_sec ? formatNumber(t.gen_per_sec, 1) : "—"} hint="tokens/sec" />
-                  <StatBox label="Reading" value={t.prompt_per_sec ? formatNumber(t.prompt_per_sec, 0) : "—"} hint="tokens/sec" />
-                  <StatBox label="First word" value={t.ttft_ms ? formatDuration(t.ttft_ms) : "—"} hint="wait" />
+                  <StatBox label="Generate" value={t.gen_per_sec ? formatNumber(t.gen_per_sec, 1) : "—"} hint="tok/s" />
+                  <StatBox label="Prompt" value={t.prompt_per_sec ? formatNumber(t.prompt_per_sec, 0) : "—"} hint="tok/s" />
+                  <StatBox label="TTFT" value={t.ttft_ms ? formatDuration(t.ttft_ms) : "—"} hint="first token" />
                 </div>
-                <div className="mt-2 text-xs text-faint">
+                <div className="mt-2 text-xs text-muted tabular">
                   {formatNumber(t.requests, 0)} requests{t.errors ? ` · ${formatNumber(t.errors, 0)} failed` : ""}
-                  {computer === "all" && t.computers.length > 1 ? ` · on ${t.computers.map((c) => c.name).join(", ")}` : ""}
+                  {computer === "all" && t.computers.length > 1 ? ` · ${t.computers.map((c) => c.name).join(", ")}` : ""}
                 </div>
               </div>
             ))}
@@ -222,23 +228,19 @@ function LocalSpeedCard() {
   if (rows.length === 0) return null;
   return (
     <Card>
-      <CardHeader
-        icon={<Gauge />}
-        title="How fast are your models?"
-        description="Averages from recent requests. Higher words-per-second is faster; lower wait is better."
-      />
+      <CardHeader icon={<Gauge />} title="Model throughput" description="Averages from recent requests on this machine." />
       <CardBody>
         <div className="grid gap-3 sm:grid-cols-2">
           {rows.map((t) => (
-            <div key={t.target} className="rounded-xl border border-line p-3">
-              <div className="truncate text-[13.5px] font-medium">{t.target}</div>
+            <div key={t.target} className="rounded-lg border border-line bg-raised/35 p-3">
+              <div className="truncate font-mono text-[12.5px] font-medium">{t.target}</div>
               <div className="mt-2 grid grid-cols-3 gap-2">
-                <StatBox label="Writing" value={t.gen_per_sec ? formatNumber(t.gen_per_sec, 1) : "—"} hint="tokens/sec" />
-                <StatBox label="Reading" value={t.prompt_per_sec ? formatNumber(t.prompt_per_sec, 0) : "—"} hint="tokens/sec" />
-                <StatBox label="First word" value={t.ttft_ms ? formatDuration(t.ttft_ms) : "—"} hint="wait" />
+                <StatBox label="Generate" value={t.gen_per_sec ? formatNumber(t.gen_per_sec, 1) : "—"} hint="tok/s" />
+                <StatBox label="Prompt" value={t.prompt_per_sec ? formatNumber(t.prompt_per_sec, 0) : "—"} hint="tok/s" />
+                <StatBox label="TTFT" value={t.ttft_ms ? formatDuration(t.ttft_ms) : "—"} hint="first token" />
               </div>
-              <div className="mt-2 text-xs text-faint">
-                {formatNumber(t.requests, 0)} requests{t.errors ? ` · ${formatNumber(t.errors, 0)} failed` : ""} · last {timeAgo(t.last)}
+              <div className="mt-2 text-xs text-muted tabular">
+                {formatNumber(t.requests, 0)} requests{t.errors ? ` · ${formatNumber(t.errors, 0)} failed` : ""} · {timeAgo(t.last)}
               </div>
             </div>
           ))}
@@ -256,11 +258,11 @@ function TasksCard() {
     <Card>
       <CardHeader
         icon={<ListChecks />}
-        title="In progress"
-        description="Downloads, installs and other long jobs."
+        title="Running jobs"
+        description="Downloads, builds, and updates."
         actions={
-          <Link to="/activity" className="text-[13px] text-accent hover:underline">
-            See all
+          <Link to="/activity" className="text-[12.5px] font-medium text-accent hover:underline">
+            All activity
           </Link>
         }
       />
@@ -268,11 +270,13 @@ function TasksCard() {
         {list.map((t) => (
           <div key={t.id} className="space-y-1.5">
             <div className="flex items-baseline justify-between gap-3">
-              <span className="min-w-0 truncate text-[13.5px] font-medium">{t.title}</span>
-              <span className="shrink-0 text-xs text-muted tabular">{t.progress != null ? `${Math.round(t.progress * 100)}%` : t.step || "working…"}</span>
+              <span className="min-w-0 truncate text-[13px] font-medium">{t.title}</span>
+              <span className="shrink-0 font-mono text-xs text-muted tabular">
+                {t.progress != null ? `${Math.round(t.progress * 100)}%` : t.step || "working…"}
+              </span>
             </div>
-            <Progress value={t.progress} />
-            {t.step && t.progress != null ? <div className="truncate text-xs text-faint">{t.step}</div> : null}
+            <Progress value={t.progress} label={t.title} />
+            {t.step && t.progress != null ? <div className="truncate text-xs text-muted">{t.step}</div> : null}
           </div>
         ))}
       </CardBody>
@@ -283,32 +287,32 @@ function TasksCard() {
 function HardwareCard({ hw }: { hw: Hardware }) {
   return (
     <Card>
-      <CardHeader icon={<Cpu />} title="This machine" description="What llbox has to work with." />
+      <CardHeader icon={<Cpu />} title="Hardware profile" />
       <CardBody className="space-y-3 text-[13px]">
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5">
           <dt className="text-muted">Graphics</dt>
           <dd className="min-w-0">
             {hw.gpus.length === 0 ? (
-              <span className="text-muted">No graphics card found. Models will run on the processor, which is slower.</span>
+              <span className="text-muted">CPU-only (no GPU detected)</span>
             ) : (
               hw.gpus.map((g) => (
                 <div key={g.index} className="truncate">
-                  {g.name} <span className="text-muted tabular">· {formatBytes(g.vram)}{g.unified ? " shared" : ""}</span>
+                  {g.name} <span className="font-mono text-xs text-muted tabular">· {formatBytes(g.vram)}{g.unified ? " shared" : ""}</span>
                 </div>
               ))
             )}
           </dd>
           <dt className="text-muted">Memory</dt>
-          <dd className="tabular">{formatBytes(hw.ram)}</dd>
+          <dd className="font-mono text-[12.5px] tabular">{formatBytes(hw.ram)}</dd>
           <dt className="text-muted">Processor</dt>
           <dd className="min-w-0 truncate">
-            {hw.cpu.model} <span className="text-muted">· {hw.cpu.threads} threads</span>
+            {hw.cpu.model} <span className="text-muted">({hw.cpu.threads} threads)</span>
           </dd>
           <dt className="text-muted">Free disk</dt>
-          <dd className="tabular">{formatBytes(hw.disk_free)}</dd>
+          <dd className="font-mono text-[12.5px] tabular">{formatBytes(hw.disk_free)}</dd>
         </dl>
         {hw.warnings?.length ? (
-          <ul className="space-y-1 rounded-lg bg-warn-soft p-2.5 text-warn">
+          <ul className="space-y-1 rounded-lg bg-warn-soft p-2.5 text-xs text-warn">
             {hw.warnings.map((w) => (
               <li key={w}>{w}</li>
             ))}
@@ -332,7 +336,7 @@ function PinnedPanels() {
   if (panels.length === 0) return null;
   return (
     <section className="space-y-3">
-      <h2 className="text-[13px] font-medium text-muted">Pinned</h2>
+      <h2 className="text-[13px] font-medium text-muted">Pinned panels</h2>
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {panels.map((p) => (
           <Card key={`${p.install}/${p.panel.id}`} className={p.panel.size === "full" ? "md:col-span-2 xl:col-span-3" : p.panel.size === "wide" ? "xl:col-span-2" : ""}>
@@ -348,25 +352,28 @@ function PinnedPanels() {
 }
 
 function GetStarted({ hasEngine, hasModel }: { hasEngine: boolean; hasModel: boolean }) {
+  const { can } = useMe();
   const steps = [
-    { to: "/engines", icon: <Cpu />, title: "Install an engine", text: "An engine is the program that runs models. Pick one and llbox sets it up for this machine.", cap: "installs.manage", done: hasEngine },
-    { to: "/models", icon: <Download />, title: "Download a model", text: "Search for a model, pick a size that fits, and download it.", cap: "models.edit", done: hasModel },
-    { to: "/models", icon: <Play />, title: "Load a model", text: "Load it and try it out with a test prompt.", cap: "models.load", done: false },
-    { to: "/catalog", icon: <Store />, title: "Browse the catalog", text: "Apps and engines you can add with one click.", cap: "installs.read", done: false },
-  ];
+    { to: "/engines", icon: <Cpu />, title: "Install an engine", text: "Pick llama.cpp, vLLM, SGLang, MLX, or ComfyUI and llbox builds or fetches it.", cap: "installs.manage", done: hasEngine },
+    { to: "/files", icon: <Download />, title: "Download a model", text: "Search Hugging Face, pick a quantization that fits your VRAM, and download.", cap: "files.manage", done: hasModel },
+    { to: "/models", icon: <Play />, title: "Load and test", text: "Configure parameters, load the model, and benchmark its speed.", cap: "models.load", done: false },
+    { to: "/catalog", icon: <Store />, title: "Browse the catalog", text: "One-click recipes for inference runners and AI web apps.", cap: "installs.read", done: false },
+  ].filter((s) => can(s.cap));
+
+  if (steps.length === 0) return null;
   return (
     <Card>
-      <CardHeader title="Get started" description="This node is empty. Here is the quickest way to get a model answering questions." />
+      <CardHeader title="Get started" description="Set up your first engine and model on this node." />
       <CardBody>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          {steps.map((s, i) => (
-            <Link key={i} to={s.to} className="group rounded-xl border border-line p-3.5 transition-colors hover:border-accent/50 hover:bg-raised">
+          {steps.map((s) => (
+            <Link key={s.title} to={s.to} className="group rounded-lg border border-line bg-raised/30 p-3.5 transition-colors hover:border-accent/60 hover:bg-raised/70">
               <div className="mb-2 flex items-center gap-2 text-accent [&_svg]:size-4">
                 {s.icon}
                 {s.done ? <Badge tone="ok">Done</Badge> : null}
               </div>
               <div className="text-[13.5px] font-medium">{s.title}</div>
-              <p className="mt-0.5 text-[13px] leading-relaxed text-muted">{s.text}</p>
+              <p className="mt-0.5 text-[12.5px] leading-relaxed text-muted">{s.text}</p>
             </Link>
           ))}
         </div>
@@ -376,54 +383,71 @@ function GetStarted({ hasEngine, hasModel }: { hasEngine: boolean; hasModel: boo
 }
 
 export function HomePage() {
-  const { me } = useMe();
-  const sys = useSystem();
   const canModels = useCan("models.read");
   const canInstalls = useCan("installs.read");
   const canSystem = useCan("system.read");
-  // Same query keys as the shared hooks, but only asked for when the account may read them.
-  const sched = useQuery({ queryKey: ["scheduler"], queryFn: () => api.get<SchedulerState>("/scheduler"), refetchInterval: 15_000, enabled: canModels });
-  const instances = useQuery({
-    queryKey: ["instances"],
-    queryFn: async () => (await api.get<{ instances: Instance[] }>("/instances")).instances,
-    refetchInterval: 15_000,
-    enabled: canModels,
-  });
-  const hw = useQuery({ queryKey: ["status", "hardware"], queryFn: () => api.get<Hardware>("/system/hardware"), staleTime: 5 * 60_000, enabled: canSystem });
-  const installs = useQuery({ queryKey: ["installs"], queryFn: async () => (await api.get<{ installs: Install[] }>("/installs")).installs, enabled: canInstalls });
-  const models = useQuery({ queryKey: ["models", ""], queryFn: async () => (await api.get<{ models: Model[] }>("/models")).models, enabled: canModels });
+
+  const sys = useSystem(canSystem);
+  const hw = useHardware(canSystem);
+  const tel = useTelemetry(canSystem, 3_000);
+  const sched = useScheduler(canModels);
+  const instances = useInstances(canModels);
+  const installs = useInstalls(canInstalls);
+  const models = useModels(undefined, canModels);
 
   const live = useMemo(() => (instances.data ?? []).filter(isLive), [instances.data]);
-  const name = me.account?.username ?? me.key?.name ?? "";
   const loading = (canModels && sched.isLoading) || (canInstalls && installs.isLoading);
   const empty = canInstalls && !installs.isLoading && (installs.data?.length ?? 0) === 0;
   const noModels = canModels && !models.isLoading && (models.data?.length ?? 0) === 0;
 
   return (
-    <div className="space-y-6">
-      <PageHeader
-        title={`${greeting()}${name ? `, ${name}` : ""}`}
-        description={
-          <>
-            <Server className="mr-1 inline size-3.5 align-[-2px]" />
-            {sys.data ? (
-              <>
-                {sys.data.node} is up and running
-                {sys.data.uptime_seconds ? ` · online for ${formatDuration(sys.data.uptime_seconds * 1000)}` : ""}
-              </>
-            ) : (
-              "Checking in on your node…"
-            )}
-          </>
-        }
-      />
+    <div className="space-y-5">
+      {/* Compact node status header */}
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-[22px] leading-tight font-semibold tracking-[-0.025em]">
+            {sys.data?.node ?? "Overview"}
+          </h1>
+          <p className="mt-1 flex flex-wrap items-center gap-2 text-[13px] text-muted">
+            <span className="inline-flex items-center gap-1.5">
+              <Server className="size-3.5" />
+              {sys.data ? `${sys.data.os}/${sys.data.arch}` : "Node status"}
+            </span>
+            {sys.data?.uptime_seconds ? (
+              <span className="font-mono text-xs tabular">· up {formatDuration(sys.data.uptime_seconds * 1000)}</span>
+            ) : null}
+            {canModels ? (
+              <span className="font-mono text-xs tabular">
+                · {live.length} active {live.length === 1 ? "workload" : "workloads"}
+              </span>
+            ) : null}
+          </p>
+        </div>
+        {canModels || canInstalls ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {canModels ? (
+              <Link to="/models" className={buttonClass("outline", "sm")}>
+                <Boxes /> Models
+              </Link>
+            ) : null}
+            {canInstalls ? (
+              <Link to="/activity" className={buttonClass("ghost", "sm")}>
+                <Activity /> Activity
+              </Link>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
 
       <RestoreNotice />
 
+      {/* Hero: live hardware telemetry strip */}
+      {canSystem && tel.data ? <TelemetryStrip tel={tel.data} hw={hw.data} /> : null}
+
       {loading ? (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <Skeleton className="h-56" />
-          <Skeleton className="h-56" />
+          <Skeleton className="h-48" />
+          <Skeleton className="h-48" />
         </div>
       ) : null}
 
@@ -431,12 +455,12 @@ export function HomePage() {
 
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
         <div className="space-y-4">
-          {canModels && sched.data ? <MemoryCard s={sched.data} hw={hw.data} /> : null}
+          {canModels ? <RunningCard instances={live} /> : null}
           {canModels ? <SpeedCard /> : null}
         </div>
         <div className="space-y-4">
-          {canModels ? <RunningCard instances={live} /> : null}
           {canInstalls ? <TasksCard /> : null}
+          {canModels && sched.data ? <MemoryCard s={sched.data} hw={hw.data} /> : null}
           {hw.data ? <HardwareCard hw={hw.data} /> : null}
         </div>
       </div>
@@ -444,7 +468,9 @@ export function HomePage() {
       <PinnedPanels />
 
       {!canModels && !canInstalls ? (
-        <Empty icon={<Boxes />} title="Welcome">Your account can't see models or engines. Ask the node owner for more access.</Empty>
+        <Empty icon={<Boxes />} title="Limited access">
+          Your account doesn&rsquo;t have permission to view models or engines. Ask the node owner for access.
+        </Empty>
       ) : null}
     </div>
   );
