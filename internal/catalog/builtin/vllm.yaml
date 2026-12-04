@@ -13,13 +13,13 @@ inputs:
     type: choice
     label: Install method
     options:
+      - value: wheels
+        label: Install release wheels (quickest)
       - value: source
         label: Build from source
         when: ${{ tools.git != nil && (sdk.cuda != "" || sdk.rocm != "") }}
-      - value: wheels
-        label: Install release wheels (quickest)
     default: ${{ first(available) }}
-    help: Compiles vLLM's CUDA/ROCm kernels for this GPU (30–90 min, needs the CUDA Toolkit or ROCm).
+    help: Release wheels install in a couple of minutes. Building from source compiles CUDA/ROCm kernels (30–90 min).
   ref:
     type: text
     label: Git ref
@@ -87,6 +87,9 @@ launch:
     http: http://127.0.0.1:${{ port }}/health
   # First start compiles kernels and captures CUDA graphs.
   ready_timeout: 25m
+
+params:
+  discover: ["${{ binary }}", serve, --help]
 
 provides:
   - protocol: openai

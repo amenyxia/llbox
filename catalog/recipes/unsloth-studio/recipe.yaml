@@ -27,7 +27,7 @@ install:
     run: [uv, venv, --allow-existing, --python, "${{ inputs.python }}", .venv]
   - name: Install Unsloth
     # uv picks the CUDA / ROCm / CPU / Apple PyTorch build for this machine.
-    run: [uv, pip, install, --python, "${{ os == 'windows' ? '.venv/Scripts/python.exe' : '.venv/bin/python' }}",
+    run: [uv, pip, install, --upgrade, --python, "${{ os == 'windows' ? '.venv/Scripts/python.exe' : '.venv/bin/python' }}",
           --torch-backend, auto, unsloth]
   - name: Set up Studio
     # Studio keeps its state under ~/.unsloth; point HOME at the install

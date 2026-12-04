@@ -49,14 +49,15 @@ const maxBody = 1 << 20
 
 // Deps are the services the API is built on.
 type Deps struct {
-	Auth     *auth.Service
-	History  *history.Store
-	Events   *events.Broker
-	Config   *config.Config
-	System   func() SystemInfo // snapshot provider
-	Exposure func(r *http.Request) any
-	Self     func() []string // this node's name and id, for key node grants; nil = unchecked
-	Log      *slog.Logger    // internal errors; nil = slog.Default()
+	Auth      *auth.Service
+	History   *history.Store
+	Events    *events.Broker
+	Config    *config.Config
+	System    func() SystemInfo                          // snapshot provider
+	Telemetry func(ctx context.Context) detect.Telemetry // live host CPU/RAM/GPU/processes
+	Exposure  func(r *http.Request) any
+	Self      func() []string // this node's name and id, for key node grants; nil = unchecked
+	Log       *slog.Logger    // internal errors; nil = slog.Default()
 
 	// Phase 2: engines. Optional so API tests can omit them.
 	Facts     *detect.Cache
@@ -462,6 +463,7 @@ func (a *API) routes() {
 	a.handle("GET /api/v2/history", "history.query", auth.HistoryRead, a.queryHistory)
 	a.handle("GET /api/v2/stream", "stream", anyAuthenticated, a.stream)
 	a.handle("GET /api/v2/system/info", "system.info", auth.SystemRead, a.systemInfo)
+	a.handle("GET /api/v2/system/telemetry", "system.telemetry", auth.SystemRead, a.systemTelemetry)
 	a.handle("GET /api/v2/system/exposure", "system.exposure", auth.SettingsManage, a.exposure)
 	a.handle("GET /api/v2/system/ui", "system.ui", auth.SystemRead, a.getUI)
 	a.handle("PUT /api/v2/system/ui", "system.ui.set", auth.SettingsManage, a.putUI)

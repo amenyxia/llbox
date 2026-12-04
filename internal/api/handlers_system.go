@@ -38,6 +38,22 @@ func (a *API) systemInfo(w http.ResponseWriter, _ *http.Request, _ *auth.Princip
 	httpx.WriteJSON(w, http.StatusOK, a.d.System())
 }
 
+func (a *API) systemTelemetry(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	if a.d.Telemetry == nil {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{
+			"sampled_at": time.Now().UTC(),
+			"cpu":        map[string]any{"cores": 0},
+			"memory":     map[string]any{"used_bytes": 0, "total_bytes": 0, "percent": 0},
+			"gpus":       []any{},
+			"top_cpu":    []any{},
+			"top_memory": []any{},
+			"top_gpu":    []any{},
+		})
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, a.d.Telemetry(r.Context()))
+}
+
 func (a *API) exposure(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
 	httpx.WriteJSON(w, http.StatusOK, a.d.Exposure(r))
 }
@@ -51,6 +67,7 @@ func (a *API) queryHistory(w http.ResponseWriter, r *http.Request, _ *auth.Princ
 		Operation:  q.Get("operation"),
 		PathPrefix: q.Get("path_prefix"),
 		Text:       q.Get("q"),
+		HideUI:     q.Get("hide_ui") == "1" || q.Get("hide_ui") == "true",
 	}
 	var err error
 	if hq.Since, err = parseTimeParam(q.Get("since")); err != nil {
@@ -183,19 +200,29 @@ func (a *API) revalidateStream(ctx context.Context, cancel context.CancelFunc, r
 // can't leak until someone decides who may see it.
 var eventCapability = map[string]auth.Capability{
 	"account.":  auth.AccountsManage,
+	"accounts.": auth.AccountsManage,
 	"key.":      auth.KeysAdmin,
+	"keys.":     auth.KeysAdmin,
 	"history.":  auth.HistoryRead,
 	"system.":   auth.SystemRead,
 	"task.":     auth.InstallsRead,
 	"install.":  auth.InstallsRead,
+	"installs.": auth.InstallsRead,
 	"restore.":  auth.InstallsRead,
 	"instance.": auth.ModelsRead,
+	"models.":   auth.ModelsRead,
 	"sched.":    auth.ModelsRead,
+	"library.":  auth.InstallsRead,
+	"mesh.":     auth.SystemRead,
+	"settings.": anyAuthenticated,
 }
 
 func eventVisible(p *auth.Principal, typ string) bool {
 	for prefix, c := range eventCapability {
 		if strings.HasPrefix(typ, prefix) {
+			if c == anyAuthenticated {
+				return p != nil
+			}
 			return p.Can(c)
 		}
 	}

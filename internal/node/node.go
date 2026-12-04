@@ -62,13 +62,14 @@ type Node struct {
 
 	db      *store.DB
 	lock    *instance.Lock
-	logFile *os.File
+	logFile io.WriteCloser
 	auth    *auth.Service
 	history *history.Store
 	events  *events.Broker
 	started time.Time
 
 	facts     *detect.Cache
+	telemetry *detect.TelemetrySampler
 	catalog   *catalog.Catalog
 	tasks     *tasks.Manager
 	installer *installer.Service
@@ -179,6 +180,7 @@ func Open(ctx context.Context, dataDir, version string, stderr io.Writer) (*Node
 	n.events = events.NewBroker()
 
 	n.facts = detect.NewCache(detect.Options{DataDir: l.Dir})
+	n.telemetry = detect.NewTelemetrySampler(1500 * time.Millisecond)
 	if n.catalog, err = catalog.Builtin(); err != nil {
 		return nil, fmt.Errorf("built-in recipes: %w", err)
 	}
@@ -235,8 +237,9 @@ func Open(ctx context.Context, dataDir, version string, stderr io.Writer) (*Node
 
 	n.shares = share.NewStore(n.db, n.mesh.ID.ID, n.mesh.Clock.Stamp)
 	n.fetcher = safefetch.New(safefetch.Options{
-		// Mesh peers may live on a private network (share links, catalogs).
-		AllowHost: n.isPeerHost,
+		// Member mesh peers may live on a private network (share links, catalogs).
+		// AllowAddr restricts plain HTTP/private access to exact member host:port.
+		AllowAddr: n.isPeerAddr,
 	})
 	n.remote = catalog.NewRemote(n.fetcher, n.catalogURLs, n.Log)
 	n.registerSharedKinds()
@@ -315,6 +318,9 @@ func (n *Node) Start(ctx context.Context) error {
 		gatewaySrv = httpx.NewServer(cfg.Listen.Gateway, n.gatewayHandler(clientIP), httpx.ServerOptions{
 			ReadTimeout: 60 * time.Second,
 		})
+		gwCtx, cancelGW := context.WithCancel(context.Background())
+		gatewaySrv.BaseContext = func(net.Listener) context.Context { return gwCtx }
+		gatewaySrv.RegisterOnShutdown(cancelGW)
 		n.gwMu.Lock()
 		n.gatewaySrv = gatewaySrv
 		n.gwMu.Unlock()
@@ -377,6 +383,7 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 		Events:             n.events,
 		Config:             n.Config,
 		System:             n.systemInfo,
+		Telemetry:          n.telemetry.Sample,
 		Exposure:           n.exposure,
 		Self:               func() []string { return []string{n.mesh.Name(), n.mesh.ID.ID} },
 		Log:                n.Log,
@@ -442,6 +449,15 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 	mux.Handle("/s/", a) // unauthenticated share links
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		httpx.SetOp(r, "health", "")
+		if n.db != nil {
+			pctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+			err := n.db.PingContext(pctx)
+			cancel()
+			if err != nil {
+				httpx.WriteJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "database unavailable"})
+				return
+			}
+		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 	mux.Handle("/mesh/", n.mesh.Handler())
@@ -456,10 +472,10 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 			strings.HasPrefix(p, "/mesh/") && !strings.Contains(r.URL.RawPath, "%")
 	}
 	skipHistory := func(r *http.Request) bool {
-		// Record API and mesh calls; skip static UI assets, health probes and
-		// the editors' as-you-type checks (no effect, one per pause in typing).
+		// Record API and mesh calls; skip static UI assets, health probes,
+		// live telemetry polling, and the editors' as-you-type checks.
 		p := r.URL.Path
-		if strings.HasPrefix(p, "/api/v2/check/") {
+		if strings.HasPrefix(p, "/api/v2/check/") || p == "/api/v2/system/telemetry" || strings.HasSuffix(p, "/system/telemetry") {
 			return true
 		}
 		return !(strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/mesh/") || strings.HasPrefix(p, "/s/") || p == "/mcp")
@@ -608,26 +624,48 @@ func (n *Node) housekeeping(ctx context.Context) {
 }
 
 // Shutdown stops serving (draining in-flight requests until ctx expires),
-// flushes history, and releases every resource.
+// cancels background tasks, stops child engines, flushes history, and releases
+// every resource.
 func (n *Node) Shutdown(ctx context.Context) error {
 	var errs []error
-	// Engines first: they are children of this process and must not outlive it.
-	if n.engines != nil {
-		n.engines.Shutdown(ctx)
-	}
+	// 1. Stop accepting new HTTP requests and drain servers in parallel first,
+	// so late gateway requests can't spawn orphan engines after engine shutdown.
+	srvCtx, srvCancel := context.WithTimeout(ctx, 8*time.Second)
+	var swg sync.WaitGroup
+	var errMu sync.Mutex
 	for _, s := range n.servers {
-		if err := s.Shutdown(ctx); err != nil {
-			errs = append(errs, err)
-			s.Close()
-		}
+		swg.Add(1)
+		go func(srv *http.Server) {
+			defer swg.Done()
+			if err := srv.Shutdown(srvCtx); err != nil {
+				errMu.Lock()
+				errs = append(errs, err)
+				errMu.Unlock()
+				srv.Close()
+			}
+		}(s)
 	}
+	swg.Wait()
+	srvCancel()
+	// 2. Cancel background loops and running tasks before closing SQLite.
 	if n.cancel != nil {
 		n.cancel()
 	}
+	if n.tasks != nil {
+		n.tasks.Shutdown(ctx)
+	}
+	// 3. Stop all child engine processes once no new requests can spawn them.
+	if n.engines != nil {
+		n.engines.Shutdown(ctx)
+	}
 	n.wg.Wait()
-	if err := n.history.Flush(ctx); err != nil {
+	// 4. Flush buffered history with a dedicated short deadline even if server
+	// draining consumed the outer context.
+	flushCtx, flushCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	if err := n.history.Flush(flushCtx); err != nil {
 		errs = append(errs, err)
 	}
+	flushCancel()
 	if n.controlPath != "" {
 		os.Remove(n.controlPath)
 	}
@@ -648,15 +686,68 @@ func (n *Node) closeResources() {
 	}
 }
 
-// openLog opens logs/llbox.log for appending, rotating it to llbox.log.1
-// once it exceeds 10 MiB (checked at startup).
-func openLog(dir string) (*os.File, error) {
+const maxLogBytes = 10 << 20
+
+// rotatingLog appends to path and rotates to path.1 at runtime once it
+// exceeds maxBytes, preventing unbounded log growth on long-running nodes.
+type rotatingLog struct {
+	mu       sync.Mutex
+	path     string
+	maxBytes int64
+	f        *os.File
+	size     int64
+}
+
+func (w *rotatingLog) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.f == nil {
+		return 0, os.ErrClosed
+	}
+	if w.size+int64(len(p)) > w.maxBytes && w.size > 0 {
+		_ = w.f.Close()
+		_ = os.Rename(w.path, w.path+".1")
+		f, err := os.OpenFile(w.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			w.f = nil
+			return 0, err
+		}
+		w.f = f
+		w.size = 0
+	}
+	n, err := w.f.Write(p)
+	w.size += int64(n)
+	return n, err
+}
+
+func (w *rotatingLog) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.f == nil {
+		return nil
+	}
+	err := w.f.Close()
+	w.f = nil
+	return err
+}
+
+// openLog opens logs/llbox.log with runtime size rotation at 10 MiB.
+func openLog(dir string) (*rotatingLog, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	p := filepath.Join(dir, "llbox.log")
-	if st, err := os.Stat(p); err == nil && st.Size() > 10<<20 {
-		_ = os.Rename(p, p+".1")
+	var size int64
+	if st, err := os.Stat(p); err == nil {
+		if st.Size() > maxLogBytes {
+			_ = os.Rename(p, p+".1")
+		} else {
+			size = st.Size()
+		}
 	}
-	return os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	return &rotatingLog{path: p, maxBytes: maxLogBytes, f: f, size: size}, nil
 }

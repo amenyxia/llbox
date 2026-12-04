@@ -25,6 +25,17 @@ recipes:
       - runner
       - openai
       - anthropic
+  - id: mlx
+    name: MLX (mlx-lm)
+    version: 2026.12.1
+    kind: runner
+    description: Native Apple Silicon inference via MLX (mlx-lm). Fast unified-memory serving for MLX-format Hugging Face models on macOS arm64.
+    homepage: https://github.com/ml-explore/mlx-lm
+    url: recipes/mlx/recipe.yaml
+    sha256: 3dd5a6e76421bbc20ffcbd711b351ee952f6217b8ed4b6a4a0b76a7e7607a481
+    tags:
+      - runner
+      - openai
   - id: sglang
     name: SGLang
     version: 2026.11.1
@@ -32,7 +43,7 @@ recipes:
     description: Fast serving with RadixAttention prefix caching for NVIDIA and AMD GPUs on Linux. Installs into its own Python environment.
     homepage: https://github.com/sgl-project/sglang
     url: recipes/sglang/recipe.yaml
-    sha256: 1c6a7ec6b4b5b67d99da178bb0f5cdc18b32c8de754e68e875030a86851b946c
+    sha256: 57bd2be46244b1469ae5e96a7b3bf5debcece76feb9591bf9f7e4d3b454bae72
     tags:
       - runner
       - openai
@@ -43,7 +54,7 @@ recipes:
     description: 'Fine-tune and chat with models in your browser: train LoRAs on your own data, export to GGUF, compare checkpoints. Installs into its own Python environment and keeps its data inside the install folder.'
     homepage: https://github.com/unslothai/unsloth
     url: recipes/unsloth-studio/recipe.yaml
-    sha256: ab8ea8f42c5bbbd6b9750bdce4718b2af0b40065fc9176d005318222e2ba74e7
+    sha256: 2107956595428168db7c62105c435b365c153150a8e73ebcc4386c7935e29dae
     tags:
       - service
       - web-ui
@@ -55,7 +66,7 @@ recipes:
     description: High-throughput serving for NVIDIA and AMD GPUs on Linux (safetensors / AWQ / GPTQ / FP8 models). Installs into its own Python environment.
     homepage: https://github.com/vllm-project/vllm
     url: recipes/vllm/recipe.yaml
-    sha256: 8d1a3a08819705b1430f7eec92103506b850c54a0cbdcfe8107c59a2fe1d8ad8
+    sha256: 6df7c9a1d1c0b39031d7094d53c59b9b1d0b53319becc9418d49d6a00079a2d6
     tags:
       - runner
       - openai

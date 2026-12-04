@@ -13,13 +13,13 @@ inputs:
     type: choice
     label: Install method
     options:
+      - value: wheels
+        label: Install release wheels (quickest)
       - value: source
         label: Build from source
         when: ${{ tools.git != nil }}
-      - value: wheels
-        label: Install release wheels (quickest)
     default: ${{ first(available) }}
-    help: Installs SGLang from its source tree (its GPU kernels still come as wheels).
+    help: Release wheels install quickly. Building from source installs SGLang from git.
   ref:
     type: text
     label: Git ref
@@ -86,6 +86,9 @@ launch:
   health:
     http: http://127.0.0.1:${{ port }}/health
   ready_timeout: 25m
+
+params:
+  discover: ["${{ binary }}", -m, sglang.launch_server, --help]
 
 provides:
   - protocol: openai
