@@ -33,14 +33,14 @@ func TestTelemetrySamplerHistoryRingBuffer(t *testing.T) {
 	s := NewTelemetrySampler(time.Hour)
 	base := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 
-	const total = 75
+	const total = telemetryHistoryCap + 25
 	var last Telemetry
 	for i := 0; i < total; i++ {
 		ts := base.Add(time.Duration(i) * 3 * time.Second)
 		gpu0Util := float64(i % 100)
 		var cpu CPUTelemetry
 		if i%2 == 0 {
-			pct := float64(i)
+			pct := float64(i % 100)
 			cpu = CPUTelemetry{Percent: &pct, Cores: 4}
 		} else {
 			// Exercise clamped load_1 / cores * 100 fallback (i=63 -> 6.3/4*100 = 157.5 -> clamped to 100).
@@ -54,7 +54,7 @@ func TestTelemetrySamplerHistoryRingBuffer(t *testing.T) {
 			Memory:    MemTelemetry{Percent: float64(i%80) + 10},
 			GPUs: []GPUTelemetry{
 				{Index: 0, UtilPercent: &gpu0Util, VRAMUsed: 100, VRAMTotal: 1000},
-				{Index: 1, UtilPercent: nil, VRAMUsed: uint64(i), VRAMTotal: 100}, // VRAM % fallback
+				{Index: 1, UtilPercent: nil, VRAMUsed: uint64(i % 100), VRAMTotal: 100}, // VRAM % fallback
 			},
 		})
 	}
@@ -74,8 +74,8 @@ func TestTelemetrySamplerHistoryRingBuffer(t *testing.T) {
 			t.Fatalf("history[%d].CPU is nil", j)
 		}
 		if idx%2 == 0 {
-			if math.Abs(*pt.CPU-float64(idx)) > 1e-6 {
-				t.Fatalf("history[%d].CPU = %v, want %d", j, *pt.CPU, idx)
+			if math.Abs(*pt.CPU-float64(idx%100)) > 1e-6 {
+				t.Fatalf("history[%d].CPU = %v, want %d", j, *pt.CPU, idx%100)
 			}
 		} else {
 			wantCPU := math.Min(100, (float64(idx)*0.1/4.0)*100.0)
@@ -90,8 +90,8 @@ func TestTelemetrySamplerHistoryRingBuffer(t *testing.T) {
 		if math.Abs(pt.GPUs[0]-float64(idx%100)) > 1e-6 {
 			t.Fatalf("history[%d].GPUs[0] = %v, want %d", j, pt.GPUs[0], idx%100)
 		}
-		if math.Abs(pt.GPUs[1]-float64(idx)) > 1e-6 {
-			t.Fatalf("history[%d].GPUs[1] = %v, want %d", j, pt.GPUs[1], idx)
+		if math.Abs(pt.GPUs[1]-float64(idx%100)) > 1e-6 {
+			t.Fatalf("history[%d].GPUs[1] = %v, want %d", j, pt.GPUs[1], idx%100)
 		}
 	}
 

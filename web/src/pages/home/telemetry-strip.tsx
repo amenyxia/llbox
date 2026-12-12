@@ -5,7 +5,7 @@ import type { GPUTelemetry, Hardware, Instance, Loaded, ProcSample, Telemetry, T
 import { cn, formatBytes } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 
-const MAX_POINTS = 60; // ~3 minutes at 3s sampling
+const MAX_POINTS = 300; // ~15 minutes at 3s sampling
 const SAMPLE_INTERVAL_S = 3;
 const historyStore = new Map<string, number[]>();
 
@@ -42,7 +42,11 @@ function vramBarColor(frac: number): string {
 
 function sampleAgoLabel(pointsLength: number, index: number): string {
   const agoSec = Math.max(0, (pointsLength - 1 - index) * SAMPLE_INTERVAL_S);
-  return agoSec === 0 ? "now" : `-${agoSec}s`;
+  if (agoSec === 0) return "now";
+  if (agoSec < 60) return `-${agoSec}s`;
+  const m = Math.floor(agoSec / 60);
+  const s = agoSec % 60;
+  return s === 0 ? `-${m}m` : `-${m}m ${s}s`;
 }
 
 type VramSegment = {
@@ -165,8 +169,9 @@ function Sparkline({
   const w = 120;
   const h = 36;
   const padY = 3;
-  const step = w / Math.max(1, MAX_POINTS - 1);
-  const startX = w - Math.max(0, points.length - 1) * step;
+  const span = Math.max(1, points.length - 1);
+  const step = w / span;
+  const startX = points.length <= 1 ? w : 0;
 
   const coords = points.map((v, i) => {
     const x = startX + i * step;
