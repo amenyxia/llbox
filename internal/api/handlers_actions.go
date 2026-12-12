@@ -121,6 +121,7 @@ type actionView struct {
 	Label   string         `json:"label"`
 	Icon    string         `json:"icon,omitempty"`
 	Help    string         `json:"help,omitempty"`
+	Tone    string         `json:"tone,omitempty"`
 	Type    string         `json:"type"`
 	Confirm string         `json:"confirm,omitempty"`
 	Output  string         `json:"output"`
@@ -148,7 +149,7 @@ func (a *API) listActions(w http.ResponseWriter, r *http.Request, _ *auth.Princi
 	out := make([]actionView, 0, len(list))
 	for i := range list {
 		ac := &list[i]
-		v := actionView{Name: ac.Name, Label: ac.Label, Icon: ac.Icon, Help: ac.Help, Type: ac.Type,
+		v := actionView{Name: ac.Name, Label: ac.Label, Icon: ac.Icon, Help: ac.Help, Tone: ac.Tone, Type: ac.Type,
 			Confirm: ac.Confirm, Output: ac.Output, Hidden: ac.Hidden, Inputs: nonNil(ac.Inputs)}
 		if withState && ac.Type == "toggle" {
 			sctx, cancel := context.WithTimeout(ctx, 10*time.Second)

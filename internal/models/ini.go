@@ -257,8 +257,6 @@ func (s *Store) ImportINI(ctx context.Context, installID string, data []byte, ca
 					im.files[RoleDraft] = paths.portable("["+sec.name+"]", k, v, &warns)
 				case k == familyKey:
 					im.family = v
-				case strings.HasPrefix(k, "env."):
-					warns = append(warns, fmt.Sprintf("[%s]: skipped legacy per-model env key %q (configure env in the engine recipe instead)", sec.name, k))
 				case strings.HasPrefix(k, "cost."):
 					warns = append(warns, fmt.Sprintf("[%s]: skipped legacy pricing key %q (configure pricing under Settings → Pricing)", sec.name, k))
 				default:

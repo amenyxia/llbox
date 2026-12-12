@@ -76,6 +76,7 @@ type Probe struct {
 // Action is one parsed recipe action.
 type Action struct {
 	Name, Label, Icon, Help string
+	Tone                    string // ok | bad | warn | accent | neutral | ""
 	Type                    string // button | toggle
 	Confirm                 string // "" = no confirmation
 	Output                  string // toast | log | json | table

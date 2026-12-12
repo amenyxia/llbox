@@ -16,6 +16,7 @@ import (
 	"github.com/amenyxia/llbox/internal/detect"
 	"github.com/amenyxia/llbox/internal/events"
 	"github.com/amenyxia/llbox/internal/installer"
+	"github.com/amenyxia/llbox/internal/recipe"
 	"github.com/amenyxia/llbox/internal/store"
 	"github.com/amenyxia/llbox/internal/tasks"
 )
@@ -35,6 +36,11 @@ func TestMain(m *testing.M) {
 	case "fail":
 		fmt.Println("compiler exploded")
 		os.Exit(2)
+	case "cleanup":
+		if len(os.Args) >= 2 && os.Args[1] != "" {
+			_ = os.Remove(os.Args[1])
+		}
+		os.Exit(0)
 	case "serve":
 		port := ""
 		for i, a := range os.Args {
@@ -45,7 +51,17 @@ func TestMain(m *testing.M) {
 		mux := http.NewServeMux()
 		mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) })
 		mux.HandleFunc("POST /free", func(w http.ResponseWriter, _ *http.Request) { fmt.Println("freed"); w.WriteHeader(200) })
+		mux.HandleFunc("POST /crash", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(200)
+			go func() {
+				time.Sleep(10 * time.Millisecond)
+				os.Exit(1)
+			}()
+		})
 		fmt.Println("args:", strings.Join(os.Args[1:], " "))
+		if v := os.Getenv("TEST_PER_MODEL_ENV"); v != "" {
+			fmt.Println("env:", v)
+		}
 		ln, err := net.Listen("tcp", "127.0.0.1:"+port)
 		if err != nil {
 			os.Exit(4)
@@ -264,5 +280,143 @@ func TestFailedBuildMarksInstallFailed(t *testing.T) {
 	e.tm.Wait(task2.ID)
 	if got, _ := e.inst.Get(ctx, "bad"); got.Status != installer.StatusReady {
 		t.Fatalf("retry result: %+v", got)
+	}
+}
+
+func TestPerModelEnvAndRestart(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	src := installer.Ref{Source: []byte(fmt.Sprintf(fakeRecipe, "runner"))}
+	in, task, err := e.inst.Start(ctx, src, map[string]any{"exe": exe(t)}, "r-env", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tm.Wait(task.ID)
+
+	if _, err := e.eng.Start(ctx, in.ID, StartRequest{
+		Model:  &Model{ID: "m1", Path: "/models/m1.gguf"},
+		Params: []recipe.Param{{Key: "env.", Value: "bad"}},
+	}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("empty env key: got %v, want ErrBadRequest", err)
+	}
+
+	x, err := e.eng.Start(ctx, in.ID, StartRequest{
+		Model: &Model{ID: "m1", Path: "/models/m1.gguf"},
+		Params: []recipe.Param{
+			{Key: "env.TEST_PER_MODEL_ENV", Value: "hello-env"},
+			{Key: "temp", Value: "0.7"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x = waitState(t, e, x.ID, StateReady)
+	firstPID := x.PID
+	logs, _ := e.eng.Logs(x.ID, 20)
+	joined := strings.Join(logs, "\n")
+	if !strings.Contains(joined, "env: hello-env") {
+		t.Fatalf("expected TEST_PER_MODEL_ENV in child env, logs:\n%s", joined)
+	}
+	if strings.Contains(joined, "--env.TEST_PER_MODEL_ENV") {
+		t.Fatalf("env param leaked to CLI argv, logs:\n%s", joined)
+	}
+	if !strings.Contains(joined, "--temp 0.7") {
+		t.Fatalf("normal param missing, logs:\n%s", joined)
+	}
+
+	if _, err := e.eng.Restart(ctx, "does-not-exist"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing restart: %v", err)
+	}
+
+	restarted, err := e.eng.Restart(ctx, x.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted = waitState(t, e, restarted.ID, StateReady)
+	if restarted.PID == 0 || restarted.PID == firstPID {
+		t.Fatalf("expected new PID after restart, old=%d new=%d", firstPID, restarted.PID)
+	}
+	logs2, _ := e.eng.Logs(restarted.ID, 20)
+	joined2 := strings.Join(logs2, "\n")
+	if !strings.Contains(joined2, "env: hello-env") || !strings.Contains(joined2, "--temp 0.7") || !strings.Contains(joined2, "-m /models/m1.gguf") {
+		t.Fatalf("restarted instance lost model/params/env, logs:\n%s", joined2)
+	}
+	_ = e.eng.Stop(ctx, restarted.ID)
+}
+
+func TestLifecycleCleanupHook(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	marker := filepath.Join(t.TempDir(), "offload.mmap")
+
+	in, task, err := e.inst.Start(ctx, installer.Ref{Source: []byte(fmt.Sprintf(`recipe: 1
+id: cleanup-test
+name: Cleanup Test
+version: "1"
+kind: service
+inputs:
+  exe: { type: text, default: "" }
+  marker: { type: text, default: "" }
+install:
+  - name: Build
+    run: ["${{ inputs.exe }}"]
+    env: { LLBOX_FAKE: step }
+binary: engine.bin
+launch:
+  run: ["${{ inputs.exe }}", --extra, "${{ port }}"]
+  env: { LLBOX_FAKE: serve }
+  health: { http: "http://127.0.0.1:${{ port }}/health" }
+  ready_timeout: 20s
+lifecycle:
+  prefer: stop
+  stop: { signal: TERM, grace: 2s }
+  cleanup:
+    exec: { argv: ["sh", "-c", "rm -f \"$1\"", "cleanup", "${{ inputs.marker }}"], timeout: 5s }
+`))}, map[string]any{"exe": exe(t), "marker": marker}, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tm.Wait(task.ID)
+
+	// 1. Cleanup runs after Stop().
+	if err := os.WriteFile(marker, []byte("mmap"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	x, err := e.eng.Start(ctx, in.ID, StartRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, e, x.ID, StateReady)
+	if err := e.eng.Stop(ctx, x.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, e, x.ID, StateStopped)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("marker file still exists after Stop(): %v", err)
+	}
+
+	// 2. Cleanup runs after unexpected exit in watch().
+	if err := os.WriteFile(marker, []byte("mmap"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	x2, err := e.eng.Start(ctx, in.ID, StartRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x2 = waitState(t, e, x2.ID, StateReady)
+	resp, err := http.Post(fmt.Sprintf("http://127.0.0.1:%d/crash", x2.Port), "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	waitState(t, e, x2.ID, StateFailed)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("marker file still exists after process crash: %v", err)
+	}
+
+	// 3. Elevated binary denylist applies to cleanup just like Free.
+	err = runLifecycleExec(ctx, "cleanup", &lifecycleExecSpec{Argv: []string{"sudo", "rm", "-f", marker}}, nil)
+	if err == nil || !strings.Contains(err.Error(), "may not invoke sudo") {
+		t.Fatalf("expected sudo denylist error, got %v", err)
 	}
 }

@@ -927,3 +927,40 @@ func TestTailWriter(t *testing.T) {
 		t.Fatal("not truncated")
 	}
 }
+
+func TestParseToneAndColor(t *testing.T) {
+	l := mustParse(t, `
+a1: { label: A1, tone: ok, builtin: { name: load } }
+a2: { label: A2, tone: bad, builtin: { name: stop } }
+a3: { label: A3, tone: warn, builtin: { name: free } }
+a4: { label: A4, tone: accent, builtin: { name: restart } }
+a5: { label: A5, tone: neutral, builtin: { name: unload } }
+c1: { label: C1, color: green, builtin: { name: load } }
+c2: { label: C2, color: red, builtin: { name: stop } }
+c3: { label: C3, color: yellow, builtin: { name: free } }
+c4: { label: C4, color: orange, builtin: { name: free } }
+c5: { label: C5, color: blue, builtin: { name: restart } }
+c6: { label: C6, color: purple, builtin: { name: restart } }
+d0: { label: D0, builtin: { name: load } }
+`)
+	want := map[string]string{
+		"a1": "ok", "a2": "bad", "a3": "warn", "a4": "accent", "a5": "neutral",
+		"c1": "ok", "c2": "bad", "c3": "warn", "c4": "warn", "c5": "accent", "c6": "accent",
+		"d0": "",
+	}
+	for name, w := range want {
+		ac := Find(l, name)
+		if ac == nil || ac.Tone != w {
+			t.Fatalf("%s: got tone %q, want %q", name, ac.Tone, w)
+		}
+	}
+	for _, bad := range []string{
+		"a: { label: A, tone: rainbow, builtin: { name: load } }",
+		"a: { label: A, color: chartreuse, builtin: { name: load } }",
+		"a: { label: A, tone: ok, color: green, builtin: { name: load } }",
+	} {
+		if _, err := parseYAML(t, bad); err == nil {
+			t.Errorf("expected error for %q", bad)
+		}
+	}
+}

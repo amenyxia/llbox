@@ -21,6 +21,23 @@ var (
 	inputTypes = map[string]bool{"number": true, "text": true, "bool": true, "choice": true, "secret": true}
 	outputs    = map[string]bool{"toast": true, "log": true, "json": true, "table": true}
 	methods    = map[string]bool{"GET": true, "POST": true, "PUT": true, "PATCH": true, "DELETE": true, "HEAD": true}
+	tones      = map[string]bool{"ok": true, "bad": true, "warn": true, "accent": true, "neutral": true, "": true}
+	colorTones = map[string]string{
+		"green":   "ok",
+		"red":     "bad",
+		"yellow":  "warn",
+		"orange":  "warn",
+		"blue":    "accent",
+		"purple":  "accent",
+		"gray":    "neutral",
+		"grey":    "neutral",
+		"neutral": "neutral",
+		"ok":      "ok",
+		"bad":     "bad",
+		"warn":    "warn",
+		"accent":  "accent",
+		"":        "",
+	}
 )
 
 type parser struct {
@@ -240,10 +257,11 @@ func Parse(n yaml.Node) ([]Action, error) {
 func (p *parser) action(name string, n *yaml.Node) Action {
 	a := Action{Name: name, Type: "button", Output: "toast"}
 	field := name
-	pairs, _ := p.mapping(n, field, "label", "icon", "help", "confirm", "output", "hidden", "type", "inputs",
+	pairs, _ := p.mapping(n, field, "label", "icon", "help", "tone", "color", "confirm", "output", "hidden", "type", "inputs",
 		"http", "exec", "builtin", "sequence", "state", "on", "off")
 	var stepKeys []string
 	var inputsNode, stateNode, onNode, offNode *yaml.Node
+	var hasTone, hasColor bool
 	for _, pr := range pairs {
 		f := join(field, pr.key)
 		switch pr.key {
@@ -253,6 +271,26 @@ func (p *parser) action(name string, n *yaml.Node) Action {
 			a.Icon, _ = p.scalar(pr.val, f)
 		case "help":
 			a.Help = p.tmpl(pr.val, f)
+		case "tone":
+			hasTone = true
+			if s, ok := p.scalar(pr.val, f); ok {
+				s = strings.ToLower(strings.TrimSpace(s))
+				if !tones[s] {
+					p.add(pr.val, f, "invalid tone %q (ok, bad, warn, accent, neutral)", s)
+				} else {
+					a.Tone = s
+				}
+			}
+		case "color":
+			hasColor = true
+			if s, ok := p.scalar(pr.val, f); ok {
+				s = strings.ToLower(strings.TrimSpace(s))
+				if mapped, ok := colorTones[s]; !ok {
+					p.add(pr.val, f, "invalid color %q (green, red, yellow, orange, blue, purple, neutral)", s)
+				} else if !hasTone {
+					a.Tone = mapped
+				}
+			}
 		case "confirm":
 			if pr.val.Kind == yaml.ScalarNode && pr.val.ShortTag() == "!!bool" {
 				if p.boolean(pr.val, f) {
@@ -290,6 +328,9 @@ func (p *parser) action(name string, n *yaml.Node) Action {
 	}
 	if a.Label == "" {
 		p.add(n, join(field, "label"), "required field is missing")
+	}
+	if hasTone && hasColor {
+		p.add(n, field, "use either tone or color, not both")
 	}
 	if inputsNode != nil {
 		a.Inputs = p.inputs(inputsNode, join(field, "inputs"))

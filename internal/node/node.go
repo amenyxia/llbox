@@ -3,6 +3,7 @@
 package node
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -383,6 +384,7 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 		Events:             n.events,
 		Config:             n.Config,
 		System:             n.systemInfo,
+		SystemLogs:         n.systemLogs,
 		Telemetry:          n.telemetry.Sample,
 		Exposure:           n.exposure,
 		Self:               func() []string { return []string{n.mesh.Name(), n.mesh.ID.ID} },
@@ -562,6 +564,63 @@ func (n *Node) systemInfo() api.SystemInfo {
 	}
 	n.gwMu.Unlock()
 	return info
+}
+
+const maxLogTailBytes = 1 << 20
+
+// systemLogs reads up to the last lines lines from logs/llbox.log, capping the
+// read to the trailing 1 MiB and returning "" when the log file does not exist.
+func (n *Node) systemLogs(lines int) (string, error) {
+	if lines <= 0 {
+		lines = 200
+	}
+	if lines > 2000 {
+		lines = 2000
+	}
+	p := filepath.Join(n.Layout.LogDir, "llbox.log")
+	f, err := os.Open(p)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		return "", err
+	}
+	defer f.Close()
+
+	st, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	size := st.Size()
+	if size == 0 {
+		return "", nil
+	}
+	offset := int64(0)
+	if size > maxLogTailBytes {
+		offset = size - maxLogTailBytes
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			return "", err
+		}
+	}
+	buf, err := io.ReadAll(io.LimitReader(f, maxLogTailBytes))
+	if err != nil {
+		return "", err
+	}
+	if offset > 0 {
+		// Drop the potentially mid-line partial prefix after seeking.
+		if idx := bytes.IndexByte(buf, '\n'); idx >= 0 {
+			buf = buf[idx+1:]
+		}
+	}
+	s := strings.TrimRight(string(buf), "\r\n")
+	if s == "" {
+		return "", nil
+	}
+	all := strings.Split(s, "\n")
+	if len(all) > lines {
+		all = all[len(all)-lines:]
+	}
+	return strings.Join(all, "\n"), nil
 }
 
 func (n *Node) exposure(r *http.Request) any {

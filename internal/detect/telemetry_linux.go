@@ -14,22 +14,8 @@ import (
 
 func (s *TelemetrySampler) sampleHost(_ context.Context) (CPUTelemetry, MemTelemetry) {
 	cpu := CPUTelemetry{Cores: runtime.NumCPU()}
-	if idle, total, ok := readProcStat(); ok {
-		s.mu.Lock()
-		if s.hasPrev && total > s.prevTotal {
-			dt := float64(total - s.prevTotal)
-			di := float64(idle - s.prevIdle)
-			pct := (1.0 - di/dt) * 100.0
-			if pct < 0 {
-				pct = 0
-			}
-			if pct > 100 {
-				pct = 100
-			}
-			cpu.Percent = &pct
-		}
-		s.prevIdle, s.prevTotal, s.hasPrev = idle, total, true
-		s.mu.Unlock()
+	if total, cores, ok := readProcStat(); ok {
+		s.applyProcStat(&cpu, total, cores)
 	}
 	if b, err := os.ReadFile("/proc/loadavg"); err == nil {
 		if fields := strings.Fields(string(b)); len(fields) > 0 {
@@ -42,27 +28,12 @@ func (s *TelemetrySampler) sampleHost(_ context.Context) (CPUTelemetry, MemTelem
 	return cpu, mem
 }
 
-func readProcStat() (idle, total uint64, ok bool) {
+func readProcStat() (cpuJiffies, map[string]cpuJiffies, bool) {
 	b, err := os.ReadFile("/proc/stat")
 	if err != nil {
-		return 0, 0, false
+		return cpuJiffies{}, nil, false
 	}
-	line, _, _ := strings.Cut(string(b), "\n")
-	fields := strings.Fields(line)
-	if len(fields) < 5 || fields[0] != "cpu" {
-		return 0, 0, false
-	}
-	for i := 1; i < len(fields); i++ {
-		v, err := strconv.ParseUint(fields[i], 10, 64)
-		if err != nil {
-			continue
-		}
-		total += v
-		if i == 4 || i == 5 { // idle + iowait
-			idle += v
-		}
-	}
-	return idle, total, total > 0
+	return parseProcStat(string(b))
 }
 
 func readProcMeminfo() MemTelemetry {

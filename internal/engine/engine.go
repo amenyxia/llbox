@@ -71,10 +71,12 @@ type Instance struct {
 	Ready     time.Time `json:"ready,omitzero"`
 	Freed     bool      `json:"freed,omitempty"` // free action ran; process still up
 
-	proc   *proc.Process
-	recipe *recipe.Recipe
-	env    expr.Env
-	done   chan struct{} // closed by watch() once final state is written
+	proc      *proc.Process
+	recipe    *recipe.Recipe
+	env       expr.Env
+	req       StartRequest
+	done      chan struct{} // closed by watch() once final state is written
+	cleanedUp bool
 }
 
 // StartRequest configures a start.
@@ -220,7 +222,7 @@ func (m *Manager) Start(ctx context.Context, installID string, req StartRequest)
 		return nil, err
 	}
 	x := &Instance{ID: id, InstallID: installID, Kind: in.Kind, Model: req.Model, Port: port,
-		State: StateStarting, Started: time.Now(), recipe: r, done: make(chan struct{})}
+		State: StateStarting, Started: time.Now(), recipe: r, req: cloneStartRequest(req), done: make(chan struct{})}
 	m.instances[id] = x
 	m.mu.Unlock()
 
@@ -246,13 +248,36 @@ func (m *Manager) Start(ctx context.Context, installID string, req StartRequest)
 	}
 	m.mu.Unlock()
 
-	params := req.Params
+	var cliParams []recipe.Param
 	if req.Model != nil && req.Model.Path != "" {
-		params = append([]recipe.Param{{Key: "model", Value: req.Model.Path}}, params...)
+		cliParams = append(cliParams, recipe.Param{Key: "model", Value: req.Model.Path})
 	}
-	argv, environ, err := r.LaunchArgv(env, params)
+	var extraEnv map[string]string
+	for _, p := range req.Params {
+		if strings.HasPrefix(p.Key, "env.") {
+			k := strings.TrimPrefix(p.Key, "env.")
+			if k == "" || strings.ContainsAny(k, "=\x00") {
+				return nil, m.fail(x, fmt.Errorf("%w: invalid env parameter %q", ErrBadRequest, p.Key))
+			}
+			if extraEnv == nil {
+				extraEnv = map[string]string{}
+			}
+			extraEnv[k] = p.Value
+			continue
+		}
+		cliParams = append(cliParams, p)
+	}
+	argv, environ, err := r.LaunchArgv(env, cliParams)
 	if err != nil {
 		return nil, m.fail(x, err)
+	}
+	if len(extraEnv) > 0 {
+		if environ == nil {
+			environ = map[string]string{}
+		}
+		for k, v := range extraEnv {
+			environ[k] = v
+		}
 	}
 	healthURL, expect, err := r.HealthURL(env)
 	if err != nil {
@@ -284,6 +309,7 @@ func (m *Manager) Start(ctx context.Context, installID string, req StartRequest)
 	if aborted {
 		_ = p.Stop("TERM", 5*time.Second)
 		<-p.Done()
+		m.runCleanup(context.Background(), x)
 		m.mu.Lock()
 		x.State = StateStopped
 		close(x.done)
@@ -343,6 +369,7 @@ func (m *Manager) watch(x *Instance, p *proc.Process, healthURL string, expect i
 
 	<-p.Done()
 	cancel()
+	m.runCleanup(context.Background(), x)
 	m.mu.Lock()
 	switch x.State {
 	case StateStopping:
@@ -425,13 +452,112 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 	if done != nil {
 		select {
 		case <-done:
+			m.runCleanup(ctx, x)
 		case <-ctx.Done():
 			if err == nil {
 				err = ctx.Err()
 			}
 		}
+	} else {
+		m.runCleanup(ctx, x)
 	}
 	return err
+}
+
+// Restart stops an instance (if running) and starts it again with its
+// original install, model, and parameters.
+func (m *Manager) Restart(ctx context.Context, id string) (*Instance, error) {
+	m.mu.Lock()
+	x, ok := m.instances[id]
+	if !ok {
+		m.mu.Unlock()
+		return nil, ErrNotFound
+	}
+	installID := x.InstallID
+	req := cloneStartRequest(x.req)
+	m.mu.Unlock()
+
+	if err := m.Stop(ctx, id); err != nil {
+		return nil, err
+	}
+	return m.Start(ctx, installID, req)
+}
+
+type lifecycleExecSpec struct {
+	Argv    []string `yaml:"argv"`
+	Timeout string   `yaml:"timeout"`
+}
+
+func runLifecycleExec(ctx context.Context, kind string, spec *lifecycleExecSpec, env expr.Env) error {
+	if len(spec.Argv) == 0 {
+		return fmt.Errorf("%s exec action has empty argv", kind)
+	}
+	argv := make([]string, len(spec.Argv))
+	for i, a := range spec.Argv {
+		s, err := expr.Interpolate(a, env)
+		if err != nil {
+			return err
+		}
+		argv[i] = s
+	}
+	// Never allow unapproved privilege escalation from lifecycle hooks.
+	for _, tok := range argv {
+		base := strings.ToLower(filepath.Base(tok))
+		switch strings.TrimSuffix(base, ".exe") {
+		case "sudo", "doas", "pkexec", "su", "runas":
+			return fmt.Errorf("%s exec action may not invoke %s", kind, base)
+		}
+	}
+	timeout := 30 * time.Second
+	if spec.Timeout != "" {
+		if d, err := time.ParseDuration(spec.Timeout); err == nil && d > 0 && d <= 2*time.Minute {
+			timeout = d
+		}
+	}
+	ectx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ectx, argv[0], argv[1:]...)
+	if dir, ok := env["install_dir"].(string); ok && dir != "" {
+		cmd.Dir = dir
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		msg := strings.TrimSpace(string(out))
+		if len(msg) > 200 {
+			msg = msg[:200]
+		}
+		if msg != "" {
+			return fmt.Errorf("%s exec action: %w (%s)", kind, err, msg)
+		}
+		return fmt.Errorf("%s exec action: %w", kind, err)
+	}
+	return nil
+}
+
+func (m *Manager) runCleanup(ctx context.Context, x *Instance) {
+	m.mu.Lock()
+	if x.cleanedUp || x.recipe == nil || x.recipe.Lifecycle.Cleanup.Kind == 0 {
+		m.mu.Unlock()
+		return
+	}
+	x.cleanedUp = true
+	node := x.recipe.Lifecycle.Cleanup
+	id := x.ID
+	env := make(expr.Env, len(x.env))
+	for k, v := range x.env {
+		env[k] = v
+	}
+	m.mu.Unlock()
+
+	var spec struct {
+		Exec *lifecycleExecSpec `yaml:"exec"`
+	}
+	if err := node.Decode(&spec); err != nil || spec.Exec == nil {
+		m.log.Warn("lifecycle cleanup failed", "instance", id, "err", fmt.Errorf("unsupported cleanup hook (expected exec): %v", err))
+		return
+	}
+	if err := runLifecycleExec(ctx, "cleanup", spec.Exec, env); err != nil {
+		m.log.Warn("lifecycle cleanup failed", "instance", id, "err", err)
+	}
 }
 
 // Free runs the recipe's free action (release memory, keep the process).
@@ -458,55 +584,14 @@ func (m *Manager) Free(ctx context.Context, id string) error {
 			URL    string         `yaml:"url"`
 			JSON   map[string]any `yaml:"json"`
 		} `yaml:"http"`
-		Exec *struct {
-			Argv    []string `yaml:"argv"`
-			Timeout string   `yaml:"timeout"`
-		} `yaml:"exec"`
+		Exec *lifecycleExecSpec `yaml:"exec"`
 	}
 	if err := node.Decode(&spec); err != nil || (spec.HTTP == nil && spec.Exec == nil) {
 		return fmt.Errorf("unsupported free action (expected http or exec): %v", err)
 	}
 	if spec.Exec != nil {
-		if len(spec.Exec.Argv) == 0 {
-			return errors.New("free exec action has empty argv")
-		}
-		argv := make([]string, len(spec.Exec.Argv))
-		for i, a := range spec.Exec.Argv {
-			s, err := expr.Interpolate(a, env)
-			if err != nil {
-				return err
-			}
-			argv[i] = s
-		}
-		// Never allow unapproved privilege escalation from lifecycle.free.
-		for _, tok := range argv {
-			base := strings.ToLower(filepath.Base(tok))
-			switch strings.TrimSuffix(base, ".exe") {
-			case "sudo", "doas", "pkexec", "su", "runas":
-				return fmt.Errorf("free exec action may not invoke %s", base)
-			}
-		}
-		timeout := 30 * time.Second
-		if spec.Exec.Timeout != "" {
-			if d, err := time.ParseDuration(spec.Exec.Timeout); err == nil && d > 0 && d <= 2*time.Minute {
-				timeout = d
-			}
-		}
-		ectx, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
-		cmd := exec.CommandContext(ectx, argv[0], argv[1:]...)
-		if dir, ok := env["install_dir"].(string); ok && dir != "" {
-			cmd.Dir = dir
-		}
-		if out, err := cmd.CombinedOutput(); err != nil {
-			msg := strings.TrimSpace(string(out))
-			if len(msg) > 200 {
-				msg = msg[:200]
-			}
-			if msg != "" {
-				return fmt.Errorf("free exec action: %w (%s)", err, msg)
-			}
-			return fmt.Errorf("free exec action: %w", err)
+		if err := runLifecycleExec(ctx, "free", spec.Exec, env); err != nil {
+			return err
 		}
 	} else {
 		rawURL, err := expr.Interpolate(spec.HTTP.URL, env)
@@ -649,9 +734,21 @@ func (m *Manager) snapshot(x *Instance) *Instance {
 	return m.snapshotLocked(x)
 }
 
+func cloneStartRequest(req StartRequest) StartRequest {
+	out := StartRequest{
+		Params: append([]recipe.Param(nil), req.Params...),
+	}
+	if req.Model != nil {
+		cp := *req.Model
+		out.Model = &cp
+	}
+	return out
+}
+
 func (m *Manager) snapshotLocked(x *Instance) *Instance {
 	c := *x
-	c.proc, c.recipe, c.env = nil, nil, nil
+	c.proc, c.recipe, c.env, c.done, c.req = nil, nil, nil, nil, StartRequest{}
+	c.cleanedUp = false
 	return &c
 }
 

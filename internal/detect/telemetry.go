@@ -20,13 +20,14 @@ type Telemetry struct {
 	GPUs      []GPUTelemetry `json:"gpus"`
 	TopCPU    []ProcSample   `json:"top_cpu"`
 	TopMemory []ProcSample   `json:"top_memory"`
-	TopGPU    []ProcSample   `json:"top_gpu"`
+	TopGPU    []GPUProc      `json:"top_gpu"`
 }
 
 type CPUTelemetry struct {
-	Percent *float64 `json:"percent,omitempty"` // 0..100 when available
-	Load1   *float64 `json:"load_1,omitempty"`
-	Cores   int      `json:"cores"`
+	Percent        *float64 `json:"percent,omitempty"` // 0..100 when available
+	MaxCorePercent float64  `json:"max_core_percent,omitempty"`
+	Load1          *float64 `json:"load_1,omitempty"`
+	Cores          int      `json:"cores"`
 }
 
 type MemTelemetry struct {
@@ -53,6 +54,21 @@ type ProcSample struct {
 	Bytes   uint64  `json:"bytes,omitempty"`
 }
 
+// GPUProc is a process using GPU compute/VRAM, attributed to a GPU index
+// (-1 when the owning GPU is unknown).
+type GPUProc struct {
+	GPUID   int     `json:"gpu_id"`
+	PID     int     `json:"pid"`
+	Name    string  `json:"name"`
+	Percent float64 `json:"percent,omitempty"`
+	Bytes   uint64  `json:"bytes,omitempty"`
+}
+
+type cpuJiffies struct {
+	idle  uint64
+	total uint64
+}
+
 // TelemetrySampler samples live host telemetry with a short TTL cache so
 // dashboard polling never hammers nvidia-smi or /proc.
 type TelemetrySampler struct {
@@ -65,6 +81,7 @@ type TelemetrySampler struct {
 	// Previous CPU jiffies for delta utilization calculation on Linux.
 	prevIdle  uint64
 	prevTotal uint64
+	prevCores map[string]cpuJiffies
 	hasPrev   bool
 }
 
@@ -103,7 +120,7 @@ func (s *TelemetrySampler) collect(ctx context.Context) Telemetry {
 		GPUs:      []GPUTelemetry{},
 		TopCPU:    []ProcSample{},
 		TopMemory: []ProcSample{},
-		TopGPU:    []ProcSample{},
+		TopGPU:    []GPUProc{},
 	}
 	out.CPU, out.Memory = s.sampleHost(ctx)
 	gpus, topGPU := sampleGPUs(ctx)
@@ -123,9 +140,9 @@ func (s *TelemetrySampler) collect(ctx context.Context) Telemetry {
 	return out
 }
 
-func sampleGPUs(ctx context.Context) ([]GPUTelemetry, []ProcSample) {
-	if gpus, ok := sampleNvidiaGPUs(ctx); ok {
-		return gpus, sampleNvidiaProcs(ctx)
+func sampleGPUs(ctx context.Context) ([]GPUTelemetry, []GPUProc) {
+	if gpus, uuidToIdx, ok := sampleNvidiaGPUs(ctx); ok {
+		return gpus, sampleNvidiaProcs(ctx, uuidToIdx)
 	}
 	if gpus, ok := sampleROCmGPUs(ctx); ok {
 		return gpus, nil
@@ -133,85 +150,106 @@ func sampleGPUs(ctx context.Context) ([]GPUTelemetry, []ProcSample) {
 	return nil, nil
 }
 
-func sampleNvidiaGPUs(ctx context.Context) ([]GPUTelemetry, bool) {
+func sampleNvidiaGPUs(ctx context.Context) ([]GPUTelemetry, map[string]int, bool) {
 	cmd := exec.CommandContext(ctx, "nvidia-smi",
-		"--query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw",
+		"--query-gpu=index,uuid,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw",
 		"--format=csv,noheader,nounits")
 	raw, err := cmd.Output()
 	if err != nil {
-		return nil, false
+		return nil, nil, false
 	}
+	gpus, uuidToIdx := parseNvidiaGPUs(string(raw))
+	return gpus, uuidToIdx, len(gpus) > 0
+}
+
+func parseNvidiaGPUs(raw string) ([]GPUTelemetry, map[string]int) {
 	var out []GPUTelemetry
-	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+	uuidToIdx := make(map[string]int)
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
 		parts := strings.Split(line, ",")
-		if len(parts) < 5 {
+		if len(parts) < 6 {
 			continue
 		}
-		idx, _ := strconv.Atoi(strings.TrimSpace(parts[0]))
+		idx, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+		if err == nil {
+			if uuid := strings.TrimSpace(parts[1]); uuid != "" {
+				uuidToIdx[uuid] = idx
+			}
+		}
 		g := GPUTelemetry{
 			Index:  idx,
 			Vendor: "nvidia",
-			Name:   strings.TrimSpace(parts[1]),
+			Name:   strings.TrimSpace(parts[2]),
 		}
-		if v, err := parseFloatOpt(parts[2]); err == nil {
+		if v, err := parseFloatOpt(parts[3]); err == nil {
 			g.UtilPercent = &v
 		}
-		if usedMiB, err := parseFloatOpt(parts[3]); err == nil {
+		if usedMiB, err := parseFloatOpt(parts[4]); err == nil {
 			g.VRAMUsed = uint64(usedMiB * 1024 * 1024)
 		}
-		if totalMiB, err := parseFloatOpt(parts[4]); err == nil {
+		if totalMiB, err := parseFloatOpt(parts[5]); err == nil {
 			g.VRAMTotal = uint64(totalMiB * 1024 * 1024)
-		}
-		if len(parts) > 5 {
-			if v, err := parseFloatOpt(parts[5]); err == nil {
-				g.TempC = &v
-			}
 		}
 		if len(parts) > 6 {
 			if v, err := parseFloatOpt(parts[6]); err == nil {
+				g.TempC = &v
+			}
+		}
+		if len(parts) > 7 {
+			if v, err := parseFloatOpt(parts[7]); err == nil {
 				g.PowerW = &v
 			}
 		}
 		out = append(out, g)
 	}
-	return out, len(out) > 0
+	return out, uuidToIdx
 }
 
-func sampleNvidiaProcs(ctx context.Context) []ProcSample {
+func sampleNvidiaProcs(ctx context.Context, uuidToIdx map[string]int) []GPUProc {
 	cmd := exec.CommandContext(ctx, "nvidia-smi",
-		"--query-compute-apps=pid,process_name,used_memory",
+		"--query-compute-apps=gpu_uuid,pid,process_name,used_memory",
 		"--format=csv,noheader,nounits")
 	raw, err := cmd.Output()
 	if err != nil {
 		return nil
 	}
-	var out []ProcSample
-	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+	return parseNvidiaProcs(string(raw), uuidToIdx)
+}
+
+func parseNvidiaProcs(raw string, uuidToIdx map[string]int) []GPUProc {
+	var out []GPUProc
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
 		parts := strings.Split(line, ",")
-		if len(parts) < 3 {
+		if len(parts) < 4 {
 			continue
 		}
-		pid, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+		gpuUUID := strings.TrimSpace(parts[0])
+		pid, err := strconv.Atoi(strings.TrimSpace(parts[1]))
 		if err != nil {
 			continue
 		}
-		name := strings.TrimSpace(parts[1])
+		name := strings.TrimSpace(parts[2])
 		if i := strings.LastIndexAny(name, `/\`); i >= 0 {
 			name = name[i+1:]
 		}
-		mib, err := parseFloatOpt(parts[2])
+		mib, err := parseFloatOpt(parts[3])
 		if err != nil {
 			continue
 		}
-		out = append(out, ProcSample{
+		gpuID := -1
+		if idx, ok := uuidToIdx[gpuUUID]; ok {
+			gpuID = idx
+		}
+		out = append(out, GPUProc{
+			GPUID: gpuID,
 			PID:   pid,
 			Name:  name,
 			Bytes: uint64(mib * 1024 * 1024),
@@ -274,4 +312,91 @@ func parseFloatOpt(s string) (float64, error) {
 		return 0, strconv.ErrSyntax
 	}
 	return strconv.ParseFloat(s, 64)
+}
+
+func parseProcStat(data string) (total cpuJiffies, cores map[string]cpuJiffies, ok bool) {
+	cores = make(map[string]cpuJiffies)
+	for _, line := range strings.Split(data, "\n") {
+		if !strings.HasPrefix(line, "cpu") {
+			if ok {
+				break
+			}
+			continue
+		}
+		fields := strings.Fields(line)
+		j, valid := parseCPUFields(fields)
+		if !valid {
+			continue
+		}
+		if fields[0] == "cpu" {
+			total = j
+			ok = true
+		} else if len(fields[0]) > 3 {
+			if _, err := strconv.Atoi(fields[0][3:]); err == nil {
+				cores[fields[0]] = j
+			}
+		}
+	}
+	return total, cores, ok
+}
+
+func parseCPUFields(fields []string) (cpuJiffies, bool) {
+	if len(fields) < 5 {
+		return cpuJiffies{}, false
+	}
+	var j cpuJiffies
+	for i := 1; i < len(fields); i++ {
+		v, err := strconv.ParseUint(fields[i], 10, 64)
+		if err != nil {
+			continue
+		}
+		j.total += v
+		if i == 4 || i == 5 { // idle + iowait
+			j.idle += v
+		}
+	}
+	return j, j.total > 0
+}
+
+func calcCPUPercent(prev, cur cpuJiffies) (float64, bool) {
+	if cur.total <= prev.total {
+		return 0, false
+	}
+	dt := float64(cur.total - prev.total)
+	var di float64
+	if cur.idle > prev.idle {
+		di = float64(cur.idle - prev.idle)
+	}
+	pct := (1.0 - di/dt) * 100.0
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	return pct, true
+}
+
+func (s *TelemetrySampler) applyProcStat(cpu *CPUTelemetry, total cpuJiffies, cores map[string]cpuJiffies) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hasPrev {
+		if pct, ok := calcCPUPercent(cpuJiffies{idle: s.prevIdle, total: s.prevTotal}, total); ok {
+			cpu.Percent = &pct
+		}
+		var maxCore float64
+		for name, cur := range cores {
+			prev, exists := s.prevCores[name]
+			if !exists {
+				continue
+			}
+			if pct, ok := calcCPUPercent(prev, cur); ok && pct > maxCore {
+				maxCore = pct
+			}
+		}
+		cpu.MaxCorePercent = maxCore
+	}
+	s.prevIdle, s.prevTotal = total.idle, total.total
+	s.prevCores = cores
+	s.hasPrev = true
 }

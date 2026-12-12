@@ -809,3 +809,22 @@ func TestMountProvidesErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestLifecycleCleanup(t *testing.T) {
+	r, err := Parse([]byte(`recipe: 1
+id: cl
+kind: runner
+launch: { run: [bin] }
+lifecycle:
+  prefer: stop
+  stop: { signal: TERM, grace: 5s }
+  cleanup:
+    exec: { argv: ["sh", "-c", "rm -f /tmp/test_*.mmap"], timeout: 10s }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Lifecycle.Cleanup.IsZero() {
+		t.Fatal("expected non-zero lifecycle.cleanup")
+	}
+}

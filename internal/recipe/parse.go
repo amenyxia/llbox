@@ -829,7 +829,7 @@ func (p *parser) paramsSpec(n *yaml.Node) *ParamsSpec {
 
 func (p *parser) lifecycle(n *yaml.Node) Lifecycle {
 	lc := Lifecycle{Prefer: "stop", Stop: StopSpec{Signal: "TERM", Grace: defaultGrace}}
-	pairs, _ := p.mapping(n, "lifecycle", "prefer", "free", "stop")
+	pairs, _ := p.mapping(n, "lifecycle", "prefer", "free", "cleanup", "stop")
 	for _, pr := range pairs {
 		f := "lifecycle." + pr.key
 		switch pr.key {
@@ -842,6 +842,8 @@ func (p *parser) lifecycle(n *yaml.Node) Lifecycle {
 			}
 		case "free":
 			lc.Free = *pr.val
+		case "cleanup":
+			lc.Cleanup = *pr.val
 		case "stop":
 			sp, ok := p.mapping(pr.val, f, "signal", "grace")
 			if !ok {

@@ -76,11 +76,13 @@ launch:
 actions:
   echo:
     label: Echo
+    tone: ok
     output: json
     inputs: { n: { type: number, min: 0, max: 10, default: 1 } }
     http: { method: POST, url: "http://127.0.0.1:${{ port }}/echo", json: { n: "${{ inputs.n }}" } }
   escape:
     label: Escape
+    color: red
     http: { method: GET, url: "http://example.com/" }
   turbo:
     type: toggle
@@ -172,6 +174,9 @@ func TestActionsAndPanelsAPI(t *testing.T) {
 	if len(list.Actions) != 3 || list.Actions[2].State == nil || *list.Actions[2].State {
 		t.Fatalf("actions: %s", r.Body)
 	}
+	if list.Actions[0].Tone != "ok" || list.Actions[1].Tone != "bad" || list.Actions[2].Tone != "" {
+		t.Fatalf("action tones: %+v", list.Actions)
+	}
 	viewer.expect(viewer.post(base+"/actions/echo", map[string]any{}), 403, "forbidden")
 
 	r = owner.post(base+"/actions/echo?wait=1", map[string]any{"inputs": map[string]any{"n": 7}})
@@ -228,4 +233,15 @@ func TestActionsAndPanelsAPI(t *testing.T) {
 	}
 	owner.expect(owner.put(base+"/panels/nope/storage/k", map[string]string{"value": "v"}), 404, "not_found")
 	viewer.expect(viewer.put(base+"/panels/waiting/storage/k", map[string]string{"value": "v"}), 403, "forbidden")
+
+	// Instance restart endpoint.
+	viewer.expect(viewer.post("/api/v2/instances/"+x.ID+"/restart", nil), 403, "forbidden")
+	owner.expect(owner.post("/api/v2/instances/missing/restart", nil), 404, "not_found")
+	r = owner.post("/api/v2/instances/"+x.ID+"/restart", nil)
+	owner.expect(r, 202, "")
+	var restarted engine.Instance
+	r.decode(t, &restarted)
+	if restarted.ID != x.ID || restarted.State != engine.StateStarting {
+		t.Fatalf("restarted: %+v", restarted)
+	}
 }

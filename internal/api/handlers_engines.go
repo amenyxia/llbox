@@ -581,7 +581,7 @@ func (a *API) listInstances(w http.ResponseWriter, _ *http.Request, _ *auth.Prin
 // Instance ids may contain "/" (install/model), so the id route is a
 // wildcard and the last segment can select a sub-resource.
 func splitInstancePath(p string) (id, sub string) {
-	for _, s := range []string{"/logs", "/stop", "/free", "/evict"} {
+	for _, s := range []string{"/logs", "/stop", "/free", "/evict", "/restart"} {
 		if len(p) > len(s) && p[len(p)-len(s):] == s {
 			return p[:len(p)-len(s)], s[1:]
 		}
@@ -625,6 +625,16 @@ func (a *API) controlInstance(w http.ResponseWriter, r *http.Request, _ *auth.Pr
 		err = a.d.Engines.Free(r.Context(), id)
 	case "evict":
 		err = a.d.Engines.Evict(r.Context(), id, r.URL.Query().Get("mode"))
+	case "restart":
+		var x *engine.Instance
+		x, err = a.d.Engines.Restart(r.Context(), id)
+		httpx.SetOp(r, "instances.restart", id)
+		if err != nil {
+			a.writeEngineErr(w, err)
+			return
+		}
+		httpx.WriteJSON(w, http.StatusAccepted, x)
+		return
 	default:
 		httpx.WriteError(w, http.StatusNotFound, "not_found", "no such endpoint")
 		return

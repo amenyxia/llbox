@@ -38,6 +38,38 @@ func (a *API) systemInfo(w http.ResponseWriter, _ *http.Request, _ *auth.Princip
 	httpx.WriteJSON(w, http.StatusOK, a.d.System())
 }
 
+func (a *API) systemLogs(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	lines := 200
+	if v := r.URL.Query().Get("lines"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			httpx.WriteError(w, http.StatusBadRequest, "invalid", "lines: want a positive integer")
+			return
+		}
+		if n > 2000 {
+			n = 2000
+		}
+		lines = n
+	}
+	if a.d.SystemLogs == nil {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"text": "", "lines": 0})
+		return
+	}
+	text, err := a.d.SystemLogs(lines)
+	if err != nil {
+		a.internal(w, err)
+		return
+	}
+	count := 0
+	if trimmed := strings.TrimRight(text, "\r\n"); trimmed != "" {
+		count = len(strings.Split(trimmed, "\n"))
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"text":  text,
+		"lines": count,
+	})
+}
+
 func (a *API) systemTelemetry(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
 	if a.d.Telemetry == nil {
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{

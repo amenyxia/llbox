@@ -101,6 +101,8 @@ lifecycle:
   # vLLM's sleep mode frees little host memory; stopping is the reliable path.
   prefer: stop
   stop: { signal: TERM, grace: 30s }
+  cleanup:
+    exec: { argv: ["sh", "-c", "rm -f /dev/shm/vllm_offload_*.mmap"], timeout: 10s }
 
 panels:
   - { widget: tps }

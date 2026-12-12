@@ -172,9 +172,10 @@ type ParamsSpec struct {
 
 // Lifecycle configures eviction behaviour (DESIGN §7).
 type Lifecycle struct {
-	Prefer string    // free | stop (default stop)
-	Free   yaml.Node // action definition, executed in a later phase; may be zero
-	Stop   StopSpec
+	Prefer  string    // free | stop (default stop)
+	Free    yaml.Node // action definition, executed in a later phase; may be zero
+	Cleanup yaml.Node // post-stop cleanup hook; may be zero
+	Stop    StopSpec
 }
 
 // StopSpec says how to stop the process.

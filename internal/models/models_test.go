@@ -491,3 +491,35 @@ func TestFileRefsAndRewrite(t *testing.T) {
 		t.Fatalf("b = %+v", m.Files)
 	}
 }
+
+func TestImportAndExportPerModelEnv(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	ini := `[my-model]
+model = /models/m.gguf
+env.CUDA_VISIBLE_DEVICES = 0,1
+env.VLLM_USE_V1 = 1
+temp = 0.6
+`
+	res, err := s.ImportINI(ctx, "vllm", []byte(ini), nil, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", res.Warnings)
+	}
+	m, err := s.Get(ctx, "my-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Params["env.CUDA_VISIBLE_DEVICES"] != "0,1" || m.Params["env.VLLM_USE_V1"] != "1" || m.Params["temp"] != "0.6" {
+		t.Fatalf("params = %v", m.Params)
+	}
+	exported, err := s.ExportINI(ctx, "vllm", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(exported), "env.CUDA_VISIBLE_DEVICES = 0,1") {
+		t.Fatalf("exported missing env var:\n%s", exported)
+	}
+}
