@@ -83,11 +83,21 @@ export type ProcSample = {
   name: string;
   percent?: number;
   bytes?: number;
+  gpu_id?: number;
+};
+
+export type TelemetryGPUProc = ProcSample;
+
+export type TelemetryCPU = {
+  percent?: number;
+  load_1?: number;
+  max_core_percent?: number;
+  cores: number;
 };
 
 export type Telemetry = {
   sampled_at: string;
-  cpu: { percent?: number; load_1?: number; cores: number };
+  cpu: TelemetryCPU;
   memory: { used_bytes: number; total_bytes: number; percent: number };
   gpus: GPUTelemetry[];
   top_cpu: ProcSample[];
@@ -252,4 +262,31 @@ export type Recipe = {
   recipe_url?: string;
   sha256?: string;
   tags?: string[];
+};
+
+export type ActionInput = {
+  name: string;
+  type: string;
+  label: string;
+  help?: string;
+  default?: unknown;
+  min?: number;
+  max?: number;
+  step?: number;
+  options: { value: string; label: string }[];
+  required: boolean;
+};
+
+export type ActionDef = {
+  name: string;
+  label: string;
+  help?: string;
+  type: "button" | "toggle" | string;
+  confirm?: string;
+  output: string;
+  hidden?: boolean;
+  tone?: "ok" | "bad" | "warn" | "accent" | "neutral";
+  inputs: ActionInput[];
+  state?: boolean;
+  state_error?: string;
 };

@@ -3,7 +3,7 @@ import { ChevronDown, ChevronUp, Flame, Zap } from "lucide-react";
 import { getTarget } from "@/lib/api";
 import type { Hardware, ProcSample, Telemetry } from "@/lib/types";
 import { cn, formatBytes } from "@/lib/utils";
-import { StatusDot } from "@/components/ui/badge";
+import { Badge, StatusDot } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/misc";
 
 const MAX_POINTS = 60; // ~3 minutes at 3s sampling
@@ -173,9 +173,16 @@ export function TelemetryStrip({ tel, hw }: { tel: Telemetry; hw?: Hardware }) {
           </div>
           <Progress value={cpuFrac} tone={toneFor(cpuFrac)} label="CPU utilization" className="h-2" />
           <Sparkline points={historyStore.get(`${nodeKey}:cpu`) ?? []} tone={toneFor(cpuFrac)} />
-          <div className="flex items-center justify-between font-mono text-[11.5px] text-muted tabular">
+          <div className="flex items-center justify-between gap-2 font-mono text-[11.5px] text-muted tabular">
             <span>{hw?.cpu.threads ?? tel.cpu.cores} threads</span>
-            {tel.cpu.load_1 != null ? <span>1m avg {tel.cpu.load_1.toFixed(2)}</span> : null}
+            <span className="flex items-center gap-2">
+              {tel.cpu.max_core_percent != null ? (
+                <span className="text-faint" title="Peak single-core CPU usage">
+                  peak {Math.round(tel.cpu.max_core_percent)}%
+                </span>
+              ) : null}
+              {tel.cpu.load_1 != null ? <span>1m avg {tel.cpu.load_1.toFixed(2)}</span> : null}
+            </span>
           </div>
         </div>
 
@@ -229,9 +236,14 @@ function ProcList({ title, items, format, empty }: { title: string; items: ProcS
       ) : (
         <ul className="space-y-1">
           {items.slice(0, 4).map((p) => (
-            <li key={`${title}-${p.pid}`} className="flex items-center justify-between gap-2 text-[12.5px]">
-              <span className="min-w-0 truncate font-mono text-fg">
-                {p.name} <span className="text-faint">#{p.pid}</span>
+            <li key={`${title}-${p.pid}-${p.gpu_id ?? ""}`} className="flex items-center justify-between gap-2 text-[12.5px]">
+              <span className="flex min-w-0 items-center gap-1.5 font-mono text-fg">
+                <span className="truncate">
+                  {p.name} <span className="text-faint">#{p.pid}</span>
+                </span>
+                {typeof p.gpu_id === "number" && p.gpu_id >= 0 ? (
+                  <Badge className="h-4 shrink-0 px-1 font-mono text-[10.5px]">GPU {p.gpu_id}</Badge>
+                ) : null}
               </span>
               <span className="shrink-0 font-mono text-xs text-muted tabular">{format(p)}</span>
             </li>

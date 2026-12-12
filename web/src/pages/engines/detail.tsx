@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, Eye, EyeOff, Pin, PinOff, Play, RefreshCw, Settings2, Square, Trash2 } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, Eye, EyeOff, Pin, PinOff, Play, RefreshCw, RotateCw, Settings2, Square, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
 import { useCan } from "@/lib/auth";
@@ -20,7 +20,7 @@ import { RemoveEngine } from "./remove-dialog";
 import { UpdateEngine, updateLabel } from "./update-dialog";
 import { ActionControl, useActions } from "./actions";
 import { LogView, PanelCard, panelTitle, sizeClass, type PanelDef } from "./panels";
-import { InstallStatus, TaskLog, TaskProgress, instancePath, instanceTone, mountUrl, useGateway, useInstall, useInstallInstances, useRoutes } from "./shared";
+import { InstallStatus, TaskLog, TaskProgress, instanceTone, mountUrl, useGateway, useInstall, useInstallInstances, useRoutes, useServiceActions } from "./shared";
 
 type PanelRow = PanelDef & { hidden: boolean; pinned: boolean };
 
@@ -30,22 +30,8 @@ export function EngineDetailPage({ id }: { id: string }) {
   const canManage = useCan("installs.manage");
   const canLoad = useCan("models.load");
   const canShare = useCan("installs.read");
-  const qc = useQueryClient();
   const nav = useNavigate();
-
-  const start = useMutation({
-    mutationFn: () => api.post(`/installs/${seg(id)}/start`),
-    onSuccess: () => {
-      toast.success("Starting…");
-      void qc.invalidateQueries({ queryKey: ["instances"] });
-    },
-    onError: (e) => toast.error(errorMessage(e)),
-  });
-  const stop = useMutation({
-    mutationFn: (x: string) => api.post(`/instances/${instancePath(x)}/stop`),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["instances"] }),
-    onError: (e) => toast.error(errorMessage(e)),
-  });
+  const { start, restart, stop } = useServiceActions();
   if (q.isPending) return <Skeleton className="h-40" />;
   if (q.isError || !q.data) {
     return (
@@ -82,11 +68,26 @@ export function EngineDetailPage({ id }: { id: string }) {
         <div className="flex flex-wrap items-center gap-2">
           {i.kind === "service" && ready && canLoad ? (
             live.length ? (
-              <Button variant="outline" loading={stop.isPending} onClick={() => live.forEach((x) => stop.mutate(x.id))}>
-                <Square /> Stop
-              </Button>
+              <>
+                <Button
+                  variant="outline"
+                  loading={restart.isPending}
+                  disabled={stop.isPending}
+                  onClick={() => live.forEach((x) => restart.mutate(x.id))}
+                >
+                  <RotateCw /> Restart
+                </Button>
+                <Button
+                  variant="outline"
+                  loading={stop.isPending}
+                  disabled={restart.isPending}
+                  onClick={() => live.forEach((x) => stop.mutate(x.id))}
+                >
+                  <Square /> Stop
+                </Button>
+              </>
             ) : (
-              <Button variant="primary" loading={start.isPending} onClick={() => start.mutate()}>
+              <Button variant="primary" loading={start.isPending} onClick={() => start.mutate(id)}>
                 <Play /> Start
               </Button>
             )
@@ -118,7 +119,11 @@ export function EngineDetailPage({ id }: { id: string }) {
           ) : null}
         </div>
       </div>
-      {live.length && canManage ? <p className="-mt-2 text-xs text-muted">Stop it before updating.</p> : null}
+      {live.length > 0 && canManage ? (
+        <p className="-mt-2 text-xs text-muted">
+          {i.kind === "service" ? "Stop the service before updating." : "Unload running models before updating."}
+        </p>
+      ) : null}
 
       {busy ? (
         <Card className="p-4">
@@ -402,12 +407,21 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+function validDate(iso: string | null | undefined): string | undefined {
+  if (!iso) return undefined;
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime()) || d.getFullYear() < 2000) return undefined;
+  return iso;
+}
+
 function InstallTab({ id }: { id: string }) {
   const q = useInstall(id);
   const i = q.data;
   if (!i) return <Skeleton className="h-40" />;
   const lock = i.lock;
   const inputs = Object.entries(i.inputs ?? {});
+  const installedAt = validDate(lock?.at) ?? validDate(i.created_at);
+  const updatedAt = validDate(i.updated_at);
   return (
     <div className="space-y-4">
       {i.error ? <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{i.error}</p> : null}
@@ -448,8 +462,8 @@ function InstallTab({ id }: { id: string }) {
               {lock?.release ? <Row label="Release">{lock.release.repo} {lock.release.tag}</Row> : null}
               {lock?.binary ? <Row label="Program"><code className="font-mono text-xs break-all">{lock.binary}</code></Row> : null}
               <Row label="Folder"><code className="font-mono text-xs break-all">{i.dir}</code></Row>
-              <Row label="Installed">{formatDate(lock?.at ?? i.created_at)}</Row>
-              <Row label="Last changed">{formatDate(i.updated_at)}</Row>
+              {installedAt ? <Row label="Installed">{formatDate(installedAt)}</Row> : null}
+              {updatedAt ? <Row label="Last changed">{formatDate(updatedAt)}</Row> : null}
             </dl>
           </CardBody>
         </Card>

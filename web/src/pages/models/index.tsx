@@ -11,9 +11,10 @@ import { Button, buttonClass } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
+import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { Empty, Kbd, PageHeader, Skeleton } from "@/components/ui/misc";
 import { SegmentedControl } from "@/components/ui/segmented";
+import { Select } from "@/components/ui/select";
 import { Tooltip } from "@/components/ui/tooltip";
 import { PromptTester } from "@/components/prompt-tester";
 import { AddModelDialog } from "./add-dialog";
@@ -100,6 +101,8 @@ export function ModelsPage() {
   const [importing, setImporting] = useState(false);
   const [fromLibrary, setFromLibrary] = useState<{ name: string; text: string } | null>(null);
   const [saving, setSaving] = useState<{ id: string; name: string } | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportRunner, setExportRunner] = useState("");
   const [importingShared, setImportingShared] = useState(false);
   const [testing, setTesting] = useState<Model | null>(null);
 
@@ -134,7 +137,6 @@ export function ModelsPage() {
     <div>
       <PageHeader
         title="Models"
-        description="Configure, load, and test models. Unloaded models start on demand when requested."
         actions={
           canEdit ? (
             <>
@@ -151,31 +153,33 @@ export function ModelsPage() {
                   <MenuItem icon={<Share2 />} onSelect={() => setImportingShared(true)}>
                     Import shared models…
                   </MenuItem>
-                  {runners.length ? <MenuSeparator /> : null}
-                  {runners.length ? <MenuLabel>Export models.ini</MenuLabel> : null}
-                  {runners.map((r) => (
-                    <MenuItem key={r.id} icon={<Download />} onSelect={() => window.open(apiUrl(`/installs/${encodeURIComponent(r.id)}/models.ini`), "_self")}>
-                      {r.name}
-                    </MenuItem>
-                  ))}
-                  {runners.length ? <MenuSeparator /> : null}
-                  {runners.length ? <MenuLabel>Save to shared library</MenuLabel> : null}
-                  {runners.map((r) => (
-                    <MenuItem key={r.id + "-lib"} icon={<Upload />} onSelect={() => setSaving({ id: r.id, name: r.name })}>
-                      {r.name}
-                    </MenuItem>
-                  ))}
-                  {runners.length ? <MenuSeparator /> : null}
-                  {runners.length ? <MenuLabel>Export for llama-server (local paths)</MenuLabel> : null}
-                  {runners.map((r) => (
-                    <MenuItem
-                      key={r.id + "-abs"}
-                      icon={<Download />}
-                      onSelect={() => window.open(apiUrl(`/installs/${encodeURIComponent(r.id)}/models.ini?absolute=1`), "_self")}
-                    >
-                      {r.name}
-                    </MenuItem>
-                  ))}
+                  {runners.length === 1 ? (
+                    <>
+                      <MenuSeparator />
+                      <MenuItem icon={<Download />} onSelect={() => window.open(apiUrl(`/installs/${encodeURIComponent(runners[0].id)}/models.ini`), "_self")}>
+                        Export models.ini
+                      </MenuItem>
+                      <MenuItem icon={<Download />} onSelect={() => window.open(apiUrl(`/installs/${encodeURIComponent(runners[0].id)}/models.ini?absolute=1`), "_self")}>
+                        Export for llama-server (local paths)
+                      </MenuItem>
+                      <MenuItem icon={<Upload />} onSelect={() => setSaving({ id: runners[0].id, name: runners[0].name })}>
+                        Save to shared library…
+                      </MenuItem>
+                    </>
+                  ) : runners.length > 1 ? (
+                    <>
+                      <MenuSeparator />
+                      <MenuItem
+                        icon={<Download />}
+                        onSelect={() => {
+                          setExportRunner((cur) => (runners.some((r) => r.id === cur) ? cur : runners[0].id));
+                          setExporting(true);
+                        }}
+                      >
+                        Export / save models.ini…
+                      </MenuItem>
+                    </>
+                  ) : null}
                 </MenuContent>
               </Menu>
               <Button variant="primary" onClick={() => setAdding(true)}>
@@ -210,7 +214,7 @@ export function ModelsPage() {
             </div>
           }
         >
-          Download a model from Hugging Face under Files &amp; downloads, or register a file you already have on disk.
+          Download from Files &amp; downloads or register a file on disk.
         </Empty>
       ) : (
         <>
@@ -259,12 +263,67 @@ export function ModelsPage() {
       <SaveExportDialog install={saving} open={!!saving} onOpenChange={(o) => !o && setSaving(null)} />
       <ImportFlow open={importingShared} onOpenChange={setImportingShared} />
 
+      <Dialog open={exporting} onOpenChange={setExporting}>
+        {exporting && runners.length ? (
+          <DialogContent
+            title="Export models.ini"
+            description="Choose a runner to export or save."
+            footer={
+              <Button variant="ghost" onClick={() => setExporting(false)}>
+                Close
+              </Button>
+            }
+          >
+            <div className="space-y-4">
+              <Select
+                aria-label="Runner"
+                value={exportRunner || runners[0].id}
+                onChange={setExportRunner}
+                options={runners.map((r) => ({ value: r.id, label: r.name }))}
+              />
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  variant="primary"
+                  onClick={() => {
+                    const id = exportRunner || runners[0].id;
+                    window.open(apiUrl(`/installs/${encodeURIComponent(id)}/models.ini`), "_self");
+                    setExporting(false);
+                  }}
+                >
+                  <Download /> Export models.ini
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    const id = exportRunner || runners[0].id;
+                    window.open(apiUrl(`/installs/${encodeURIComponent(id)}/models.ini?absolute=1`), "_self");
+                    setExporting(false);
+                  }}
+                >
+                  <Download /> Local paths (llama-server)
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    const picked = runners.find((r) => r.id === exportRunner) ?? runners[0];
+                    setExporting(false);
+                    setSaving({ id: picked.id, name: picked.name });
+                  }}
+                >
+                  <Upload /> Save to shared library…
+                </Button>
+              </div>
+            </div>
+          </DialogContent>
+        ) : null}
+      </Dialog>
+
       <Dialog open={!!testing} onOpenChange={(o) => !o && setTesting(null)}>
         {testing ? (
           <DialogContent
             wide
             title={`Test ${testing.name}`}
-            description={`Streams tokens live from ${testing.install_id}. Loads the model first if it isn't running.`}
+            description={`Streams from ${testing.install_id}.`}
           >
             <PromptTester models={[testing.id]} defaultModel={testing.id} />
           </DialogContent>

@@ -10,10 +10,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Field, Input } from "@/components/ui/input";
-import { Empty, Progress, Skeleton } from "@/components/ui/misc";
+import { Empty, Skeleton } from "@/components/ui/misc";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { AddModelInitial } from "@/pages/models/add-dialog";
+import { TaskProgress, useTask } from "../engines/shared";
 
 type HFStatus = { cli: string; cli_found: boolean; token_set: boolean; models_dir: string };
 type Repo = { id: string; downloads: number; likes: number; tags: string[]; gated: boolean; last_modified: string };
@@ -23,42 +24,6 @@ type RepoFiles = { repo: string; vram: number; files: { quants: Quant[]; mmproj:
 type DownloadJob = { taskId: string; repo: string; dest: string; include: string[] };
 
 const repoRe = /^[\w.-]+\/[\w.-]+$/;
-
-/** Follow one task (live via the task events, with a slow poll as backup). */
-function useTask(id: string | undefined) {
-  return useQuery({
-    queryKey: ["task", id],
-    enabled: !!id,
-    queryFn: () => api.get<Task>(`/tasks/${seg(id!)}`),
-    refetchInterval: (q) => (q.state.data?.status === "running" ? 3000 : false),
-  });
-}
-
-function TaskProgress({ task }: { task: Task }) {
-  const tone = task.status === "failed" ? "bad" : task.status === "done" ? "ok" : "accent";
-  return (
-    <div className="space-y-1.5">
-      <Progress value={task.status === "done" ? 1 : task.progress} tone={tone} />
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
-        <span>
-          {task.status === "running"
-            ? task.progress != null
-              ? `${Math.round(task.progress * 100)}%${task.step ? ` · ${task.step}` : ""}`
-              : task.step || "Working…"
-            : task.status === "done"
-              ? "Finished"
-              : task.status === "failed"
-                ? "Failed"
-                : task.status === "canceled"
-                  ? "Canceled"
-                  : "Interrupted"}
-        </span>
-        <span>{timeAgo(task.started)}</span>
-      </div>
-      {task.error ? <p className="text-[13px] text-bad">{task.error}</p> : null}
-    </div>
-  );
-}
 
 function StatusCard({ canManage }: { canManage: boolean }) {
   const qc = useQueryClient();
@@ -93,7 +58,7 @@ function StatusCard({ canManage }: { canManage: boolean }) {
   const s = q.data;
   return (
     <Card>
-      <CardHeader title="Hugging Face" description="Where most models are downloaded from. You need the download tool; a token is only needed for private or restricted models." />
+      <CardHeader title="Hugging Face" />
       <CardBody className="grid gap-4 md:grid-cols-2">
         <div className="space-y-2">
           <div className="flex items-center gap-2 text-[13px] font-medium">
@@ -106,7 +71,7 @@ function StatusCard({ canManage }: { canManage: boolean }) {
             </p>
           ) : (
             <>
-              <p className="text-[13px] text-muted">llbox needs Hugging Face&rsquo;s small command-line tool to download files. It can install it for you.</p>
+              <p className="text-[13px] text-muted">Install the hf CLI to download models.</p>
               {install.data ? <TaskProgress task={install.data} /> : null}
               {canManage ? (
                 <Button size="sm" variant="primary" loading={startInstall.isPending || install.data?.status === "running"} onClick={() => startInstall.mutate()}>
@@ -122,7 +87,7 @@ function StatusCard({ canManage }: { canManage: boolean }) {
             {s.token_set ? <Badge tone="ok">set</Badge> : <Badge>not set</Badge>}
           </div>
           {!canManage ? (
-            <p className="text-xs text-muted">You need file-management permission to set or replace the Hugging Face token.</p>
+            <p className="text-xs text-muted">Requires file-management permission.</p>
           ) : editing || !s.token_set ? (
             <form
               className="flex flex-wrap gap-2"
@@ -147,7 +112,7 @@ function StatusCard({ canManage }: { canManage: boolean }) {
             </div>
           )}
           <p className="text-xs text-muted">
-            Create one at huggingface.co/settings/tokens (read access is enough). It&rsquo;s stored encrypted and never shown again.
+            Read-only token from huggingface.co/settings/tokens (stored encrypted).
           </p>
         </div>
       </CardBody>
@@ -210,7 +175,6 @@ function RepoPicker({
     <Card className="animate-in">
       <CardHeader
         title={repo}
-        description="Pick one version to download."
         actions={
           <a href={`https://huggingface.co/${repo}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs text-muted hover:text-fg">
             View on Hugging Face <ExternalLink className="size-3" />
@@ -223,13 +187,9 @@ function RepoPicker({
         ) : q.isError ? (
           <p className="text-[13px] text-bad">{errorMessage(q.error)}</p>
         ) : quants.length === 0 ? (
-          <Empty title="No GGUF files in this repository">llbox runs GGUF models. Try a repository whose name ends in &ldquo;-GGUF&rdquo;.</Empty>
+          <Empty title="No GGUF files in this repository">Try a -GGUF repository.</Empty>
         ) : (
           <>
-            <p className="rounded-xl bg-raised/60 px-3 py-2 text-[13px] leading-relaxed text-muted">
-              Each row is the same model squeezed to a different size (a &ldquo;quantization&rdquo;). <b className="text-fg">Smaller</b> files load faster and need less memory;{" "}
-              <b className="text-fg">larger</b> ones stay closer to the original quality. Q4 is a good starting point.
-            </p>
             <div role="radiogroup" aria-label="Quantization" className="overflow-hidden rounded-xl border border-line">
               {quants.map((x) => {
                 const on = x.name === quant;
@@ -266,7 +226,7 @@ function RepoPicker({
             {mmproj.length > 0 ? (
               <div className="space-y-1.5">
                 <div className="text-[13px] font-medium">Vision files (optional)</div>
-                <p className="text-xs text-muted">Only needed if you want the model to understand images. Pick one that matches your version if there are several.</p>
+                <p className="text-xs text-muted">Multimodal projector for image inputs.</p>
                 {mmproj.map((f) => (
                   <label key={f.path} className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-[13px] hover:bg-raised/60">
                     <input
@@ -292,7 +252,7 @@ function RepoPicker({
             ) : null}
 
             <div className="grid gap-4 sm:grid-cols-[1fr_auto] sm:items-end">
-              <Field label="Save into folder" htmlFor="dl-dest" help="Inside your models folder. Created if needed.">
+              <Field label="Save into folder" htmlFor="dl-dest" help="Relative to models folder.">
                 <Input id="dl-dest" value={dest} onChange={(e) => setDest(e.target.value)} className="font-mono text-[12px]" />
               </Field>
               <label className="flex items-center gap-2.5 pb-1 text-[13px]">
@@ -429,7 +389,7 @@ export function Downloader({ canManage, onOpenFolder, onAddModel }: { canManage:
       {job ? <ActiveDownload job={job} onAddModel={onAddModel} onOpenFolder={onOpenFolder} onClose={() => setJob(null)} /> : null}
 
       <Card>
-        <CardHeader title="Find a model" description="Search Hugging Face. Adding “GGUF” to your search finds files llbox can run." />
+        <CardHeader title="Find a model" />
         <CardBody className="space-y-3">
           <form
             className="flex flex-wrap gap-2"

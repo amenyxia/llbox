@@ -17,7 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Progress, Skeleton } from "@/components/ui/misc";
 import { ActionControl, InputFields, missingRequired, RunOutcome, useActions, useRunAction, type RunOut } from "./actions";
 import { DataTable, findNumber, Markdown, ResultView, safeHref } from "./render";
-import { instancePath, instanceTone } from "./shared";
+import { instancePath, instanceTone, stripAnsi } from "./shared";
 
 export type PanelDef = { id: string; widget: string; title: string; size: "normal" | "wide" | "full"; config: Record<string, unknown> };
 
@@ -281,27 +281,33 @@ export function LogsWidget({ install, instance, compact }: { install: string; in
   return <LogView instanceId={target} running={mine.some((i) => i.id === target && isLive(i))} compact={compact} />;
 }
 
-export function useInstanceLogs(instanceId: string, n: number, running: boolean) {
+export function useInstanceLogs(instanceId: string, n: number, running: boolean, paused = false) {
   return useQuery({
     queryKey: ["instance-logs", instanceId, n],
     queryFn: async () => (await api.get<{ lines: string[] }>(`/instances/${instancePath(instanceId)}/logs`, { n })).lines,
-    refetchInterval: running ? 3000 : false,
+    refetchInterval: running && !paused ? () => (window.getSelection()?.toString() ? false : 3000) : false,
   });
 }
 
 export function LogView({ instanceId, running, compact }: { instanceId: string; running: boolean; compact?: boolean }) {
   const [filter, setFilter] = useState("");
   const [follow, setFollow] = useState(true);
-  const q = useInstanceLogs(instanceId, compact ? 60 : 400, running);
+  const [selecting, setSelecting] = useState(false);
+  useEffect(() => {
+    const onSelect = () => setSelecting(Boolean(window.getSelection()?.toString()));
+    document.addEventListener("selectionchange", onSelect);
+    return () => document.removeEventListener("selectionchange", onSelect);
+  }, []);
+  const q = useInstanceLogs(instanceId, compact ? 60 : 400, running, selecting);
   const box = useRef<HTMLDivElement>(null);
   const lines = useMemo(() => {
     const f = filter.trim().toLowerCase();
-    return (q.data ?? []).filter((l) => !f || l.toLowerCase().includes(f));
+    return (q.data ?? []).map(stripAnsi).filter((l) => !f || l.toLowerCase().includes(f));
   }, [q.data, filter]);
   useEffect(() => {
     const el = box.current;
-    if (el && follow) el.scrollTop = el.scrollHeight;
-  }, [lines, follow]);
+    if (el && follow && !selecting) el.scrollTop = el.scrollHeight;
+  }, [lines, follow, selecting]);
   return (
     <div className="space-y-2">
       {compact ? null : (
@@ -431,8 +437,10 @@ function ValueWidget({ install, panel, instance }: { install: string; panel: Pan
   const unit = str(cfg.unit);
   const min = typeof cfg.min === "number" ? cfg.min : 0;
   const max = typeof cfg.max === "number" ? cfg.max : 100;
+  const inst = useInstances();
+  const hasLive = inst.data?.some((x) => (instance ? x.id === instance : x.install_id === install) && isLive(x));
   const q = useQuery({
-    queryKey: ["panel-value", install, panel.id, instance ?? ""],
+    queryKey: ["panel-value", install, panel.id, instance ?? "", Boolean(hasLive)],
     queryFn: () => api.post<ValueOut>(`/installs/${seg(install)}/panels/${seg(panel.id)}/value`, undefined, { instance }),
     refetchInterval: parseInterval(cfg.interval),
     retry: false,
@@ -444,7 +452,18 @@ function ValueWidget({ install, panel, instance }: { install: string; panel: Pan
   const series = useMemo(() => [{ label: panelTitle(panel), values: rows.map((r) => r.v[0]) }], [rows, panel]);
   if (q.isPending) return <Skeleton className="h-12" />;
   const err = q.data?.error ?? (q.isError ? errorMessage(q.error) : "");
-  if (err) return <p className="text-[13px] break-words text-bad">Couldn't read this value: {err}</p>;
+  const stopped = (inst.data !== undefined && !hasLive) || /start it first|not running/i.test(err);
+  if (err) {
+    if (stopped) {
+      return (
+        <div className="space-y-1">
+          <div className="text-3xl font-semibold text-muted tabular">—</div>
+          <Note>Start engine to read live stats</Note>
+        </div>
+      );
+    }
+    return <p className="text-[13px] break-words text-bad">Couldn't read this value: {err}</p>;
+  }
   if (v === undefined || v === null) return <Note>No value yet.</Note>;
   const shown = typeof v === "number" ? formatNumber(v, 2) : typeof v === "object" ? "" : String(v);
   const big = (

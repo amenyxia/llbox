@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { api, seg } from "@/lib/api";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { api, errorMessage, seg } from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { onEvent } from "@/lib/events";
 import { useInstances, useSystem } from "@/lib/queries";
@@ -12,8 +13,8 @@ import { cn } from "@/lib/utils";
 export type MountRoute = { name: string; install: string; ui: string; websocket: boolean };
 export type Routes = { models: { model: string; install: string }[]; mounts: MountRoute[] };
 
-export const useRoutes = () =>
-  useQuery({ queryKey: ["routes"], queryFn: () => api.get<Routes>("/routes"), refetchInterval: 30_000 });
+export const useRoutes = (enabled = true) =>
+  useQuery({ enabled, queryKey: ["routes"], queryFn: () => api.get<Routes>("/routes"), refetchInterval: 30_000 });
 
 export const useInstall = (id: string) =>
   useQuery({
@@ -37,6 +38,39 @@ export function useInstallInstances(install: string) {
 }
 
 export const instancePath = (id: string) => id.split("/").map(seg).join("/");
+
+// eslint-disable-next-line no-control-regex
+const ANSI_RE = /\x1b\[[0-9;]*[A-Za-z]/g;
+
+/** Remove ANSI color/control sequences from log text. */
+export const stripAnsi = (s: string) => s.replace(ANSI_RE, "");
+
+/** Start, restart, and stop mutations for service/engine instances. */
+export function useServiceActions() {
+  const qc = useQueryClient();
+  const start = useMutation({
+    mutationFn: (installId: string) => api.post(`/installs/${seg(installId)}/start`),
+    onSuccess: () => {
+      toast.success("Starting…");
+      void qc.invalidateQueries({ queryKey: ["instances"] });
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const restart = useMutation({
+    mutationFn: (instanceId: string) => api.post(`/instances/${instancePath(instanceId)}/restart`),
+    onSuccess: () => {
+      toast.success("Restarting…");
+      void qc.invalidateQueries({ queryKey: ["instances"] });
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const stop = useMutation({
+    mutationFn: (instanceId: string) => api.post(`/instances/${instancePath(instanceId)}/stop`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["instances"] }),
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  return { start, restart, stop };
+}
 
 export function installTone(status: string): { tone: Tone; label: string; busy: boolean } {
   switch (status) {
@@ -79,8 +113,9 @@ export const useTask = (id?: string) =>
   });
 
 /** Task progress bar with its current step. */
-export function TaskProgress({ taskId, fallbackLabel = "Working…" }: { taskId?: string; fallbackLabel?: string }) {
-  const t = useTask(taskId).data;
+export function TaskProgress({ taskId, task, fallbackLabel = "Working…" }: { taskId?: string; task?: Task; fallbackLabel?: string }) {
+  const fetched = useTask(task ? undefined : taskId).data;
+  const t = task ?? fetched;
   if (!t) return null;
   const running = t.status === "running";
   return (

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, CircleHelp, RotateCcw, Search } from "lucide-react";
 import { toast } from "sonner";
@@ -229,6 +229,7 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
 
   const [draft, setDraft] = useState<Params>(model.params);
   const [raw, setRaw] = useState("");
+  const rawDirty = useRef(false);
   const macros = useFeature("macros");
   const rawOn = useFeature("raw_flags");
   const [savedView, setView] = usePref<"basic" | "advanced">("params.view", "basic");
@@ -236,6 +237,8 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState<Set<string> | null>(null);
   const [needsReload, setNeedsReload] = useState(false);
+
+  const catalogReady = !!catalog.data;
 
   const known = useMemo(() => {
     const s = new Set<string>();
@@ -253,12 +256,22 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
       .join("\n");
 
   useEffect(() => {
+    rawDirty.current = false;
     setDraft(model.params);
-    setRaw(rawOf(model.params));
+    setRaw(catalogReady ? rawOf(model.params) : "");
     // Only reset draft when switching models or when the saved model actually updates on disk,
     // NOT when `known` gets a new Set reference on background catalog refetch.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [model.id, model.updated_at]);
+
+  // Re-sync `raw` once the catalog arrives if the user hasn't edited `raw` yet,
+  // so known params are filtered out instead of duplicated into "Other settings".
+  useEffect(() => {
+    if (catalogReady && !rawDirty.current) {
+      setRaw(rawOf(model.params));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [catalogReady, catalog.data]);
 
   const effMap = useMemo(() => new Map((effective.data ?? []).map((e) => [e.key, e])), [effective.data]);
   const all = catalog.data?.params ?? [];
@@ -294,6 +307,7 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
       return n;
     });
   const editRaw = (text: string) => {
+    rawDirty.current = true;
     setRaw(text);
     setDraft((d) => {
       const n: Params = {};
@@ -306,8 +320,9 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
     });
   };
   const discard = () => {
+    rawDirty.current = false;
     setDraft(model.params);
-    setRaw(rawOf(model.params));
+    setRaw(catalogReady ? rawOf(model.params) : "");
   };
 
   const needle = search.trim().toLowerCase();

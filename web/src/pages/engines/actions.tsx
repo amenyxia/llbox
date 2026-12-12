@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Play } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
-import { Button } from "@/components/ui/button";
+import { Button, type ButtonProps } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
@@ -30,6 +30,7 @@ export type ActionDef = {
   label: string;
   help?: string;
   type: "button" | "toggle" | string;
+  tone?: string;
   confirm?: string;
   output: string;
   hidden?: boolean;
@@ -37,6 +38,21 @@ export type ActionDef = {
   state?: boolean;
   state_error?: string;
 };
+
+function actionButtonStyle(tone?: string): { variant: ButtonProps["variant"]; className?: string } {
+  switch (tone) {
+    case "ok":
+      return { variant: "outline", className: "border-ok/35 bg-ok-soft text-ok hover:border-ok/55 hover:bg-ok-soft/80" };
+    case "bad":
+      return { variant: "danger" };
+    case "warn":
+      return { variant: "outline", className: "border-warn/35 bg-warn-soft text-warn hover:border-warn/55 hover:bg-warn-soft/80" };
+    case "accent":
+      return { variant: "primary" };
+    default:
+      return { variant: "outline" };
+  }
+}
 
 type Raw = Record<string, unknown>;
 const pick = (o: Raw, k: string) => o[k] ?? o[k.charAt(0).toUpperCase() + k.slice(1)];
@@ -228,6 +244,7 @@ export function ActionControl({ install, instance, action, canRun = true }: { in
     } else go(target);
   };
 
+  const btnStyle = actionButtonStyle(action.tone);
   const control = toggle ? (
     <div className="flex items-center justify-between gap-3 rounded-xl border border-line bg-surface px-3 py-2.5">
       <div className="min-w-0">
@@ -239,7 +256,7 @@ export function ActionControl({ install, instance, action, canRun = true }: { in
     </div>
   ) : (
     <Tooltip content={action.help}>
-      <Button variant="outline" disabled={!canRun} loading={run.isPending && !open} onClick={() => start()}>
+      <Button {...btnStyle} disabled={!canRun} loading={run.isPending && !open} onClick={() => start()}>
         <Play /> {action.label}
       </Button>
     </Tooltip>
@@ -258,7 +275,7 @@ export function ActionControl({ install, instance, action, canRun = true }: { in
             ) : (
               <>
                 <Button variant="ghost" onClick={() => setOpen(false)}>Cancel</Button>
-                <Button variant="primary" loading={run.isPending} disabled={missingRequired(action.inputs, values)} onClick={() => go(to)}>
+                <Button variant={action.tone === "bad" ? "danger" : "primary"} loading={run.isPending} disabled={missingRequired(action.inputs, values)} onClick={() => go(to)}>
                   {toggle ? (to ? "Turn on" : "Turn off") : "Run"}
                 </Button>
               </>

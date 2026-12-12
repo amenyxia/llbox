@@ -93,8 +93,8 @@ export function LivePanel() {
       </div>
       <Card>
         {items.length === 0 ? (
-          <Empty icon={<Radio />} title="Nothing yet">
-            Things that happen from now on — models loading, downloads moving, accounts changing — appear here as they happen.
+          <Empty icon={<Radio />} title="No events yet">
+            New events stream here as they happen.
           </Empty>
         ) : (
           <ul className="divide-y divide-line">

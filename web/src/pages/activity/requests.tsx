@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Globe, Search } from "lucide-react";
+import { Globe, Search, X } from "lucide-react";
 import { api, errorMessage } from "@/lib/api";
+import { useDebounced } from "@/lib/use-debounced";
 import { formatDate, formatDuration, timeAgo } from "@/lib/utils";
 import { Badge, type Tone } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -52,7 +53,8 @@ function who(e: Entry) {
 
 export function RequestsPanel() {
   const [text, setText] = useState("");
-  const [q, setQ] = useState("");
+  const debounced = useDebounced(text.trim(), 250);
+  const q = text.trim() === "" ? "" : debounced;
   const [actor, setActor] = useState("any");
   const [port, setPort] = useState("any");
   const [onlyErrors, setOnlyErrors] = useState(false);
@@ -82,16 +84,20 @@ export function RequestsPanel() {
 
   return (
     <div className="space-y-3">
-      <form
-        className="flex flex-wrap items-center gap-2"
-        onSubmit={(e) => {
-          e.preventDefault();
-          setQ(text.trim());
-        }}
-      >
+      <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => e.preventDefault()}>
         <div className="relative min-w-48 flex-1 sm:max-w-72">
           <Search className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-faint" />
-          <Input aria-label="Search requests" className="pl-8" placeholder="Search requests" value={text} onChange={(e) => setText(e.target.value)} onBlur={() => setQ(text.trim())} />
+          <Input aria-label="Search requests" className="pr-8 pl-8" placeholder="Search requests" value={text} onChange={(e) => setText(e.target.value)} />
+          {text ? (
+            <button
+              type="button"
+              aria-label="Clear search"
+              onClick={() => setText("")}
+              className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-faint hover:bg-raised hover:text-fg"
+            >
+              <X className="size-3.5" />
+            </button>
+          ) : null}
         </div>
         <div className="w-36">
           <Select
@@ -151,8 +157,8 @@ export function RequestsPanel() {
         ) : query.error ? (
           <Empty title="Couldn't load requests">{errorMessage(query.error)}</Empty>
         ) : rows.length === 0 ? (
-          <Empty icon={<Globe />} title="No requests match">
-            Every sign-in, API call and model request is recorded here. Try a longer time range, clear the filters, or turn off “Hide background lookups”.
+          <Empty icon={<Globe />} title="No matching requests">
+            Try clearing filters or widening the time range.
           </Empty>
         ) : (
           <>

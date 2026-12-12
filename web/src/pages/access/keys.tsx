@@ -99,10 +99,7 @@ export function KeysPanel() {
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-3">
-        <p className="min-w-0 basis-full text-[13px] text-muted lg:basis-0 lg:flex-1">
-          An API key is a password for programs and apps — chat tools, scripts, coding assistants — so they can use your models without your own login.
-        </p>
+      <div className="flex flex-wrap items-center justify-end gap-3">
         {canManageSettings ? (
           <form
             className="flex items-center gap-1.5"
@@ -146,7 +143,7 @@ export function KeysPanel() {
           <Empty title="Couldn't load keys">{errorMessage(q.error)}</Empty>
         ) : keys.length === 0 ? (
           <Empty icon={<KeyRound />} title="No API keys yet">
-            Create one to connect an app, script or chat tool to your models.
+            Create a key to connect an app or script.
           </Empty>
         ) : (
           <Table>
@@ -206,7 +203,7 @@ export function KeysPanel() {
                               </Button>
                             }
                             title={`Revoke "${k.name}"?`}
-                            description="Anything using this key stops working right away. This can't be undone — create a new key if you need one again."
+                            description="Takes effect immediately and cannot be undone."
                             confirmLabel="Revoke key"
                             danger
                             onConfirm={() => revoke.mutateAsync(k.id)}
@@ -248,7 +245,7 @@ function SecretBody({ apiKey, secret }: { apiKey: ApiKey; secret: string }) {
     <DialogContent
       wide
       title="Your new API key"
-      description="Copy it now. For your safety it is shown only once — if you lose it, create a new key."
+      description="Shown once — copy it now."
       footer={
         <DialogClose asChild>
           <Button variant="primary">I've saved it</Button>
@@ -273,9 +270,8 @@ function SecretBody({ apiKey, secret }: { apiKey: ApiKey; secret: string }) {
             </Button>
           </div>
           <Code>{curl}</Code>
-          <p className="text-xs leading-relaxed text-muted">
-            Most apps ask for a "base URL" and a "key": use <code className="font-mono">{base}/v1</code> and the secret above. The address uses this browser's view of the
-            node; from another computer, swap in this machine's name or IP.
+          <p className="text-xs text-muted">
+            Base URL: <code className="font-mono">{base}/v1</code>
           </p>
         </div>
       </div>
@@ -368,7 +364,7 @@ function KeyDialog({
       <DialogContent
         wide
         title={existing ? `Edit “${existing.name}”` : "Create an API key"}
-        description={existing ? "Change what this key may use. The secret stays the same and isn't shown again." : "Choose what this key may use. You can always revoke it later."}
+        description={existing ? "Update scopes and limits." : "Configure scopes and limits."}
         footer={
           <>
             <Button variant="ghost" onClick={() => onOpenChange(false)}>
@@ -381,13 +377,13 @@ function KeyDialog({
         }
       >
         <div className="space-y-5">
-          <Field label="Name" htmlFor="key-name" help="Something that tells you where it's used, like “Laptop chat app”.">
+          <Field label="Name" htmlFor="key-name">
             <Input id="key-name" value={name} onChange={(e) => setName(e.target.value)} autoFocus placeholder="My chat app" />
           </Field>
 
           <Field
             label="Models it can use"
-            help="Names or patterns. “*” means every model, “qwen*” every model starting with qwen. Start a pattern with re: to write a regular expression, like re:^qwen3-(8|14)b$. A pattern can name a computer: “d:qwen*” means only on the computer whose prefix is d. Leave empty to allow none."
+            help="Exact names, globs (*, qwen*), or re: regex. Prefix node:model to target a computer."
           >
             <PatternInput
               label="Model pattern"
@@ -404,20 +400,19 @@ function KeyDialog({
             <label htmlFor="key-choose" className="min-w-0 text-[13px] font-medium">
               Let apps pick which computer runs the model
               <span className="block text-xs font-normal text-muted">
-                With this on, an app can ask for “d:qwen3” to use one computer (its prefix is on the Network page), and gets an error if that computer is offline. Off: it only
-                names the model, and llbox picks a computer that has it and moves on to another if one is down.
+                Allow computer-prefixed requests (e.g. d:qwen3) instead of auto-routing.
               </span>
             </label>
             <Switch id="key-choose" checked={choose} onChange={setChoose} label="Let apps pick which computer runs the model" />
           </div>
 
           {(routes.data?.mounts.length ?? 0) > 0 || mounts.length > 0 ? (
-            <Field label="Apps it can open" help="Web apps installed on this node (like an image tool).">
+            <Field label="Apps it can open" help="Installed web apps.">
               <PatternInput label="App name" value={mounts} onChange={setMounts} placeholder="app name" suggestions={routes.data?.mounts.map((m) => m.name)} />
             </Field>
           ) : null}
 
-          <Field label="Which kinds of clients" help="Leave both off to allow any. OpenAI-style covers most apps; Anthropic-style is for Claude-compatible tools.">
+          <Field label="Which kinds of clients" help="Leave both unchecked to allow any protocol.">
             <div className="flex flex-wrap gap-4 text-[13px]">
               {[
                 ["openai", "OpenAI-style apps"],
@@ -438,10 +433,10 @@ function KeyDialog({
                 </Button>
               ))}
             </div>
-            {expiry === "never" ? <p className="text-xs text-warn">A key that never expires is risky if it leaks. Prefer a limit you can renew.</p> : null}
+            {expiry === "never" ? <p className="text-xs text-warn">No expiry — revoke manually if leaked.</p> : null}
           </Field>
 
-          <Field label="Only from these addresses (optional)" htmlFor="key-cidr" help="Lock the key to your network, e.g. 192.168.1.0/24, 10.0.0.5. Leave empty to allow any address.">
+          <Field label="Only from these addresses (optional)" htmlFor="key-cidr" help="Optional CIDR or IP allowlist (comma-separated).">
             <Input id="key-cidr" value={cidrs} onChange={(e) => setCidrs(e.target.value)} placeholder="192.168.1.0/24" />
           </Field>
 
@@ -450,7 +445,7 @@ function KeyDialog({
               <label className="flex items-center justify-between gap-3 text-[13px] font-medium">
                 <span>
                   Let it manage llbox itself
-                  <span className="block text-xs font-normal text-muted">For automation that loads models, installs engines and so on. Most keys don't need this.</span>
+                  <span className="block text-xs font-normal text-muted">Allow admin &amp; management API calls.</span>
                 </span>
                 <Switch checked={manage} onChange={setManage} label="Let it manage llbox" />
               </label>

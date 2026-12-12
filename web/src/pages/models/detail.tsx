@@ -61,7 +61,11 @@ function FilesTab({ model, check }: { model: Model; check?: ModelCheck }) {
   const canEdit = useCan("models.edit");
   const [files, setFiles] = useState<PickedFile[]>(model.files);
   const [browse, setBrowse] = useState(false);
-  useEffect(() => setFiles(model.files), [model.files, model.updated_at]);
+  useEffect(() => {
+    setFiles(model.files);
+    // Only reset unsaved edits when switching models or when the saved model updates on disk.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [model.id, model.updated_at]);
   const dirty = JSON.stringify(files) !== JSON.stringify(model.files);
   const save = useMutation({
     mutationFn: () => api.patch(`/models/${seg(model.id)}`, { files }),
@@ -141,7 +145,9 @@ function DetailsTab({ model }: { model: Model }) {
     setFamily(model.family);
     setTags(model.tags.join(", "));
     setNotes(model.notes);
-  }, [model]);
+    // Only reset unsaved edits when switching models or when the saved model updates on disk.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [model.id, model.updated_at]);
   const tagList = tags.split(",").map((t) => t.trim()).filter(Boolean);
   const dirty = name !== model.name || family !== model.family || notes !== model.notes || tagList.join(",") !== model.tags.join(",");
   const save = useMutation({

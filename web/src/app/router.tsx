@@ -44,6 +44,8 @@ const ActivityPage = lazyRoute(() => import("@/pages/activity").then((m) => m.Ac
 const NetworkPage = lazyRoute(() => import("@/pages/network").then((m) => m.NetworkPage));
 const AccessPage = lazyRoute(() => import("@/pages/access").then((m) => m.AccessPage));
 const SettingsPage = lazyRoute(() => import("@/pages/settings").then((m) => m.SettingsPage));
+const DocsPage = lazyRoute(() => import("@/pages/docs").then((m) => m.DocsPage));
+const DocsTopicPage = lazyDetailRoute(() => import("@/pages/docs").then((m) => m.DocsTopicPage));
 
 // `?on=<computer id>` says which linked computer is being managed (see
 // lib/managed.ts); it's kept on every link so reloads and shared URLs keep it.
@@ -77,6 +79,14 @@ const engineDetail = createRoute({
     return <EngineDetailPage id={id} />;
   },
 });
+const docsTopic = createRoute({
+  getParentRoute: () => root,
+  path: "/docs/$topic",
+  component: function DocsTopicRoute() {
+    const { topic } = docsTopic.useParams();
+    return <DocsTopicPage id={topic} />;
+  },
+});
 
 const tree = root.addChildren([
   r("/", HomePage),
@@ -90,6 +100,8 @@ const tree = root.addChildren([
   r("/network", NetworkPage),
   r("/access", AccessPage),
   r("/settings", SettingsPage),
+  r("/docs", DocsPage),
+  docsTopic,
 ]);
 
 export const router = createRouter({ routeTree: tree, defaultPreload: "intent", scrollRestoration: true });

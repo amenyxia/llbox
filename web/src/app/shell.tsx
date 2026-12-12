@@ -1,11 +1,11 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { Link, Outlet, useNavigate, useRouterState, useSearch } from "@tanstack/react-router";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Popover from "@radix-ui/react-popover";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
-  Activity, Boxes, Cpu, FolderOpen, Home, KeyRound, LogOut, Menu as MenuIcon, Monitor, Moon, Network, Search,
-  Settings, Square, Store, Sun, X, ListChecks,
+  Activity, BookOpen, Boxes, Cpu, FolderOpen, Home, KeyRound, LogOut, Menu as MenuIcon, Monitor, Moon, Network,
+  Search, Settings, Square, Store, Sun, X, ListChecks,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage, seg, setTarget } from "@/lib/api";
@@ -15,7 +15,7 @@ import { useFeaturesOn, type FeatureName } from "@/lib/features";
 import { isLive, useInstances, useSystem, useTasks } from "@/lib/queries";
 import { useComputers } from "@/lib/managed";
 import { resetPrefs } from "@/lib/prefs";
-import { useTheme } from "@/lib/theme";
+import { ACCENTS, useAccent, useTheme, type Theme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { BrandMark } from "@/components/brand-mark";
 import { Button } from "@/components/ui/button";
@@ -98,6 +98,107 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
+/** Map the current app path to its contextual documentation topic. */
+function docTopicForPath(pathname: string): string {
+  const matchPrefix = (p: string) => pathname === p || pathname.startsWith(p + "/");
+  if (matchPrefix("/models")) return "models";
+  if (matchPrefix("/engines") || matchPrefix("/catalog")) return "engines";
+  if (matchPrefix("/files")) return "files";
+  if (matchPrefix("/activity")) return "activity";
+  if (matchPrefix("/access")) return "access";
+  if (matchPrefix("/network")) return "network";
+  if (matchPrefix("/settings")) return "settings";
+  if (pathname.startsWith("/docs/")) {
+    const slug = pathname.slice("/docs/".length).split("/")[0];
+    if (slug) return slug;
+  }
+  return "overview";
+}
+
+const THEME_MODES: { id: Theme; label: string; icon: ReactNode }[] = [
+  { id: "light", label: "Light theme", icon: <Sun className="size-3.5" /> },
+  { id: "dark", label: "Dark theme", icon: <Moon className="size-3.5" /> },
+  { id: "system", label: "System theme", icon: <Monitor className="size-3.5" /> },
+];
+
+function SidebarFooter({ onNavigate }: { onNavigate?: () => void }) {
+  const path = useRouterState({ select: (s) => s.location.pathname });
+  const [theme, setTheme] = useTheme();
+  const [accent, setAccent] = useAccent();
+  const topic = docTopicForPath(path);
+  const docsActive = path === "/docs" || path.startsWith("/docs/");
+
+  return (
+    <div className="flex flex-col gap-2.5 border-t border-line pt-3">
+      <Link
+        to="/docs/$topic"
+        params={{ topic }}
+        onClick={onNavigate}
+        aria-current={docsActive ? "page" : undefined}
+        className={cn(
+          "relative flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-[13.5px] font-medium transition-colors [&_svg]:size-4",
+          docsActive
+            ? "bg-surface text-fg ring-1 ring-line before:absolute before:top-1.5 before:bottom-1.5 before:left-0 before:w-0.5 before:rounded-full before:bg-accent"
+            : "text-muted hover:bg-raised/80 hover:text-fg",
+        )}
+      >
+        <span className={docsActive ? "text-accent" : "text-muted"}>
+          <BookOpen />
+        </span>
+        <span className="flex-1">Docs</span>
+        {!docsActive && topic !== "overview" ? (
+          <span className="rounded bg-raised px-1.5 py-0.5 font-mono text-[10.5px] text-faint">{topic}</span>
+        ) : null}
+      </Link>
+
+      <div className="flex items-center justify-between gap-2 px-1">
+        <div role="group" aria-label="Theme mode" className="inline-flex items-center rounded-lg border border-line bg-surface p-0.5">
+          {THEME_MODES.map((m) => {
+            const on = theme === m.id;
+            return (
+              <Tooltip key={m.id} content={m.label}>
+                <button
+                  type="button"
+                  onClick={() => setTheme(m.id)}
+                  aria-label={m.label}
+                  aria-pressed={on}
+                  className={cn(
+                    "grid size-6 place-items-center rounded-md transition-colors",
+                    on ? "bg-raised text-fg" : "text-muted hover:text-fg",
+                  )}
+                >
+                  {m.icon}
+                </button>
+              </Tooltip>
+            );
+          })}
+        </div>
+
+        <div role="group" aria-label="Accent color" className="flex items-center gap-1.5">
+          {ACCENTS.map((a) => {
+            const on = accent === a.id;
+            return (
+              <Tooltip key={a.id} content={a.label}>
+                <button
+                  type="button"
+                  onClick={() => setAccent(a.id)}
+                  aria-label={`Accent: ${a.label}`}
+                  aria-pressed={on}
+                  style={{ backgroundColor: a.swatch }}
+                  className={cn(
+                    "size-3.5 rounded-full transition-transform hover:scale-110",
+                    on ? "scale-110 ring-2 ring-fg ring-offset-2 ring-offset-bg" : "opacity-85 hover:opacity-100",
+                  )}
+                />
+              </Tooltip>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function Brand() {
   const { can } = useMe();
   const sys = useSystem(can("system.read"));
@@ -120,9 +221,12 @@ function LoadedPill() {
   const inst = useInstances(can("models.read"));
   const qc = useQueryClient();
   const stop = useMutation({
-    mutationFn: (id: string) => api.post(`/instances/${id.split("/").map(seg).join("/")}/stop`),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["instances"] }),
-    onError: (e) => toast.error(errorMessage(e)),
+    mutationFn: (vars: { id: string; label: string }) => api.post(`/instances/${vars.id.split("/").map(seg).join("/")}/stop`),
+    onSuccess: (_data, vars) => {
+      toast.success(`Unloaded ${vars.label}`);
+      qc.invalidateQueries({ queryKey: ["instances"] });
+    },
+    onError: (e, vars) => toast.error(`Couldn't unload ${vars.label}`, { description: errorMessage(e) }),
   });
   if (!can("models.read")) return null;
   const live = (inst.data ?? []).filter(isLive);
@@ -144,24 +248,33 @@ function LoadedPill() {
           {live.length === 0 ? (
             <p className="px-2 pb-2 text-[13px] text-muted">Nothing is loaded. Models load on demand when requested.</p>
           ) : (
-            live.map((x) => (
-              <div key={x.id} className="flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-raised">
-                <StatusDot tone={x.state === "ready" ? (x.freed ? "warn" : "ok") : "accent"} pulse={x.state === "starting"} />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-[13px] font-medium">{x.model?.id ?? x.install_id}</div>
-                  <div className="truncate text-xs text-muted">
-                    {x.install_id} · {x.state === "starting" ? "loading…" : x.freed ? "memory freed" : "ready"}
+            live.map((x) => {
+              const label = x.model?.id ?? x.install_id;
+              return (
+                <div key={x.id} className="flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-raised">
+                  <StatusDot tone={x.state === "ready" ? (x.freed ? "warn" : "ok") : "accent"} pulse={x.state === "starting"} />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[13px] font-medium">{label}</div>
+                    <div className="truncate text-xs text-muted">
+                      {x.install_id} · {x.state === "starting" ? "loading…" : x.freed ? "memory freed" : "ready"}
+                    </div>
                   </div>
+                  {can("models.load") ? (
+                    <Tooltip content="Unload">
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        loading={stop.isPending && stop.variables?.id === x.id}
+                        onClick={() => stop.mutate({ id: x.id, label })}
+                        aria-label={`Unload ${label}`}
+                      >
+                        <Square />
+                      </Button>
+                    </Tooltip>
+                  ) : null}
                 </div>
-                {can("models.load") ? (
-                  <Tooltip content="Unload">
-                    <Button size="icon-sm" variant="ghost" loading={stop.isPending && stop.variables === x.id} onClick={() => stop.mutate(x.id)} aria-label="Unload">
-                      <Square />
-                    </Button>
-                  </Tooltip>
-                ) : null}
-              </div>
-            ))
+              );
+            })
           )}
         </Popover.Content>
       </Popover.Portal>
@@ -277,10 +390,11 @@ const SHARED_PAGES = ["/network", "/access"];
 /** Picks the computer being managed (`?on=`) and rebuilds the screen when it changes. */
 export function Shell() {
   const on = useSearch({ strict: false }).on ?? "";
-  // Synchronously align the API target before keyed ShellFrame mounts its queries.
-  setTarget(on);
-  useEffect(() => {
+  const [syncedOn, setSyncedOn] = useState<string | null>(null);
+  // Align the API target before keyed ShellFrame mounts its queries without mutating during render.
+  useLayoutEffect(() => {
     setTarget(on);
+    setSyncedOn(on);
   }, [on]);
   const { linked, loaded } = useComputers();
   const navigate = useNavigate();
@@ -289,7 +403,7 @@ export function Shell() {
   useEffect(() => {
     if (unknown) navigate({ to: ".", search: (p: { on?: string }) => ({ ...p, on: undefined }), replace: true });
   }, [unknown, navigate]);
-  if (!ready) {
+  if (!ready || syncedOn !== on) {
     return (
       <div className="grid min-h-dvh place-items-center">
         <Spinner className="size-6" />
@@ -305,7 +419,7 @@ function ShellFrame({ node }: { node: string }) {
   const [drawer, setDrawer] = useState(false);
   const path = useRouterState({ select: (s) => s.location.pathname });
   useEffect(() => setDrawer(false), [path]);
-  const isSharedPage = SHARED_PAGES.includes(path);
+  const isSharedPage = SHARED_PAGES.some((p) => path === p || path.startsWith(p + "/"));
 
   return (
     <div className="flex min-h-dvh">
@@ -322,6 +436,7 @@ function ShellFrame({ node }: { node: string }) {
         <div className="min-h-0 flex-1 overflow-y-auto">
           <NavLinks />
         </div>
+        <SidebarFooter />
       </aside>
 
       {/* Accessible Drawer (mobile) */}
@@ -345,6 +460,7 @@ function ShellFrame({ node }: { node: string }) {
             <div className="min-h-0 flex-1 overflow-y-auto">
               <NavLinks onNavigate={() => setDrawer(false)} />
             </div>
+            <SidebarFooter onNavigate={() => setDrawer(false)} />
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>

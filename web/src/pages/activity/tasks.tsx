@@ -41,13 +41,13 @@ export function TasksPanel() {
   const [status, setStatus] = useState("all");
   const [kind, setKind] = useState("all");
   const [open, setOpen] = useState<Task | null>(null);
-  const q = useTasks({ status: status === "all" ? undefined : status, kind: kind === "all" ? undefined : kind, limit: 200 });
-  const all = useTasks({ limit: 200 });
-  const kinds = [...new Set((all.data ?? []).map((t) => t.kind))].sort();
-  const tasks = q.data ?? [];
+  const q = useTasks({ limit: 200 });
+  const allTasks = q.data ?? [];
+  const kinds = [...new Set(allTasks.map((t) => t.kind))].sort();
+  const tasks = allTasks.filter((t) => (status === "all" || t.status === status) && (kind === "all" || t.kind === kind));
 
   // keep the open dialog's task fresh from the list
-  const current = open ? (all.data?.find((t) => t.id === open.id) ?? open) : null;
+  const current = open ? (allTasks.find((t) => t.id === open.id) ?? open) : null;
 
   return (
     <div className="space-y-3">
@@ -74,8 +74,8 @@ export function TasksPanel() {
         ) : q.error ? (
           <Empty title="Couldn't load tasks">{errorMessage(q.error)}</Empty>
         ) : tasks.length === 0 ? (
-          <Empty icon={<ListChecks />} title="No tasks yet">
-            Installs, downloads and other long jobs show up here with their progress and logs.
+          <Empty icon={<ListChecks />} title={allTasks.length === 0 ? "No tasks yet" : "No matching tasks"}>
+            {allTasks.length === 0 ? "Installs, downloads, and jobs appear here." : "Try clearing the status or kind filter."}
           </Empty>
         ) : (
           <Table>
@@ -92,7 +92,14 @@ export function TasksPanel() {
               {tasks.map((t) => (
                 <tr key={t.id} className="cursor-pointer" onClick={() => setOpen(t)}>
                   <td className="max-w-[16rem]">
-                    <button className="block max-w-full truncate text-left font-medium hover:underline" onClick={() => setOpen(t)}>
+                    <button
+                      type="button"
+                      className="block max-w-full truncate text-left font-medium hover:underline"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setOpen(t);
+                      }}
+                    >
                       {t.title}
                     </button>
                     <div className="truncate text-xs text-muted">
@@ -197,7 +204,7 @@ function TaskDialog({ task }: { task: Task }) {
           <Confirm
             trigger={<Button variant="danger">Cancel task</Button>}
             title="Cancel this task?"
-            description="Work done so far may be thrown away. You can start it again later."
+            description="In-progress work may be discarded."
             confirmLabel="Cancel task"
             danger
             onConfirm={() => cancel.mutateAsync()}

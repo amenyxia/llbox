@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Activity, Boxes, Cpu, Download, Gauge, ListChecks, MemoryStick, Play, Server, Store,
+  Activity, Boxes, Cpu, Download, ExternalLink, Gauge, Layers, ListChecks, MemoryStick, Play, RotateCw, Server, Square, Store,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
@@ -11,7 +11,7 @@ import { useComputers } from "@/lib/managed";
 import { usePref } from "@/lib/prefs";
 import { Select } from "@/components/ui/select";
 import { isLive, useHardware, useInstances, useInstalls, useModels, useScheduler, useSystem, useTasks, useTelemetry } from "@/lib/queries";
-import type { Hardware, Instance, SchedulerState, Stat } from "@/lib/types";
+import type { Hardware, Install, Instance, SchedulerState, Stat } from "@/lib/types";
 import { formatBytes, formatDuration, formatNumber, timeAgo } from "@/lib/utils";
 import { Badge, StatusDot } from "@/components/ui/badge";
 import { Button, buttonClass } from "@/components/ui/button";
@@ -20,6 +20,7 @@ import { Confirm } from "@/components/ui/dialog";
 import { Empty, Progress, Skeleton, Stat as StatBox } from "@/components/ui/misc";
 import { RestoreNotice } from "@/components/restore-notice";
 import { PanelView, type PanelDef } from "@/pages/engines/panels";
+import { InstallStatus, instanceTone, mountUrl, useGateway, useRoutes, useServiceActions } from "@/pages/engines/shared";
 import { TelemetryStrip } from "./telemetry-strip";
 
 function resourceLabel(name: string, hw?: Hardware): string {
@@ -42,7 +43,6 @@ function MemoryCard({ s, hw }: { s: SchedulerState; hw?: Hardware }) {
       <CardHeader
         icon={<MemoryStick />}
         title="Scheduler budget"
-        description="Estimated memory claims llbox uses when deciding which models fit together."
       />
       <CardBody className="space-y-4">
         {names.length === 0 ? (
@@ -114,7 +114,6 @@ function RunningCard({ instances }: { instances: Instance[] }) {
       <CardHeader
         icon={<Play />}
         title="Active workloads"
-        description="Loaded models and apps ready to answer requests."
         actions={
           <Link to="/models" className={buttonClass("ghost", "sm")}>
             All models
@@ -123,7 +122,7 @@ function RunningCard({ instances }: { instances: Instance[] }) {
       />
       <CardBody>
         {instances.length === 0 ? (
-          <p className="text-[13px] text-muted">Nothing is loaded right now. Models start on demand when called, or load one from Models.</p>
+          <p className="text-[13px] text-muted">Nothing loaded.</p>
         ) : (
           <ul className="divide-y divide-line">
             {instances.map((x) => (
@@ -140,7 +139,7 @@ function RunningCard({ instances }: { instances: Instance[] }) {
                   <Confirm
                     trigger={<Button size="sm" variant="outline">Unload</Button>}
                     title={`Unload ${x.model?.id ?? x.install_id}?`}
-                    description="It stops answering requests and frees its memory. It loads again the next time it is requested."
+                    description="Stops the instance and frees its memory."
                     confirmLabel="Unload"
                     onConfirm={() => stop.mutateAsync(x.id)}
                   />
@@ -149,6 +148,103 @@ function RunningCard({ instances }: { instances: Instance[] }) {
             ))}
           </ul>
         )}
+      </CardBody>
+    </Card>
+  );
+}
+
+function ServicesCard({ installs, instances }: { installs: Install[]; instances: Instance[] }) {
+  const canLoad = useCan("models.load");
+  const canModels = useCan("models.read");
+  const routes = useRoutes(canModels);
+  const gw = useGateway();
+  const { start, restart, stop } = useServiceActions();
+  const services = installs.filter((i) => i.kind === "service");
+  if (services.length === 0) return null;
+
+  return (
+    <Card>
+      <CardHeader
+        icon={<Layers />}
+        title="Services"
+        actions={
+          <Link to="/engines" className={buttonClass("ghost", "sm")}>
+            All engines
+          </Link>
+        }
+      />
+      <CardBody>
+        <ul className="divide-y divide-line">
+          {services.map((s) => {
+            const insts = instances.filter((x) => x.install_id === s.id);
+            const live = insts.filter(isLive);
+            const ready = s.status === "ready";
+            const mounts = (routes.data?.mounts ?? []).filter((m) => m.install === s.id);
+            const openUrl = mounts.map((m) => mountUrl(m, gw)).find(Boolean) ?? null;
+            const firstLive = live[0];
+            const st = firstLive ? instanceTone(firstLive) : null;
+            const dotTone = st ? st.tone : s.status === "failed" ? "bad" : s.status === "installing" || s.status === "updating" ? "accent" : "neutral";
+            return (
+              <li key={s.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5 first:pt-0 last:pb-0">
+                <StatusDot tone={dotTone} pulse={firstLive?.state === "starting" || s.status === "installing" || s.status === "updating"} />
+                <div className="min-w-0 flex-1 basis-36">
+                  <Link to="/engines/$id" params={{ id: s.id }} className="block truncate text-[13.5px] font-medium hover:text-accent">
+                    {s.name}
+                  </Link>
+                  <div className="flex items-center gap-1.5 text-xs text-muted">
+                    {ready ? (
+                      <>
+                        <span>{st ? st.label : "Stopped"}</span>
+                        {firstLive?.port ? <span className="font-mono tabular">· :{firstLive.port}</span> : null}
+                      </>
+                    ) : (
+                      <InstallStatus status={s.status} />
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {ready && canLoad ? (
+                    live.length > 0 ? (
+                      <>
+                        {openUrl ? (
+                          <a href={openUrl} target="_blank" rel="noopener noreferrer" className={buttonClass("primary", "sm")}>
+                            <ExternalLink /> Open
+                          </a>
+                        ) : null}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          loading={restart.isPending}
+                          disabled={stop.isPending}
+                          onClick={() => live.forEach((x) => restart.mutate(x.id))}
+                        >
+                          <RotateCw /> Restart
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          loading={stop.isPending}
+                          disabled={restart.isPending}
+                          onClick={() => live.forEach((x) => stop.mutate(x.id))}
+                        >
+                          <Square /> Stop
+                        </Button>
+                      </>
+                    ) : (
+                      <Button size="sm" variant="primary" loading={start.isPending && start.variables === s.id} onClick={() => start.mutate(s.id)}>
+                        <Play /> Start
+                      </Button>
+                    )
+                  ) : live.length > 0 && openUrl ? (
+                    <a href={openUrl} target="_blank" rel="noopener noreferrer" className={buttonClass("primary", "sm")}>
+                      <ExternalLink /> Open
+                    </a>
+                  ) : null}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
       </CardBody>
     </Card>
   );
@@ -179,7 +275,7 @@ function GroupSpeedCard() {
       <CardHeader
         icon={<Gauge />}
         title="Model throughput"
-        description="24-hour averages across your computers."
+        description="24-hour averages."
         actions={
           <div className="w-44 sm:w-52">
             <Select aria-label="Filter throughput by computer" value={computer} onChange={setComputer} options={options} />
@@ -188,7 +284,7 @@ function GroupSpeedCard() {
       />
       <CardBody>
         {rows.length === 0 ? (
-          <p className="text-[13px] text-muted">No completed requests recorded for this selection in the last 24 hours.</p>
+          <p className="text-[13px] text-muted">No completed requests in the last 24 hours.</p>
         ) : (
           <div className="grid gap-3 sm:grid-cols-2">
             {rows.map((t) => (
@@ -228,7 +324,7 @@ function LocalSpeedCard() {
   if (rows.length === 0) return null;
   return (
     <Card>
-      <CardHeader icon={<Gauge />} title="Model throughput" description="Averages from recent requests on this machine." />
+      <CardHeader icon={<Gauge />} title="Model throughput" description="Recent averages." />
       <CardBody>
         <div className="grid gap-3 sm:grid-cols-2">
           {rows.map((t) => (
@@ -259,7 +355,6 @@ function TasksCard() {
       <CardHeader
         icon={<ListChecks />}
         title="Running jobs"
-        description="Downloads, builds, and updates."
         actions={
           <Link to="/activity" className="text-[12.5px] font-medium text-accent hover:underline">
             All activity
@@ -340,7 +435,14 @@ function PinnedPanels() {
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {panels.map((p) => (
           <Card key={`${p.install}/${p.panel.id}`} className={p.panel.size === "full" ? "md:col-span-2 xl:col-span-3" : p.panel.size === "wide" ? "xl:col-span-2" : ""}>
-            <CardHeader title={p.panel.title} description={p.install} />
+            <CardHeader
+              title={p.panel.title}
+              description={
+                <Link to="/engines/$id" params={{ id: p.install }} className="hover:text-accent hover:underline">
+                  {p.install}
+                </Link>
+              }
+            />
             <CardBody>
               <PanelView install={p.install} panel={p.panel} />
             </CardBody>
@@ -354,16 +456,16 @@ function PinnedPanels() {
 function GetStarted({ hasEngine, hasModel }: { hasEngine: boolean; hasModel: boolean }) {
   const { can } = useMe();
   const steps = [
-    { to: "/engines", icon: <Cpu />, title: "Install an engine", text: "Pick llama.cpp, vLLM, SGLang, MLX, or ComfyUI and llbox builds or fetches it.", cap: "installs.manage", done: hasEngine },
-    { to: "/files", icon: <Download />, title: "Download a model", text: "Search Hugging Face, pick a quantization that fits your VRAM, and download.", cap: "files.manage", done: hasModel },
-    { to: "/models", icon: <Play />, title: "Load and test", text: "Configure parameters, load the model, and benchmark its speed.", cap: "models.load", done: false },
-    { to: "/catalog", icon: <Store />, title: "Browse the catalog", text: "One-click recipes for inference runners and AI web apps.", cap: "installs.read", done: false },
+    { to: "/engines", icon: <Cpu />, title: "Install an engine", text: "Build or fetch llama.cpp, vLLM, SGLang, MLX, or ComfyUI.", cap: "installs.manage", done: hasEngine },
+    { to: "/files", icon: <Download />, title: "Download a model", text: "Search Hugging Face and download GGUF files.", cap: "files.manage", done: hasModel },
+    { to: "/models", icon: <Play />, title: "Load and test", text: "Configure parameters, load, and benchmark.", cap: "models.load", done: false },
+    { to: "/catalog", icon: <Store />, title: "Browse the catalog", text: "Recipes for runners and AI web apps.", cap: "installs.read", done: false },
   ].filter((s) => can(s.cap));
 
   if (steps.length === 0) return null;
   return (
     <Card>
-      <CardHeader title="Get started" description="Set up your first engine and model on this node." />
+      <CardHeader title="Get started" />
       <CardBody>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           {steps.map((s) => (
@@ -455,6 +557,7 @@ export function HomePage() {
 
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
         <div className="space-y-4">
+          {canInstalls ? <ServicesCard installs={installs.data ?? []} instances={instances.data ?? []} /> : null}
           {canModels ? <RunningCard instances={live} /> : null}
           {canModels ? <SpeedCard /> : null}
         </div>

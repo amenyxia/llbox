@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, ArrowRight, Check, ChevronDown } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage } from "@/lib/api";
 import { useHardware, useInstalls } from "@/lib/queries";
+import { useDebounced } from "@/lib/use-debounced";
 import { cn } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
@@ -50,15 +51,6 @@ type Preview = {
 
 /** What to install: a built-in recipe id, a recipe from a remote catalog, one of your shared recipes (library), or imported YAML (with the bundle it came in, if any). */
 export type RecipeRef = { recipeId?: string; source?: string; catalog?: string; library?: string; bundle?: Bundle };
-
-function useDebounced<T>(v: T, ms: number): T {
-  const [d, setD] = useState(v);
-  useEffect(() => {
-    const t = setTimeout(() => setD(v), ms);
-    return () => clearTimeout(t);
-  }, [v, ms]);
-  return d;
-}
 
 const idOk = /^[a-z0-9][a-z0-9._-]*$/;
 
