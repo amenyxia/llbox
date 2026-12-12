@@ -1,1 +1,0 @@
-import{n as e}from"./rolldown-runtime-Dl_DZoUm.js";import{b as t}from"./tanstack-Ch1OGIrt.js";var n=e(t(),1);function r(e,t,r){let[i,a]=(0,n.useState)(e);return(0,n.useEffect)(()=>{let n=setTimeout(()=>a(e),t);return()=>clearTimeout(n)},[r??e,t]),i}export{r as t};
