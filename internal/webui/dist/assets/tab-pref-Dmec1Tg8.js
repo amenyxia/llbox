@@ -1,0 +1,1 @@
+import{pt as e}from"./index-NCMy_K9v.js";function t(t,n,r){let[i,a]=e(`tab.${t}`,n);return[r.includes(i)?i:n,a]}export{t};
