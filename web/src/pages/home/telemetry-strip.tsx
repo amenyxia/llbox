@@ -380,15 +380,16 @@ function GpuTile({
   );
 }
 
-function CpuTile({ tel, hw, points, cellPad }: { tel: Telemetry; hw?: Hardware; points: number[]; cellPad: string }) {
+function ramBarColor(frac: number): string {
+  if (frac >= 0.92) return "bg-bad";
+  if (frac >= 0.8) return "bg-warn";
+  return "bg-metric-ram";
+}
+
+function HostTile({ tel, hw, points, cellPad }: { tel: Telemetry; hw?: Hardware; points: number[]; cellPad: string }) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const cpuPct = tel.cpu.percent;
-  const cpuFrac =
-    cpuPct != null
-      ? cpuPct / 100
-      : tel.cpu.load_1 != null && tel.cpu.cores > 0
-        ? Math.min(1, tel.cpu.load_1 / tel.cpu.cores)
-        : 0;
+  const memFrac = tel.memory.total_bytes > 0 ? tel.memory.used_bytes / tel.memory.total_bytes : 0;
 
   const hoverVal = hoverIdx != null ? points[hoverIdx] : undefined;
   const readoutValue =
@@ -411,79 +412,42 @@ function CpuTile({ tel, hw, points, cellPad }: { tel: Telemetry; hw?: Hardware; 
     <div className={cn("space-y-2.5", cellPad)}>
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <div className="truncate text-[13px] font-semibold">Processor</div>
-          <div className="mt-0.5 truncate text-[11.5px] text-muted">
-            {hw?.cpu.model ? hw.cpu.model : `${tel.cpu.cores} logical cores`}
+          <div className="truncate text-[13px] font-semibold" title={hw?.cpu.model || "Processor"}>
+            {hw?.cpu.model ? hw.cpu.model : "Processor"}
+          </div>
+          <div className="mt-0.5 text-[11.5px] text-muted tabular">
+            {tel.memory.total_bytes > 0
+              ? `RAM ${formatBytes(tel.memory.used_bytes)} / ${formatBytes(tel.memory.total_bytes)}`
+              : hw?.ram
+                ? `RAM ${formatBytes(hw.ram)}`
+                : `${tel.cpu.cores} logical cores`}
           </div>
         </div>
         <TileReadout value={readoutValue} unit={readoutUnit} label={readoutLabel} />
       </div>
-      <MetricBar value={cpuFrac} barClass="bg-metric-cpu" label="CPU utilization" />
+      <MetricBar value={memFrac} barClass={ramBarColor(memFrac)} label="System memory" />
       <Sparkline
         points={points}
         colorClass="text-metric-cpu"
         hoverIdx={hoverIdx}
         onHoverChange={setHoverIdx}
       />
-      <div className="flex items-center justify-between gap-2 font-mono text-[11.5px] text-muted tabular">
-        <span>{hw?.cpu.threads ?? tel.cpu.cores} threads</span>
-        <span className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-[11.5px] text-muted tabular">
+        <span className="flex items-center gap-2.5">
+          <span>{hw?.cpu.threads ?? tel.cpu.cores} threads</span>
           {tel.cpu.max_core_percent != null ? (
             <span className="text-faint" title="Peak single-core CPU usage">
               peak {Math.round(tel.cpu.max_core_percent)}%
             </span>
           ) : null}
-          {tel.cpu.load_1 != null ? <span>1m avg {tel.cpu.load_1.toFixed(2)}</span> : null}
+          {tel.cpu.load_1 != null ? <span>1m {tel.cpu.load_1.toFixed(2)}</span> : null}
         </span>
+        {tel.memory.total_bytes > 0 ? (
+          <span className="text-faint">
+            {formatBytes(Math.max(0, tel.memory.total_bytes - tel.memory.used_bytes))} free
+          </span>
+        ) : null}
       </div>
-    </div>
-  );
-}
-
-function RamTile({ tel, hw, points, cellPad }: { tel: Telemetry; hw?: Hardware; points: number[]; cellPad: string }) {
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const memFrac = tel.memory.total_bytes > 0 ? tel.memory.used_bytes / tel.memory.total_bytes : 0;
-
-  const hoverVal = hoverIdx != null ? points[hoverIdx] : undefined;
-  const readoutValue =
-    hoverVal != null
-      ? `${Math.round(hoverVal)}`
-      : tel.memory.total_bytes > 0
-        ? `${Math.round(tel.memory.percent)}`
-        : "—";
-  const readoutUnit = hoverVal != null || tel.memory.total_bytes > 0 ? "%" : undefined;
-  const readoutLabel =
-    hoverIdx != null && hoverVal != null
-      ? `RAM · ${sampleAgoLabel(points.length, hoverIdx)}`
-      : "RAM used";
-
-  return (
-    <div className={cn("space-y-2.5", cellPad)}>
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="text-[13px] font-semibold">System memory</div>
-          <div className="mt-0.5 text-[11.5px] text-muted tabular">
-            {tel.memory.total_bytes > 0
-              ? `${formatBytes(tel.memory.used_bytes)} / ${formatBytes(tel.memory.total_bytes)}`
-              : hw?.ram
-                ? formatBytes(hw.ram)
-                : "Unavailable"}
-          </div>
-        </div>
-        <TileReadout value={readoutValue} unit={readoutUnit} label={readoutLabel} />
-      </div>
-      <MetricBar value={memFrac} barClass="bg-metric-ram" label="System memory" />
-      <Sparkline
-        points={points}
-        colorClass="text-metric-ram"
-        hoverIdx={hoverIdx}
-        onHoverChange={setHoverIdx}
-      />
-      {tel.memory.total_bytes > 0 ? (
-        <div className="font-mono text-[11.5px] text-muted tabular">
-          {formatBytes(Math.max(0, tel.memory.total_bytes - tel.memory.used_bytes))} available
-        </div>
-      ) : null}
     </div>
   );
 }
@@ -529,16 +493,16 @@ export function TelemetryStrip({
   const cpuPoints = serverHistory
     ? extractSeries(serverHistory, (pt) => pt.cpu)
     : (historyStore.get(`${nodeKey}:cpu`) ?? []);
-  const ramPoints = serverHistory
-    ? extractSeries(serverHistory, (pt) => (tel.memory.total_bytes > 0 ? pt.ram : undefined))
-    : (historyStore.get(`${nodeKey}:ram`) ?? []);
 
   const hasProcs = tel.top_gpu.length > 0 || tel.top_cpu.length > 0 || tel.top_memory.length > 0;
+  const totalTiles = tel.gpus.length + 1;
 
   const cellPad =
-    tel.gpus.length >= 2
+    totalTiles >= 3
       ? "py-3 first:pt-0 last:pb-0 md:py-0 md:px-5 md:first:pl-0 md:last:pr-0"
-      : "py-3 first:pt-0 last:pb-0 sm:py-0 sm:px-5 sm:first:pl-0 sm:last:pr-0";
+      : totalTiles === 2
+        ? "py-3 first:pt-0 last:pb-0 sm:py-0 sm:px-5 sm:first:pl-0 sm:last:pr-0"
+        : "";
 
   return (
     <section aria-label="Live machine telemetry" className="border-y border-line py-5">
@@ -572,11 +536,13 @@ export function TelemetryStrip({
       <div
         className={cn(
           "grid divide-y divide-line",
-          tel.gpus.length >= 2
+          totalTiles >= 4
             ? "md:grid-cols-4 md:divide-x md:divide-y-0"
-            : tel.gpus.length === 1
-              ? "sm:grid-cols-3 sm:divide-x sm:divide-y-0"
-              : "sm:grid-cols-2 sm:divide-x sm:divide-y-0",
+            : totalTiles === 3
+              ? "md:grid-cols-3 md:divide-x md:divide-y-0"
+              : totalTiles === 2
+                ? "sm:grid-cols-2 sm:divide-x sm:divide-y-0"
+                : "",
         )}
       >
         {tel.gpus.map((g) => (
@@ -595,18 +561,7 @@ export function TelemetryStrip({
             cellPad={cellPad}
           />
         ))}
-        <CpuTile
-          tel={tel}
-          hw={hw}
-          points={cpuPoints}
-          cellPad={cellPad}
-        />
-        <RamTile
-          tel={tel}
-          hw={hw}
-          points={ramPoints}
-          cellPad={cellPad}
-        />
+        <HostTile tel={tel} hw={hw} points={cpuPoints} cellPad={cellPad} />
       </div>
 
       {showProcs && hasProcs ? (
