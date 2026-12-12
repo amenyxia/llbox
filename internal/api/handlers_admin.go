@@ -408,3 +408,30 @@ func (a *API) revokeKey(w http.ResponseWriter, r *http.Request, p *auth.Principa
 	httpx.SetSummary(r, "revoked key "+k.Name)
 	w.WriteHeader(http.StatusNoContent)
 }
+
+func (a *API) getKeyPrefix(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	httpx.WriteJSON(w, http.StatusOK, map[string]string{
+		"prefix":  a.d.Auth.KeyPrefix(r.Context()),
+		"default": auth.DefaultKeyPrefix,
+	})
+}
+
+func (a *API) setKeyPrefix(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	var in struct {
+		Prefix string `json:"prefix"`
+	}
+	if httpx.DecodeJSON(w, r, &in, maxBody) != nil {
+		return
+	}
+	if err := a.d.Auth.SetKeyPrefix(r.Context(), in.Prefix); err != nil {
+		a.writeAuthErr(w, err)
+		return
+	}
+	pfx := a.d.Auth.KeyPrefix(r.Context())
+	httpx.SetSummary(r, "set API key prefix to "+pfx)
+	a.d.Events.Publish("settings.key_prefix", map[string]string{"prefix": pfx})
+	httpx.WriteJSON(w, http.StatusOK, map[string]string{
+		"prefix":  pfx,
+		"default": auth.DefaultKeyPrefix,
+	})
+}

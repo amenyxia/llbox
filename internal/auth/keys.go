@@ -101,13 +101,68 @@ type KeyPatch struct {
 }
 
 const (
-	keyPrefix = "llb_"
+	// DefaultKeyPrefix is the default prefix for minted API keys when no
+	// custom prefix is configured in settings.
+	DefaultKeyPrefix = "llb_"
+	keyPrefix        = DefaultKeyPrefix
+	keyPrefixSetting = "key_prefix"
 
 	// Bounds on grant lists, so a key can't carry megabytes of patterns.
 	maxGrantEntries  = 64
 	maxGrantEntryLen = 128
 	maxAllowCIDRs    = 64
 )
+
+// ValidateKeyPrefix checks that p is a valid API key prefix: 2–16 ASCII
+// characters, starting with a letter or digit, containing only letters,
+// digits, '-' or '_', and ending with '_' or '-'.
+func ValidateKeyPrefix(p string) error {
+	if len(p) < 2 || len(p) > 16 {
+		return &ValidationError{"prefix", "must be 2-16 characters"}
+	}
+	last := p[len(p)-1]
+	if last != '_' && last != '-' {
+		return &ValidationError{"prefix", "must end with '_' or '-'"}
+	}
+	for i := 0; i < len(p); i++ {
+		c := p[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if i == 0 && !isAlphaNum {
+			return &ValidationError{"prefix", "must start with a letter or digit"}
+		}
+		if !isAlphaNum && c != '_' && c != '-' {
+			return &ValidationError{"prefix", "may only contain letters, digits, '_' and '-'"}
+		}
+	}
+	return nil
+}
+
+// KeyPrefix returns the configured API key prefix (defaulting to "llb_").
+func (s *Service) KeyPrefix(ctx context.Context) string {
+	var v string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, keyPrefixSetting).Scan(&v)
+	if err == nil && ValidateKeyPrefix(v) == nil {
+		return v
+	}
+	return DefaultKeyPrefix
+}
+
+// SetKeyPrefix sets the prefix used when minting new API keys. Passing ""
+// resets it to DefaultKeyPrefix. Existing keys with the default prefix keep
+// working.
+func (s *Service) SetKeyPrefix(ctx context.Context, prefix string) error {
+	prefix = strings.TrimSpace(prefix)
+	if prefix == "" {
+		prefix = DefaultKeyPrefix
+	}
+	if err := ValidateKeyPrefix(prefix); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		keyPrefixSetting, prefix)
+	return err
+}
 
 func normGrants(g Grants) Grants {
 	if g.ChooseComputer == nil {
@@ -290,7 +345,7 @@ func validateKeyName(n string) error {
 
 const keyCols = `id, name, owner_id, grants, allow_cidrs, expires_at, created_at, last_used_at, last_used_ip, revoked_at, secret_hint`
 
-func scanKey(r rowScanner) (*APIKey, error) {
+func scanKey(r rowScanner, prefix string) (*APIKey, error) {
 	var (
 		k            APIKey
 		g, c, hint   string
@@ -310,7 +365,10 @@ func scanKey(r rowScanner) (*APIKey, error) {
 	if k.AllowCIDRs == nil {
 		k.AllowCIDRs = []string{}
 	}
-	k.Prefix = keyPrefix + k.ID + "_" + hint + "…"
+	if prefix == "" {
+		prefix = DefaultKeyPrefix
+	}
+	k.Prefix = prefix + k.ID + "_" + hint + "…"
 	k.ExpiresAt, k.CreatedAt, k.LastUsedAt, k.RevokedAt = msPtr(exp), msToTime(created), msPtr(lu), msPtr(rev)
 	return &k, nil
 }
@@ -356,15 +414,17 @@ func (s *Service) CreateKey(ctx context.Context, creator *Principal, k NewKey) (
 		return "", nil, err
 	}
 	s.changed("key", id)
+	pfx := s.KeyPrefix(ctx)
 	key, err := s.GetKey(ctx, id)
 	if err != nil {
 		return "", nil, err
 	}
-	return keyPrefix + id + "_" + secret, key, nil
+	return pfx + id + "_" + secret, key, nil
 }
 
 // ListKeys lists keys of ownerID, or all keys when ownerID is "".
 func (s *Service) ListKeys(ctx context.Context, ownerID string) ([]APIKey, error) {
+	pfx := s.KeyPrefix(ctx)
 	q, args := `SELECT `+keyCols+` FROM api_keys`, []any{}
 	if ownerID != "" {
 		q += ` WHERE owner_id = ?`
@@ -377,7 +437,7 @@ func (s *Service) ListKeys(ctx context.Context, ownerID string) ([]APIKey, error
 	defer rows.Close()
 	out := []APIKey{}
 	for rows.Next() {
-		k, err := scanKey(rows)
+		k, err := scanKey(rows, pfx)
 		if err != nil {
 			return nil, err
 		}
@@ -388,7 +448,8 @@ func (s *Service) ListKeys(ctx context.Context, ownerID string) ([]APIKey, error
 
 // GetKey returns one key or ErrNotFound.
 func (s *Service) GetKey(ctx context.Context, id string) (*APIKey, error) {
-	k, err := scanKey(s.db.QueryRowContext(ctx, `SELECT `+keyCols+` FROM api_keys WHERE id = ?`, id))
+	pfx := s.KeyPrefix(ctx)
+	k, err := scanKey(s.db.QueryRowContext(ctx, `SELECT `+keyCols+` FROM api_keys WHERE id = ?`, id), pfx)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -502,7 +563,11 @@ func (s *Service) ResolveKey(ctx context.Context, presented, ip string) (*Princi
 		s.lim.Fail(limKey)
 		return nil, ErrInvalidCredentials
 	}
-	rest, ok := strings.CutPrefix(presented, keyPrefix)
+	pfx := s.KeyPrefix(ctx)
+	rest, ok := strings.CutPrefix(presented, pfx)
+	if !ok && pfx != DefaultKeyPrefix {
+		rest, ok = strings.CutPrefix(presented, DefaultKeyPrefix)
+	}
 	if !ok {
 		return fail()
 	}

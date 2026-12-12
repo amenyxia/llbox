@@ -58,15 +58,30 @@ function gatewayBase(listen: string | undefined): string {
 export function KeysPanel() {
   const { me } = useMe();
   const admin = useCan("keys.admin");
+  const canManageSettings = useCan("settings.manage");
   const limitsOn = useFeature("limits");
   const [all, setAll] = useState(false);
   const [detail, setDetail] = useState<ApiKey | null>(null);
   const [editing, setEditing] = useState<ApiKey | null>(null);
   const [created, setCreated] = useState<{ key: ApiKey; secret: string } | null>(null);
+  const [prefixDraft, setPrefixDraft] = useState<string | null>(null);
   const qc = useQueryClient();
   const q = useQuery({
     queryKey: ["keys", all],
     queryFn: async () => (await api.get<{ keys: ApiKey[] }>("/keys", all ? { all: 1 } : undefined)).keys,
+  });
+  const prefixQ = useQuery({
+    queryKey: ["keys", "prefix"],
+    queryFn: () => api.get<{ prefix: string; default: string }>("/keys/prefix"),
+  });
+  const savePrefix = useMutation({
+    mutationFn: (prefix: string) => api.put<{ prefix: string }>("/keys/prefix", { prefix }),
+    onSuccess: (res) => {
+      toast.success(`Key prefix set to ${res.prefix}`);
+      setPrefixDraft(null);
+      qc.invalidateQueries({ queryKey: ["keys"] });
+    },
+    onError: (e) => toast.error(errorMessage(e)),
   });
   const revoke = useMutation({
     mutationFn: (id: string) => api.del(`/keys/${seg(id)}`),
@@ -78,6 +93,9 @@ export function KeysPanel() {
   });
   const keys = q.data ?? [];
   const mine = (k: ApiKey) => k.owner_id === me.account?.id;
+  const savedPrefix = prefixQ.data?.prefix ?? "llb_";
+  const prefixValue = prefixDraft ?? savedPrefix;
+  const prefixDirty = prefixDraft !== null && prefixDraft.trim() !== savedPrefix;
 
   return (
     <div className="space-y-3">
@@ -85,6 +103,32 @@ export function KeysPanel() {
         <p className="min-w-0 basis-full text-[13px] text-muted lg:basis-0 lg:flex-1">
           An API key is a password for programs and apps — chat tools, scripts, coding assistants — so they can use your models without your own login.
         </p>
+        {canManageSettings ? (
+          <form
+            className="flex items-center gap-1.5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              savePrefix.mutate(prefixValue.trim());
+            }}
+          >
+            <label htmlFor="key-prefix-input" className="text-[12.5px] text-muted">
+              Prefix
+            </label>
+            <Input
+              id="key-prefix-input"
+              value={prefixValue}
+              onChange={(e) => setPrefixDraft(e.target.value)}
+              placeholder="llb_"
+              className="h-8 w-24 font-mono text-xs"
+              aria-label="API key prefix"
+            />
+            {prefixDirty ? (
+              <Button size="sm" type="submit" disabled={savePrefix.isPending}>
+                Save
+              </Button>
+            ) : null}
+          </form>
+        ) : null}
         {admin ? (
           <label className="flex items-center gap-2 text-[13px]">
             <Switch checked={all} onChange={setAll} label="Show everyone's keys" /> Everyone's keys

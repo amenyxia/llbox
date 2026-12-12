@@ -91,3 +91,54 @@ func TestKeyActorCannotEscalateScopeOrLimits(t *testing.T) {
 		t.Fatalf("expected ErrForbidden when delegated keys.admin edits higher-cap key, got %v", err)
 	}
 }
+
+func TestCustomKeyPrefixAndDefaultCompatibility(t *testing.T) {
+	s, _ := newTestService(t)
+	ctx := context.Background()
+	owner, err := s.CreateAccount(ctx, "alice", "correct horse battery", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerCaps, _ := s.RoleCaps(ctx, "owner")
+	ownerP := &Principal{Kind: "account", AccountID: owner.ID, Username: owner.Username, Role: owner.Role, Caps: ownerCaps}
+
+	// Default prefix is llb_
+	if got := s.KeyPrefix(ctx); got != DefaultKeyPrefix {
+		t.Fatalf("default prefix = %q, want %q", got, DefaultKeyPrefix)
+	}
+	llbSecret, _, err := s.CreateKey(ctx, ownerP, NewKey{Name: "default-key", Grants: Grants{Models: []string{"*"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(llbSecret) < 5 || llbSecret[:4] != "llb_" {
+		t.Fatalf("expected llb_ prefix, got %q", llbSecret)
+	}
+
+	// Invalid prefixes are rejected.
+	for _, bad := range []string{"a", "ame", "_bad_", "has space_", "waytoolongprefix_123"} {
+		if err := s.SetKeyPrefix(ctx, bad); err == nil {
+			t.Fatalf("expected validation error for prefix %q", bad)
+		}
+	}
+
+	// Valid custom prefix works for new keys AND keeps default llb_ keys working.
+	if err := s.SetKeyPrefix(ctx, "ame_"); err != nil {
+		t.Fatal(err)
+	}
+	ameSecret, ameKey, err := s.CreateKey(ctx, ownerP, NewKey{Name: "custom-key", Grants: Grants{Models: []string{"*"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ameSecret) < 5 || ameSecret[:4] != "ame_" {
+		t.Fatalf("expected ame_ prefix, got %q", ameSecret)
+	}
+	if len(ameKey.Prefix) < 5 || ameKey.Prefix[:4] != "ame_" {
+		t.Fatalf("expected display prefix ame_, got %q", ameKey.Prefix)
+	}
+	if _, err := s.ResolveKey(ctx, ameSecret, "127.0.0.1"); err != nil {
+		t.Fatalf("resolve custom prefix key: %v", err)
+	}
+	if _, err := s.ResolveKey(ctx, llbSecret, "127.0.0.1"); err != nil {
+		t.Fatalf("resolve default prefix key after switch: %v", err)
+	}
+}

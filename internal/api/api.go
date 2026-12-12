@@ -458,6 +458,8 @@ func (a *API) routes() {
 	a.handle("POST /api/v2/keys", "keys.create", auth.KeysManage, a.createKey)
 	a.handle("PATCH /api/v2/keys/{id}", "keys.update", auth.KeysManage, a.updateKey)
 	a.handle("DELETE /api/v2/keys/{id}", "keys.revoke", auth.KeysManage, a.revokeKey)
+	a.handle("GET /api/v2/keys/prefix", "keys.prefix", auth.KeysManage, a.getKeyPrefix)
+	a.handle("PUT /api/v2/keys/prefix", "keys.prefix.set", auth.SettingsManage, a.setKeyPrefix)
 
 	// Activity & system
 	a.handle("GET /api/v2/history", "history.query", auth.HistoryRead, a.queryHistory)
