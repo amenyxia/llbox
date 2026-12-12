@@ -14,13 +14,22 @@ import (
 
 // Telemetry is a live snapshot of host resource utilization and top processes.
 type Telemetry struct {
-	SampledAt time.Time      `json:"sampled_at"`
-	CPU       CPUTelemetry   `json:"cpu"`
-	Memory    MemTelemetry   `json:"memory"`
-	GPUs      []GPUTelemetry `json:"gpus"`
-	TopCPU    []ProcSample   `json:"top_cpu"`
-	TopMemory []ProcSample   `json:"top_memory"`
-	TopGPU    []GPUProc      `json:"top_gpu"`
+	SampledAt time.Time        `json:"sampled_at"`
+	CPU       CPUTelemetry     `json:"cpu"`
+	Memory    MemTelemetry     `json:"memory"`
+	GPUs      []GPUTelemetry   `json:"gpus"`
+	TopCPU    []ProcSample     `json:"top_cpu"`
+	TopMemory []ProcSample     `json:"top_memory"`
+	TopGPU    []GPUProc        `json:"top_gpu"`
+	History   []TelemetryPoint `json:"history,omitempty"`
+}
+
+// TelemetryPoint is a compact historical sample stored in the in-memory ring buffer.
+type TelemetryPoint struct {
+	SampledAt string          `json:"sampled_at"`
+	CPU       *float64        `json:"cpu,omitempty"`
+	RAM       float64         `json:"ram"`
+	GPUs      map[int]float64 `json:"gpus,omitempty"` // gpu index -> util_percent (or vram % if util is nil)
 }
 
 type CPUTelemetry struct {
@@ -69,6 +78,8 @@ type cpuJiffies struct {
 	total uint64
 }
 
+const telemetryHistoryCap = 60
+
 // TelemetrySampler samples live host telemetry with a short TTL cache so
 // dashboard polling never hammers nvidia-smi or /proc.
 type TelemetrySampler struct {
@@ -77,6 +88,10 @@ type TelemetrySampler struct {
 	mu       sync.Mutex
 	cachedAt time.Time
 	cached   Telemetry
+
+	history [telemetryHistoryCap]TelemetryPoint
+	histPos int
+	histLen int
 
 	// Previous CPU jiffies for delta utilization calculation on Linux.
 	prevIdle  uint64
@@ -98,18 +113,93 @@ func (s *TelemetrySampler) Sample(ctx context.Context) Telemetry {
 	s.mu.Lock()
 	if !s.cachedAt.IsZero() && time.Since(s.cachedAt) < s.ttl {
 		out := s.cached
+		out.History = s.copyHistoryLocked()
 		s.mu.Unlock()
 		return out
 	}
 	s.mu.Unlock()
 
-	t := s.collect(ctx)
+	return s.record(s.collect(ctx))
+}
 
+func (s *TelemetrySampler) record(t Telemetry) Telemetry {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.cached = t
 	s.cachedAt = t.SampledAt
-	s.mu.Unlock()
+	s.appendHistoryLocked(makeTelemetryPoint(t))
+	t.History = s.copyHistoryLocked()
 	return t
+}
+
+func (s *TelemetrySampler) appendHistoryLocked(pt TelemetryPoint) {
+	s.history[s.histPos] = pt
+	s.histPos = (s.histPos + 1) % telemetryHistoryCap
+	if s.histLen < telemetryHistoryCap {
+		s.histLen++
+	}
+}
+
+func (s *TelemetrySampler) copyHistoryLocked() []TelemetryPoint {
+	if s.histLen == 0 {
+		return nil
+	}
+	out := make([]TelemetryPoint, s.histLen)
+	start := (s.histPos - s.histLen + telemetryHistoryCap) % telemetryHistoryCap
+	for i := 0; i < s.histLen; i++ {
+		pt := s.history[(start+i)%telemetryHistoryCap]
+		if pt.CPU != nil {
+			v := *pt.CPU
+			pt.CPU = &v
+		}
+		if pt.GPUs != nil {
+			gpus := make(map[int]float64, len(pt.GPUs))
+			for k, v := range pt.GPUs {
+				gpus[k] = v
+			}
+			pt.GPUs = gpus
+		}
+		out[i] = pt
+	}
+	return out
+}
+
+func makeTelemetryPoint(t Telemetry) TelemetryPoint {
+	pt := TelemetryPoint{
+		SampledAt: t.SampledAt.UTC().Format(time.RFC3339Nano),
+		RAM:       clampPercent(t.Memory.Percent),
+	}
+	if t.CPU.Percent != nil {
+		v := clampPercent(*t.CPU.Percent)
+		pt.CPU = &v
+	} else if t.CPU.Load1 != nil && t.CPU.Cores > 0 {
+		v := clampPercent((*t.CPU.Load1 / float64(t.CPU.Cores)) * 100.0)
+		pt.CPU = &v
+	}
+	if len(t.GPUs) > 0 {
+		gpus := make(map[int]float64, len(t.GPUs))
+		for _, g := range t.GPUs {
+			if g.UtilPercent != nil {
+				gpus[g.Index] = clampPercent(*g.UtilPercent)
+			} else if g.VRAMTotal > 0 {
+				gpus[g.Index] = clampPercent(float64(g.VRAMUsed) / float64(g.VRAMTotal) * 100.0)
+			} else {
+				gpus[g.Index] = 0
+			}
+		}
+		pt.GPUs = gpus
+	}
+	return pt
+}
+
+func clampPercent(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 100 {
+		return 100
+	}
+	return v
 }
 
 func (s *TelemetrySampler) collect(ctx context.Context) Telemetry {

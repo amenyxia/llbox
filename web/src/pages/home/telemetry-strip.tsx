@@ -1,7 +1,7 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { ChevronDown, ChevronUp, Flame, Zap } from "lucide-react";
 import { getTarget } from "@/lib/api";
-import type { GPUTelemetry, Hardware, Instance, Loaded, ProcSample, Telemetry } from "@/lib/types";
+import type { GPUTelemetry, Hardware, Instance, Loaded, ProcSample, Telemetry, TelemetryPoint } from "@/lib/types";
 import { cn, formatBytes } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 
@@ -11,13 +11,27 @@ const historyStore = new Map<string, number[]>();
 
 const SEG_CLASSES = ["bg-seg-1", "bg-seg-2", "bg-seg-3", "bg-seg-4", "bg-seg-5"] as const;
 
+function clampPct(value: number): number {
+  return Math.max(0, Math.min(100, value));
+}
+
 function pushSeries(key: string, value: number | null): number[] {
   const prev = historyStore.get(key) ?? [];
   if (value === null || Number.isNaN(value)) return prev;
-  const clamped = Math.max(0, Math.min(100, value));
-  const next = [...prev, clamped].slice(-MAX_POINTS);
+  const next = [...prev, clampPct(value)].slice(-MAX_POINTS);
   historyStore.set(key, next);
   return next;
+}
+
+function extractSeries(history: TelemetryPoint[], pick: (pt: TelemetryPoint) => number | undefined): number[] {
+  const out: number[] = [];
+  for (const pt of history) {
+    const v = pick(pt);
+    if (typeof v === "number" && !Number.isNaN(v)) {
+      out.push(clampPct(v));
+    }
+  }
+  return out.slice(-MAX_POINTS);
 }
 
 function vramBarColor(frac: number): string {
@@ -488,8 +502,10 @@ export function TelemetryStrip({
   const [showProcs, setShowProcs] = useState(false);
   const [, bump] = useState(0);
   const nodeKey = getTarget() || "local";
+  const serverHistory = tel.history && tel.history.length > 0 ? tel.history : null;
 
   useEffect(() => {
+    if (serverHistory) return;
     for (const g of tel.gpus) {
       const vramPct = g.vram_total_bytes > 0 ? (g.vram_used_bytes / g.vram_total_bytes) * 100 : 0;
       pushSeries(`${nodeKey}:gpu:${g.index}`, g.util_percent ?? vramPct);
@@ -497,13 +513,20 @@ export function TelemetryStrip({
     if (tel.cpu.percent != null) {
       pushSeries(`${nodeKey}:cpu`, tel.cpu.percent);
     } else if (tel.cpu.load_1 != null && tel.cpu.cores > 0) {
-      pushSeries(`${nodeKey}:cpu`, Math.min(100, (tel.cpu.load_1 / tel.cpu.cores) * 100));
+      pushSeries(`${nodeKey}:cpu`, (tel.cpu.load_1 / tel.cpu.cores) * 100);
     }
     if (tel.memory.total_bytes > 0) {
       pushSeries(`${nodeKey}:ram`, tel.memory.percent);
     }
     bump((n) => n + 1);
-  }, [tel.sampled_at, nodeKey, tel.gpus, tel.cpu.percent, tel.cpu.load_1, tel.cpu.cores, tel.memory.total_bytes, tel.memory.percent]);
+  }, [serverHistory, tel.sampled_at, nodeKey, tel.gpus, tel.cpu.percent, tel.cpu.load_1, tel.cpu.cores, tel.memory.total_bytes, tel.memory.percent]);
+
+  const cpuPoints = serverHistory
+    ? extractSeries(serverHistory, (pt) => pt.cpu)
+    : (historyStore.get(`${nodeKey}:cpu`) ?? []);
+  const ramPoints = serverHistory
+    ? extractSeries(serverHistory, (pt) => (tel.memory.total_bytes > 0 ? pt.ram : undefined))
+    : (historyStore.get(`${nodeKey}:ram`) ?? []);
 
   const hasProcs = tel.top_gpu.length > 0 || tel.top_cpu.length > 0 || tel.top_memory.length > 0;
 
@@ -556,7 +579,11 @@ export function TelemetryStrip({
             key={g.index}
             gpu={g}
             gpuCount={tel.gpus.length}
-            points={historyStore.get(`${nodeKey}:gpu:${g.index}`) ?? []}
+            points={
+              serverHistory
+                ? extractSeries(serverHistory, (pt) => pt.gpus?.[g.index])
+                : (historyStore.get(`${nodeKey}:gpu:${g.index}`) ?? [])
+            }
             loaded={loaded}
             instances={instances}
             topGpu={tel.top_gpu}
@@ -566,13 +593,13 @@ export function TelemetryStrip({
         <CpuTile
           tel={tel}
           hw={hw}
-          points={historyStore.get(`${nodeKey}:cpu`) ?? []}
+          points={cpuPoints}
           cellPad={cellPad}
         />
         <RamTile
           tel={tel}
           hw={hw}
-          points={historyStore.get(`${nodeKey}:ram`) ?? []}
+          points={ramPoints}
           cellPad={cellPad}
         />
       </div>

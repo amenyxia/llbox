@@ -95,6 +95,13 @@ export type TelemetryCPU = {
   cores: number;
 };
 
+export type TelemetryPoint = {
+  sampled_at: string;
+  cpu?: number;
+  ram: number;
+  gpus?: Record<number, number>;
+};
+
 export type Telemetry = {
   sampled_at: string;
   cpu: TelemetryCPU;
@@ -103,6 +110,7 @@ export type Telemetry = {
   top_cpu: ProcSample[];
   top_memory: ProcSample[];
   top_gpu: ProcSample[];
+  history?: TelemetryPoint[];
 };
 
 export type Task = {

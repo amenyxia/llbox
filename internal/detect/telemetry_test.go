@@ -17,9 +17,112 @@ func TestTelemetrySamplerCachesAndSamples(t *testing.T) {
 	if first.CPU.Cores <= 0 {
 		t.Fatalf("expected CPU cores > 0, got %d", first.CPU.Cores)
 	}
+	if len(first.History) != 1 {
+		t.Fatalf("expected 1 history point on first sample, got %d", len(first.History))
+	}
 	second := s.Sample(context.Background())
 	if !second.SampledAt.Equal(first.SampledAt) {
 		t.Fatalf("expected cached sample within TTL: %v != %v", second.SampledAt, first.SampledAt)
+	}
+	if len(second.History) != 1 {
+		t.Fatalf("expected cached sample to keep history length 1, got %d", len(second.History))
+	}
+}
+
+func TestTelemetrySamplerHistoryRingBuffer(t *testing.T) {
+	s := NewTelemetrySampler(time.Hour)
+	base := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+
+	const total = 75
+	var last Telemetry
+	for i := 0; i < total; i++ {
+		ts := base.Add(time.Duration(i) * 3 * time.Second)
+		gpu0Util := float64(i % 100)
+		var cpu CPUTelemetry
+		if i%2 == 0 {
+			pct := float64(i)
+			cpu = CPUTelemetry{Percent: &pct, Cores: 4}
+		} else {
+			// Exercise clamped load_1 / cores * 100 fallback (i=63 -> 6.3/4*100 = 157.5 -> clamped to 100).
+			load := float64(i) * 0.1
+			cpu = CPUTelemetry{Load1: &load, Cores: 4}
+		}
+
+		last = s.record(Telemetry{
+			SampledAt: ts,
+			CPU:       cpu,
+			Memory:    MemTelemetry{Percent: float64(i%80) + 10},
+			GPUs: []GPUTelemetry{
+				{Index: 0, UtilPercent: &gpu0Util, VRAMUsed: 100, VRAMTotal: 1000},
+				{Index: 1, UtilPercent: nil, VRAMUsed: uint64(i), VRAMTotal: 100}, // VRAM % fallback
+			},
+		})
+	}
+
+	if len(last.History) != telemetryHistoryCap {
+		t.Fatalf("expected history capped at %d, got %d", telemetryHistoryCap, len(last.History))
+	}
+
+	firstIdx := total - telemetryHistoryCap
+	for j, pt := range last.History {
+		idx := firstIdx + j
+		wantTS := base.Add(time.Duration(idx) * 3 * time.Second).Format(time.RFC3339Nano)
+		if pt.SampledAt != wantTS {
+			t.Fatalf("history[%d].SampledAt = %q, want %q", j, pt.SampledAt, wantTS)
+		}
+		if pt.CPU == nil {
+			t.Fatalf("history[%d].CPU is nil", j)
+		}
+		if idx%2 == 0 {
+			if math.Abs(*pt.CPU-float64(idx)) > 1e-6 {
+				t.Fatalf("history[%d].CPU = %v, want %d", j, *pt.CPU, idx)
+			}
+		} else {
+			wantCPU := math.Min(100, (float64(idx)*0.1/4.0)*100.0)
+			if math.Abs(*pt.CPU-wantCPU) > 1e-6 {
+				t.Fatalf("history[%d].CPU fallback = %v, want %v", j, *pt.CPU, wantCPU)
+			}
+		}
+		wantRAM := float64(idx%80) + 10
+		if math.Abs(pt.RAM-wantRAM) > 1e-6 {
+			t.Fatalf("history[%d].RAM = %v, want %v", j, pt.RAM, wantRAM)
+		}
+		if math.Abs(pt.GPUs[0]-float64(idx%100)) > 1e-6 {
+			t.Fatalf("history[%d].GPUs[0] = %v, want %d", j, pt.GPUs[0], idx%100)
+		}
+		if math.Abs(pt.GPUs[1]-float64(idx)) > 1e-6 {
+			t.Fatalf("history[%d].GPUs[1] = %v, want %d", j, pt.GPUs[1], idx)
+		}
+	}
+
+	// Verify immutability: mutating returned History slice, CPU pointer, and GPUs map
+	// must not affect subsequent Sample() calls (even within TTL cache).
+	s.mu.Lock()
+	s.cachedAt = time.Now()
+	s.mu.Unlock()
+
+	origRAM := last.History[0].RAM
+	origCPU := *last.History[0].CPU
+	origGPU0 := last.History[0].GPUs[0]
+
+	last.History[0].RAM = 99.9
+	*last.History[0].CPU = 99.9
+	last.History[0].GPUs[0] = 99.9
+	last.History[0].GPUs[99] = 42.0
+	last.History[1] = TelemetryPoint{SampledAt: "tampered", RAM: 1}
+
+	again := s.Sample(context.Background())
+	if len(again.History) != telemetryHistoryCap {
+		t.Fatalf("expected %d points after mutation, got %d", telemetryHistoryCap, len(again.History))
+	}
+	if again.History[0].RAM != origRAM || *again.History[0].CPU != origCPU || again.History[0].GPUs[0] != origGPU0 {
+		t.Fatalf("ring buffer mutated through returned slice: got %+v", again.History[0])
+	}
+	if _, ok := again.History[0].GPUs[99]; ok {
+		t.Fatalf("ring buffer GPUs map mutated through returned slice")
+	}
+	if again.History[1].SampledAt == "tampered" {
+		t.Fatalf("ring buffer element mutated through returned slice")
 	}
 }
 

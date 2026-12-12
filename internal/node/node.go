@@ -359,7 +359,7 @@ func (n *Node) Start(ctx context.Context) error {
 	n.wg.Add(2)
 	go func() { defer n.wg.Done(); n.remote.Run(ctx) }()
 	go func() { defer n.wg.Done(); n.mesh.Run(ctx) }()
-	n.wg.Add(8)
+	n.wg.Add(9)
 	go func() { defer n.wg.Done(); n.backupLoop(ctx) }()
 	go func() { defer n.wg.Done(); n.rollupLoop(ctx) }()
 	go func() { defer n.wg.Done(); n.meter.Run(ctx) }()
@@ -367,6 +367,7 @@ func (n *Node) Start(ctx context.Context) error {
 	go func() { defer n.wg.Done(); n.sched.Run(ctx, 30*time.Second) }()
 	go func() { defer n.wg.Done(); n.housekeeping(ctx) }()
 	go func() { defer n.wg.Done(); n.memSampleLoop(ctx) }()
+	go func() { defer n.wg.Done(); n.telemetryLoop(ctx) }()
 	go func() { defer n.wg.Done(); n.serve(llboxSrv, llboxLn, "llbox") }()
 	gw := "(none: this is a worker)"
 	if gatewayLn != nil {
@@ -674,6 +675,25 @@ func (n *Node) saveCatalogURLs(ctx context.Context, urls []string) error {
 		return err
 	}
 	return n.mesh.Records.Capture(ctx, "setting", catalog.SettingKey)
+}
+
+// telemetryLoop samples host telemetry on startup and every 3s thereafter so
+// the in-memory history ring buffer is warm before the UI opens or switches nodes.
+func (n *Node) telemetryLoop(ctx context.Context) {
+	if n.telemetry == nil {
+		return
+	}
+	n.telemetry.Sample(ctx)
+	t := time.NewTicker(3 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			n.telemetry.Sample(ctx)
+		}
+	}
 }
 
 // housekeeping runs periodic maintenance until ctx ends.
