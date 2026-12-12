@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Check,
+  ArrowLeft,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -36,10 +36,28 @@ import { TaskProgress, useTask } from "../engines/shared";
 
 type HFStatus = { cli: string; cli_found: boolean; token_set: boolean; models_dir: string };
 export type Repo = { id: string; downloads: number; likes: number; tags: string[]; gated: boolean; last_modified: string };
-type RepoFile = { path: string; size: number };
+export type RepoFile = { path: string; size: number };
 type Quant = { name: string; files: RepoFile[]; size: number; fits_vram: boolean | null };
 type RepoFiles = { repo: string; vram: number; files: { quants: Quant[]; mmproj: RepoFile[]; other: RepoFile[] } };
 export type DownloadJob = { taskId: string; repo: string; revision?: string; dest: string; include: string[] };
+
+export type FileTreeDirNode = {
+  type: "dir";
+  name: string;
+  path: string;
+  size: number;
+  fileCount: number;
+  children: FileTreeNode[];
+};
+
+export type FileTreeFileNode = {
+  type: "file";
+  name: string;
+  path: string;
+  size: number;
+};
+
+export type FileTreeNode = FileTreeDirNode | FileTreeFileNode;
 
 export type ParsedHfInput = {
   repo: string;
@@ -141,6 +159,149 @@ export function detectRepoFormats(repo: Pick<Repo, "id" | "tags">): RepoFormat[]
 const WEIGHT_EXT_RE = /\.(safetensors|bin|pt|pth|ckpt|onnx)$/i;
 const CONFIG_EXT_RE = /\.(json|txt|model|tiktoken|jinja)$/i;
 const DOC_NAME_RE = /^(readme|license|licence|notice|copying|changelog|authors|contributing)(\.|$)/i;
+
+function compareTreeNodes(a: FileTreeNode, b: FileTreeNode): number {
+  if (a.type !== b.type) return a.type === "dir" ? -1 : 1;
+  return (
+    a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }) ||
+    a.name.localeCompare(b.name)
+  );
+}
+
+/**
+ * Groups repository files into nested folder and file nodes, deduplicated by path,
+ * sorted with folders first (alphabetically) then files (alphabetically).
+ */
+export function buildFileTree(files: RepoFile[]): FileTreeNode[] {
+  type MutableDir = {
+    name: string;
+    path: string;
+    dirs: Map<string, MutableDir>;
+    files: FileTreeFileNode[];
+  };
+
+  const root: MutableDir = { name: "", path: "", dirs: new Map(), files: [] };
+  const seen = new Set<string>();
+
+  for (const file of files) {
+    const segments = file.path.split("/").filter(Boolean);
+    if (segments.length === 0) continue;
+    const normPath = segments.join("/");
+    if (seen.has(normPath)) continue;
+    seen.add(normPath);
+
+    let curr = root;
+    for (let i = 0; i < segments.length - 1; i++) {
+      const segName = segments[i];
+      const nextPath = curr.path ? `${curr.path}/${segName}` : segName;
+      let child = curr.dirs.get(segName);
+      if (!child) {
+        child = { name: segName, path: nextPath, dirs: new Map(), files: [] };
+        curr.dirs.set(segName, child);
+      }
+      curr = child;
+    }
+
+    curr.files.push({
+      type: "file",
+      name: segments[segments.length - 1],
+      path: file.path,
+      size: file.size,
+    });
+  }
+
+  function finalize(dir: MutableDir): FileTreeNode[] {
+    const nodes: FileTreeNode[] = [];
+    for (const sub of dir.dirs.values()) {
+      const children = finalize(sub);
+      let size = 0;
+      let fileCount = 0;
+      for (const c of children) {
+        size += c.size;
+        fileCount += c.type === "dir" ? c.fileCount : 1;
+      }
+      nodes.push({
+        type: "dir",
+        name: sub.name,
+        path: sub.path,
+        size,
+        fileCount,
+        children,
+      });
+    }
+    for (const f of dir.files) {
+      nodes.push(f);
+    }
+    nodes.sort(compareTreeNodes);
+    return nodes;
+  }
+
+  return finalize(root);
+}
+
+function indexTreeDirs(nodes: FileTreeNode[], out = new Map<string, RepoFile[]>()): Map<string, RepoFile[]> {
+  for (const node of nodes) {
+    if (node.type === "dir") {
+      const subFiles: RepoFile[] = [];
+      for (const child of node.children) {
+        if (child.type === "file") {
+          subFiles.push({ path: child.path, size: child.size });
+        } else {
+          indexTreeDirs([child], out);
+          const childFiles = out.get(child.path);
+          if (childFiles) subFiles.push(...childFiles);
+        }
+      }
+      out.set(node.path, subFiles);
+    }
+  }
+  return out;
+}
+
+function filterFileTree(nodes: FileTreeNode[], needle: string): FileTreeNode[] {
+  if (!needle) return nodes;
+  const out: FileTreeNode[] = [];
+  for (const node of nodes) {
+    if (node.type === "file") {
+      if (node.path.toLowerCase().includes(needle)) out.push(node);
+    } else {
+      const children = filterFileTree(node.children, needle);
+      if (children.length > 0) out.push({ ...node, children });
+    }
+  }
+  return out;
+}
+
+type VisibleTreeRow = { node: FileTreeNode; depth: number };
+
+function flattenVisibleTree(
+  nodes: FileTreeNode[],
+  expandedDirs: Set<string>,
+  forceExpand: boolean,
+  depth = 0,
+): VisibleTreeRow[] {
+  const rows: VisibleTreeRow[] = [];
+  for (const node of nodes) {
+    rows.push({ node, depth });
+    if (node.type === "dir" && (forceExpand || expandedDirs.has(node.path))) {
+      rows.push(...flattenVisibleTree(node.children, expandedDirs, forceExpand, depth + 1));
+    }
+  }
+  return rows;
+}
+
+function collectAncestorDirs(paths: Iterable<string>): Set<string> {
+  const dirs = new Set<string>();
+  for (const p of paths) {
+    const segments = p.split("/").filter(Boolean);
+    let curr = "";
+    for (let i = 0; i < segments.length - 1; i++) {
+      curr = curr ? `${curr}/${segments[i]}` : segments[i];
+      dirs.add(curr);
+    }
+  }
+  return dirs;
+}
 
 /** Returns true for model weights and runtime configs/tokenizers, excluding git metadata and docs. */
 export function isModelWeightOrConfig(filePath: string): boolean {
@@ -368,18 +529,45 @@ function quantNote(name: string): string {
   return "";
 }
 
+function TriStateCheckbox({
+  state,
+  onChange,
+  label,
+}: {
+  state: "checked" | "indeterminate" | "unchecked";
+  onChange: () => void;
+  label: string;
+}) {
+  return (
+    <input
+      type="checkbox"
+      aria-label={label}
+      aria-checked={state === "indeterminate" ? "mixed" : state === "checked"}
+      checked={state === "checked"}
+      ref={(el) => {
+        if (el) el.indeterminate = state === "indeterminate";
+      }}
+      onChange={onChange}
+      onClick={(e) => e.stopPropagation()}
+      className="size-3.5 shrink-0 cursor-pointer accent-[var(--color-accent)]"
+    />
+  );
+}
+
 function RepoPicker({
   repo,
   initialRevision,
   preselectFile,
   canManage,
   onStarted,
+  onClear,
 }: {
   repo: string;
   initialRevision: string;
   preselectFile?: string;
   canManage: boolean;
   onStarted: (j: DownloadJob) => void;
+  onClear: () => void;
 }) {
   const canSystem = useCan("system.read");
   const hw = useHardware(canSystem);
@@ -387,11 +575,8 @@ function RepoPicker({
 
   const [revInput, setRevInput] = useState(initialRevision || "main");
   const [revision, setRevision] = useState(initialRevision || "main");
-  const [quant, setQuant] = useState("");
-  const [mm, setMm] = useState<Set<string>>(new Set());
-  const [otherExtra, setOtherExtra] = useState<Set<string>>(new Set());
-  const [otherOpen, setOtherOpen] = useState(false);
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set());
+  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set());
   const [fileFilter, setFileFilter] = useState("");
   const [dest, setDest] = useState(repo);
   const [highPerf, setHighPerf] = useState(false);
@@ -413,11 +598,8 @@ function RepoPicker({
   }, [revInput, revision]);
 
   useEffect(() => {
-    setQuant("");
-    setMm(new Set());
-    setOtherExtra(new Set());
-    setOtherOpen(false);
     setSelectedFiles(new Set());
+    setExpandedDirs(new Set());
     initializedKey.current = "";
   }, [repo, revision, preselectFile]);
 
@@ -430,7 +612,25 @@ function RepoPicker({
   const quants = useMemo(() => q.data?.files.quants ?? [], [q.data]);
   const mmproj = useMemo(() => q.data?.files.mmproj ?? [], [q.data]);
   const other = useMemo(() => q.data?.files.other ?? [], [q.data]);
-  const allNonGguf = useMemo(() => [...mmproj, ...other], [mmproj, other]);
+  const isGgufRepo = quants.length > 0;
+
+  const allFiles = useMemo(() => {
+    const seen = new Set<string>();
+    const out: RepoFile[] = [];
+    for (const f of [...quants.flatMap((x) => x.files), ...mmproj, ...other]) {
+      if (seen.has(f.path)) continue;
+      seen.add(f.path);
+      out.push(f);
+    }
+    return out;
+  }, [quants, mmproj, other]);
+
+  const mmprojPaths = useMemo(() => new Set(mmproj.map((f) => f.path)), [mmproj]);
+  const ggufPaths = useMemo(() => new Set(quants.flatMap((x) => x.files.map((f) => f.path))), [quants]);
+
+  const fileTree = useMemo(() => buildFileTree(allFiles), [allFiles]);
+  const dirIndex = useMemo(() => indexTreeDirs(fileTree), [fileTree]);
+  const allDirPaths = useMemo(() => Array.from(dirIndex.keys()), [dirIndex]);
 
   useEffect(() => {
     if (!q.data) return;
@@ -438,57 +638,49 @@ function RepoPicker({
     if (initializedKey.current === key) return;
     initializedKey.current = key;
 
+    const nextSelected = new Set<string>();
     if (quants.length > 0) {
-      let pickedQuant = "";
+      let pickedQuant: Quant | undefined;
       if (preselectFile) {
-        const qMatch = quants.find((x) => x.files.some((f) => f.path === preselectFile));
-        if (qMatch) pickedQuant = qMatch.name;
-        else if (mmproj.some((f) => f.path === preselectFile)) setMm(new Set([preselectFile]));
-        else if (other.some((f) => f.path === preselectFile)) {
-          setOtherExtra(new Set([preselectFile]));
-          setOtherOpen(true);
+        pickedQuant = quants.find((x) => x.files.some((f) => f.path === preselectFile));
+        if (!pickedQuant && allFiles.some((f) => f.path === preselectFile)) {
+          nextSelected.add(preselectFile);
         }
       }
       if (!pickedQuant) {
-        const rec = quants.find((x) => /^(UD-)?Q4_K_M$/.test(x.name)) ?? quants.find((x) => /Q4/.test(x.name)) ?? quants[0];
-        pickedQuant = rec.name;
+        pickedQuant =
+          quants.find((x) => /^(UD-)?Q4_K_M$/.test(x.name)) ??
+          quants.find((x) => /Q4/.test(x.name)) ??
+          quants[0];
       }
-      setQuant(pickedQuant);
-    } else if (allNonGguf.length > 0) {
-      if (preselectFile && allNonGguf.some((f) => f.path === preselectFile)) {
-        setSelectedFiles(new Set([preselectFile]));
+      for (const f of pickedQuant.files) nextSelected.add(f.path);
+    } else if (allFiles.length > 0) {
+      if (preselectFile && allFiles.some((f) => f.path === preselectFile)) {
+        nextSelected.add(preselectFile);
       } else {
-        setSelectedFiles(new Set(allNonGguf.filter((f) => isModelWeightOrConfig(f.path)).map((f) => f.path)));
+        for (const f of allFiles) {
+          if (isModelWeightOrConfig(f.path)) nextSelected.add(f.path);
+        }
       }
     }
-  }, [q.data, repo, revision, preselectFile, quants, mmproj, other, allNonGguf]);
 
-  const chosen = quants.find((x) => x.name === quant);
-  const isGgufRepo = quants.length > 0;
+    setSelectedFiles(nextSelected);
+    setExpandedDirs(collectAncestorDirs(nextSelected));
+  }, [q.data, repo, revision, preselectFile, quants, allFiles]);
 
-  const include = useMemo(() => {
-    if (isGgufRepo) {
-      return [...new Set([...(chosen?.files.map((f) => f.path) ?? []), ...mm, ...otherExtra])];
-    }
-    return allNonGguf.filter((f) => selectedFiles.has(f.path)).map((f) => f.path);
-  }, [isGgufRepo, chosen, mm, otherExtra, allNonGguf, selectedFiles]);
+  const include = useMemo(() => allFiles.filter((f) => selectedFiles.has(f.path)).map((f) => f.path), [allFiles, selectedFiles]);
+  const total = useMemo(
+    () => allFiles.filter((f) => selectedFiles.has(f.path)).reduce((a, f) => a + f.size, 0),
+    [allFiles, selectedFiles],
+  );
 
-  const total = useMemo(() => {
-    if (isGgufRepo) {
-      return (
-        (chosen?.size ?? 0) +
-        mmproj.filter((f) => mm.has(f.path)).reduce((a, f) => a + f.size, 0) +
-        other.filter((f) => otherExtra.has(f.path)).reduce((a, f) => a + f.size, 0)
-      );
-    }
-    return allNonGguf.filter((f) => selectedFiles.has(f.path)).reduce((a, f) => a + f.size, 0);
-  }, [isGgufRepo, chosen, mmproj, mm, other, otherExtra, allNonGguf, selectedFiles]);
-
-  const filteredFiles = useMemo(() => {
-    const needle = fileFilter.trim().toLowerCase();
-    if (!needle) return allNonGguf;
-    return allNonGguf.filter((f) => f.path.toLowerCase().includes(needle));
-  }, [allNonGguf, fileFilter]);
+  const filterNeedle = fileFilter.trim().toLowerCase();
+  const isFiltering = filterNeedle.length > 0;
+  const visibleTree = useMemo(() => filterFileTree(fileTree, filterNeedle), [fileTree, filterNeedle]);
+  const visibleRows = useMemo(
+    () => flattenVisibleTree(visibleTree, expandedDirs, isFiltering),
+    [visibleTree, expandedDirs, isFiltering],
+  );
 
   const exceedsDisk = diskFree > 0 && total > diskFree;
 
@@ -508,13 +700,56 @@ function RepoPicker({
     onError: (e) => toast.error("Couldn't start the download", { description: errorMessage(e) }),
   });
 
-  const toggleSet = (setter: React.Dispatch<React.SetStateAction<Set<string>>>, path: string, checked: boolean) => {
-    setter((prev) => {
+  const toggleFile = (path: string, checked: boolean) => {
+    setSelectedFiles((prev) => {
       const next = new Set(prev);
       if (checked) next.add(path);
       else next.delete(path);
       return next;
     });
+  };
+
+  const toggleDir = (dirPath: string) => {
+    setExpandedDirs((prev) => {
+      const next = new Set(prev);
+      if (next.has(dirPath)) next.delete(dirPath);
+      else next.add(dirPath);
+      return next;
+    });
+  };
+
+  const toggleDirSelection = (dirPath: string) => {
+    const desc = dirIndex.get(dirPath) ?? [];
+    if (desc.length === 0) return;
+    setSelectedFiles((prev) => {
+      const allChecked = desc.every((f) => prev.has(f.path));
+      const next = new Set(prev);
+      for (const f of desc) {
+        if (allChecked) next.delete(f.path);
+        else next.add(f.path);
+      }
+      return next;
+    });
+  };
+
+  const pickQuant = (quant: Quant) => {
+    const active = quant.files.length > 0 && quant.files.every((f) => selectedFiles.has(f.path));
+    setSelectedFiles((prev) => {
+      const next = new Set(prev);
+      if (active) {
+        for (const f of quant.files) next.delete(f.path);
+      } else {
+        for (const p of ggufPaths) next.delete(p);
+        for (const f of quant.files) next.add(f.path);
+      }
+      return next;
+    });
+    if (!active) {
+      const ancestors = collectAncestorDirs(quant.files.map((f) => f.path));
+      if (ancestors.size > 0) {
+        setExpandedDirs((prev) => new Set([...prev, ...ancestors]));
+      }
+    }
   };
 
   return (
@@ -551,6 +786,9 @@ function RepoPicker({
             >
               Hugging Face <ExternalLink className="size-3" />
             </a>
+            <Button size="icon-sm" variant="ghost" onClick={onClear} aria-label="Close repository" title="Close repository">
+              <X className="size-3.5" />
+            </Button>
           </div>
         }
       />
@@ -559,182 +797,227 @@ function RepoPicker({
           <Skeleton className="h-40" />
         ) : q.isError ? (
           <p className="text-[13px] text-bad">{errorMessage(q.error)}</p>
-        ) : !isGgufRepo && allNonGguf.length === 0 ? (
+        ) : allFiles.length === 0 ? (
           <Empty title="No files in this repository">Check the repository name or revision.</Empty>
         ) : (
           <>
             {isGgufRepo ? (
-              <>
-                <div role="radiogroup" aria-label="Quantization" className="overflow-hidden rounded-[3px] border border-line">
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[12px] font-medium text-muted">Quick-pick quantization</span>
+                  {q.data?.vram ? (
+                    <span className="font-mono text-[11px] text-muted tabular">VRAM: {formatBytes(q.data.vram)}</span>
+                  ) : null}
+                </div>
+                <div className="flex flex-wrap gap-1.5" role="group" aria-label="Quick-pick quantization">
                   {quants.map((x) => {
-                    const on = x.name === quant;
-                    return (
+                    const active = x.files.length > 0 && x.files.every((f) => selectedFiles.has(f.path));
+                    const tipParts = [
+                      quantNote(x.name),
+                      x.files.length > 1 ? `${x.files.length} parts` : "",
+                      x.fits_vram === true
+                        ? "Fits in GPU memory"
+                        : x.fits_vram === false
+                          ? "Exceeds GPU memory (will offload to RAM)"
+                          : "",
+                    ].filter(Boolean);
+
+                    const chip = (
                       <button
                         key={x.name}
                         type="button"
-                        role="radio"
-                        aria-checked={on}
-                        onClick={() => setQuant(x.name)}
+                        aria-pressed={active}
+                        onClick={() => pickQuant(x)}
                         className={cn(
-                          "flex w-full flex-wrap items-center gap-x-3 gap-y-1 border-t border-line px-3 py-2 text-left first:border-t-0 hover:bg-raised/60",
-                          on && "bg-accent-soft/60",
+                          "inline-flex items-center gap-1.5 rounded-[3px] border px-2.5 py-1 font-mono text-[12px] transition-colors",
+                          active
+                            ? "border-accent bg-accent-soft text-fg"
+                            : x.fits_vram === true
+                              ? "border-ok/40 bg-surface text-fg hover:bg-raised/60"
+                              : x.fits_vram === false
+                                ? "border-warn/40 bg-surface text-fg hover:bg-raised/60"
+                                : "border-line bg-surface text-fg hover:bg-raised/60",
                         )}
                       >
-                        <span
-                          className={cn(
-                            "grid size-4 shrink-0 place-items-center rounded-[2px] border",
-                            on ? "border-accent bg-accent text-accent-fg" : "border-line-strong",
-                          )}
-                        >
-                          {on ? <Check className="size-3" /> : null}
-                        </span>
-                        <span className="w-28 shrink-0 font-mono text-[13px] font-medium">{x.name}</span>
-                        <span className="w-20 shrink-0 font-mono text-[12.5px] tabular">{formatBytes(x.size)}</span>
-                        <span className="min-w-0 flex-1 basis-40 text-xs text-muted">{quantNote(x.name)}</span>
-                        {x.files.length > 1 ? <Badge>{x.files.length} parts</Badge> : null}
-                        {x.fits_vram === true ? (
-                          <Tooltip content="Should fit in your graphics card memory, which is the fastest way to run it.">
-                            <Badge tone="ok">fits GPU</Badge>
-                          </Tooltip>
-                        ) : x.fits_vram === false ? (
-                          <Tooltip content="Too big for your graphics card memory. It can still run using system memory, but slower.">
-                            <Badge tone="warn">too big for GPU</Badge>
-                          </Tooltip>
-                        ) : null}
+                        <span className="font-medium">{x.name}</span>
+                        <span className="text-faint">·</span>
+                        <span className="text-muted tabular">{formatBytes(x.size)}</span>
+                        {x.fits_vram === true ? <span className="font-sans text-[10.5px] font-medium text-ok">fits</span> : null}
                       </button>
+                    );
+
+                    return tipParts.length > 0 ? (
+                      <Tooltip key={x.name} content={tipParts.join(" · ")}>
+                        {chip}
+                      </Tooltip>
+                    ) : (
+                      chip
                     );
                   })}
                 </div>
+              </div>
+            ) : null}
 
-                {mmproj.length > 0 ? (
-                  <div className="space-y-1.5">
-                    <div className="text-[13px] font-medium">Vision files (optional)</div>
-                    <p className="text-xs text-muted">Multimodal projector for image inputs.</p>
-                    <div className="divide-y divide-line overflow-hidden rounded-[3px] border border-line">
-                      {mmproj.map((f) => (
-                        <label key={f.path} className="flex cursor-pointer items-center gap-2.5 px-3 py-1.5 text-[12.5px] hover:bg-raised/60">
-                          <input
-                            type="checkbox"
-                            className="size-3.5 accent-[var(--color-accent)]"
-                            checked={mm.has(f.path)}
-                            onChange={(e) => toggleSet(setMm, f.path, e.target.checked)}
-                          />
-                          <span className="min-w-0 flex-1 truncate font-mono text-[12px]" title={f.path}>
-                            {f.path}
-                          </span>
-                          <span className="shrink-0 font-mono text-xs text-muted tabular">{formatBytes(f.size)}</span>
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-
-                {other.length > 0 ? (
-                  <div className="rounded-[3px] border border-line">
-                    <button
-                      type="button"
-                      onClick={() => setOtherOpen((v) => !v)}
-                      aria-expanded={otherOpen}
-                      className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[12.5px] hover:bg-raised/50"
-                    >
-                      <span className="flex items-center gap-1.5 font-medium">
-                        {otherOpen ? <ChevronDown className="size-3.5 text-muted" /> : <ChevronRight className="size-3.5 text-muted" />}
-                        Other files (<span className="font-mono tabular">{other.length}</span>)
-                      </span>
-                      {otherExtra.size > 0 ? (
-                        <span className="font-mono text-xs text-accent tabular">{otherExtra.size} selected</span>
-                      ) : (
-                        <span className="text-xs text-muted">configs, tokenizers, extra files</span>
-                      )}
-                    </button>
-                    {otherOpen ? (
-                      <div className="border-t border-line">
-                        <div className="max-h-60 divide-y divide-line overflow-auto">
-                          {other.map((f) => (
-                            <label key={f.path} className="flex cursor-pointer items-center gap-2.5 px-3 py-1.5 text-[12.5px] hover:bg-raised/60">
-                              <input
-                                type="checkbox"
-                                className="size-3.5 accent-[var(--color-accent)]"
-                                checked={otherExtra.has(f.path)}
-                                onChange={(e) => toggleSet(setOtherExtra, f.path, e.target.checked)}
-                              />
-                              <span className="min-w-0 flex-1 truncate font-mono text-[12px]" title={f.path}>
-                                {f.path}
-                              </span>
-                              <span className="shrink-0 font-mono text-xs text-muted tabular">{formatBytes(f.size)}</span>
-                            </label>
-                          ))}
-                        </div>
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-              </>
-            ) : (
-              <div className="space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setExpandedDirs(new Set(allDirPaths))}
+                    disabled={allDirPaths.length === 0}
+                  >
+                    Expand all
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setExpandedDirs(new Set())}
+                    disabled={expandedDirs.size === 0}
+                  >
+                    Collapse all
+                  </Button>
+                  {!isGgufRepo ? (
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => setSelectedFiles(new Set(allNonGguf.filter((f) => isModelWeightOrConfig(f.path)).map((f) => f.path)))}
+                      onClick={() =>
+                        setSelectedFiles(new Set(allFiles.filter((f) => isModelWeightOrConfig(f.path)).map((f) => f.path)))
+                      }
                     >
-                      All model files
+                      Model files
                     </Button>
-                    <Button size="sm" variant="outline" onClick={() => setSelectedFiles(new Set(allNonGguf.map((f) => f.path)))}>
-                      Select all
-                    </Button>
-                    <Button size="sm" variant="ghost" onClick={() => setSelectedFiles(new Set())} disabled={selectedFiles.size === 0}>
-                      Clear
-                    </Button>
-                    <span className="pl-1 font-mono text-xs text-muted tabular">
-                      {selectedFiles.size} / {allNonGguf.length} selected
-                    </span>
-                  </div>
-                  <div className="relative min-w-0 basis-52">
-                    <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-faint" />
-                    <Input
-                      value={fileFilter}
-                      onChange={(e) => setFileFilter(e.target.value)}
-                      placeholder="Filter files…"
-                      aria-label="Filter repository files"
-                      className="h-8 pl-8 pr-7 font-mono text-[12px]"
-                    />
-                    {fileFilter ? (
-                      <button
-                        type="button"
-                        aria-label="Clear file filter"
-                        onClick={() => setFileFilter("")}
-                        className="absolute top-1/2 right-2 -translate-y-1/2 text-faint hover:text-fg"
-                      >
-                        <X className="size-3.5" />
-                      </button>
-                    ) : null}
-                  </div>
+                  ) : null}
+                  <Button size="sm" variant="outline" onClick={() => setSelectedFiles(new Set(allFiles.map((f) => f.path)))}>
+                    All
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setSelectedFiles(new Set())} disabled={selectedFiles.size === 0}>
+                    None
+                  </Button>
+                  <span className="pl-1 font-mono text-xs text-muted tabular">
+                    {selectedFiles.size} / {allFiles.length}
+                  </span>
                 </div>
 
-                <div className="max-h-80 divide-y divide-line overflow-auto rounded-[3px] border border-line">
-                  {filteredFiles.length === 0 ? (
-                    <p className="px-3 py-4 text-[12.5px] text-muted">No files match &ldquo;{fileFilter}&rdquo;.</p>
-                  ) : (
-                    filteredFiles.map((f) => (
-                      <label key={f.path} className="flex cursor-pointer items-center gap-2.5 px-3 py-1.5 text-[12.5px] hover:bg-raised/60">
-                        <input
-                          type="checkbox"
-                          className="size-3.5 accent-[var(--color-accent)]"
-                          checked={selectedFiles.has(f.path)}
-                          onChange={(e) => toggleSet(setSelectedFiles, f.path, e.target.checked)}
-                        />
-                        <span className="min-w-0 flex-1 truncate font-mono text-[12px]" title={f.path}>
-                          {f.path}
-                        </span>
-                        <span className="shrink-0 font-mono text-xs text-muted tabular">{formatBytes(f.size)}</span>
-                      </label>
-                    ))
-                  )}
+                <div className="relative min-w-0 basis-52">
+                  <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-faint" />
+                  <Input
+                    value={fileFilter}
+                    onChange={(e) => setFileFilter(e.target.value)}
+                    placeholder="Filter files…"
+                    aria-label="Filter repository files"
+                    className="h-8 pl-8 pr-7 font-mono text-[12px]"
+                  />
+                  {fileFilter ? (
+                    <button
+                      type="button"
+                      aria-label="Clear file filter"
+                      onClick={() => setFileFilter("")}
+                      className="absolute top-1/2 right-2 -translate-y-1/2 text-faint hover:text-fg"
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  ) : null}
                 </div>
               </div>
-            )}
+
+              <div className="max-h-96 divide-y divide-line overflow-auto rounded-[3px] border border-line">
+                {visibleRows.length === 0 ? (
+                  <p className="px-3 py-4 text-[12.5px] text-muted">No files match &ldquo;{fileFilter}&rdquo;.</p>
+                ) : (
+                  visibleRows.map(({ node, depth }) => {
+                    if (node.type === "dir") {
+                      const expanded = isFiltering || expandedDirs.has(node.path);
+                      const desc = dirIndex.get(node.path) ?? [];
+                      let selectedCount = 0;
+                      let selectedBytes = 0;
+                      for (const f of desc) {
+                        if (selectedFiles.has(f.path)) {
+                          selectedCount++;
+                          selectedBytes += f.size;
+                        }
+                      }
+                      const dirState =
+                        selectedCount === 0
+                          ? "unchecked"
+                          : selectedCount === desc.length
+                            ? "checked"
+                            : "indeterminate";
+
+                      return (
+                        <div
+                          key={`dir:${node.path}`}
+                          onClick={() => toggleDir(node.path)}
+                          style={{ paddingLeft: `${8 + depth * 16}px` }}
+                          className="flex cursor-pointer items-center gap-2 py-1.5 pr-3 text-[12.5px] select-none hover:bg-raised/60"
+                        >
+                          <button
+                            type="button"
+                            aria-label={expanded ? `Collapse ${node.name}` : `Expand ${node.name}`}
+                            aria-expanded={expanded}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleDir(node.path);
+                            }}
+                            className="grid size-4 shrink-0 place-items-center text-muted hover:text-fg"
+                          >
+                            {expanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+                          </button>
+                          <TriStateCheckbox
+                            state={dirState}
+                            onChange={() => toggleDirSelection(node.path)}
+                            label={`Select folder ${node.name}`}
+                          />
+                          <span className="min-w-0 flex-1 truncate font-mono text-[12px] font-medium text-fg" title={node.path}>
+                            {node.name}/
+                          </span>
+                          <span className="shrink-0 font-mono text-[11px] text-muted tabular">
+                            {node.fileCount} {node.fileCount === 1 ? "file" : "files"}
+                          </span>
+                          <span className="shrink-0 font-mono text-xs text-muted tabular">
+                            {dirState === "indeterminate" ? (
+                              <>
+                                <span className="text-fg">{formatBytes(selectedBytes)}</span> / {formatBytes(node.size)}
+                              </>
+                            ) : (
+                              formatBytes(node.size)
+                            )}
+                          </span>
+                        </div>
+                      );
+                    }
+
+                    const isMmproj = mmprojPaths.has(node.path);
+                    const isGguf = !isMmproj && ggufPaths.has(node.path);
+
+                    return (
+                      <label
+                        key={`file:${node.path}`}
+                        style={{ paddingLeft: `${8 + depth * 16}px` }}
+                        className="flex cursor-pointer items-center gap-2 py-1.5 pr-3 text-[12.5px] hover:bg-raised/60"
+                      >
+                        <span className="size-4 shrink-0" aria-hidden="true" />
+                        <input
+                          type="checkbox"
+                          className="size-3.5 shrink-0 cursor-pointer accent-[var(--color-accent)]"
+                          checked={selectedFiles.has(node.path)}
+                          onChange={(e) => toggleFile(node.path, e.target.checked)}
+                        />
+                        <span className="min-w-0 flex-1 truncate font-mono text-[12px]" title={node.path}>
+                          {node.name}
+                        </span>
+                        {isMmproj ? (
+                          <Badge tone="neutral">mmproj</Badge>
+                        ) : isGguf ? (
+                          <Badge tone="accent">GGUF</Badge>
+                        ) : null}
+                        <span className="shrink-0 font-mono text-xs text-muted tabular">{formatBytes(node.size)}</span>
+                      </label>
+                    );
+                  })
+                )}
+              </div>
+            </div>
 
             <div className="grid gap-4 sm:grid-cols-[1fr_auto] sm:items-end">
               <Field label="Save into folder" htmlFor="dl-dest" help="Relative to models folder.">
@@ -918,6 +1201,7 @@ export function Downloader({
   const [repo, setRepo] = useState("");
   const [revision, setRevision] = useState("main");
   const [preselectFile, setPreselectFile] = useState<string | undefined>();
+  const [resultsOpen, setResultsOpen] = useState(true);
   const [sort, setSort] = useState<SearchSort>("downloads");
   const [filter, setFilter] = useState<SearchFilter>("all");
   const [job, setJob] = useState<DownloadJob | null>(null);
@@ -936,6 +1220,14 @@ export function Downloader({
     setRevision(p.revision ?? "main");
     setPreselectFile(p.file);
     setText(p.repo);
+    setResultsOpen(false);
+  };
+
+  const clearRepo = () => {
+    setRepo("");
+    setRevision("main");
+    setPreselectFile(undefined);
+    if (search.data && search.data.length > 0) setResultsOpen(true);
   };
 
   const results = useMemo(() => {
@@ -956,76 +1248,74 @@ export function Downloader({
     <div className="space-y-4">
       <StatusBar canManage={canManage} />
 
-      {job ? (
-        <ActiveDownload
-          job={job}
-          canManage={canManage}
-          onAddModel={onAddModel}
-          onOpenFolder={onOpenFolder}
-          onClose={() => setJob(null)}
-        />
-      ) : null}
+      <div className="space-y-2.5">
+        <form
+          className="flex flex-wrap items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (parsed) openParsed(parsed);
+            else {
+              setTerm(text.trim());
+              setResultsOpen(true);
+            }
+          }}
+        >
+          <div className="relative min-w-0 flex-1 basis-64">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-faint" />
+            <Input
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              onPaste={(e) => {
+                const pasted = e.clipboardData.getData("text");
+                const p = parseHfInput(pasted);
+                if (p) {
+                  e.preventDefault();
+                  openParsed(p);
+                }
+              }}
+              placeholder="Search (e.g. qwen3, mlx, vllm) or paste owner/repo, HF URL, hf://…"
+              aria-label="Search Hugging Face"
+              className="pl-8 pr-8"
+            />
+            {text ? (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => setText("")}
+                className="absolute top-1/2 right-2.5 -translate-y-1/2 text-faint hover:text-fg"
+              >
+                <X className="size-3.5" />
+              </button>
+            ) : null}
+          </div>
+          <Button type="submit" variant="primary" disabled={!text.trim()} loading={search.isFetching}>
+            {parsed ? "Open repository" : "Search"}
+          </Button>
+        </form>
 
-      <Card>
-        <CardHeader title="Find a model" />
-        <CardBody className="space-y-3">
-          <form
-            className="flex flex-wrap gap-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (parsed) openParsed(parsed);
-              else setTerm(text.trim());
-            }}
-          >
-            <div className="relative min-w-0 flex-1 basis-64">
-              <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-faint" />
-              <Input
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                onPaste={(e) => {
-                  const pasted = e.clipboardData.getData("text");
-                  const p = parseHfInput(pasted);
-                  if (p) {
-                    e.preventDefault();
-                    openParsed(p);
-                  }
-                }}
-                placeholder="Search (e.g. qwen3, mlx, vllm) or paste owner/repo, HF URL, hf://…"
-                aria-label="Search Hugging Face"
-                className="pl-8 pr-8"
-              />
-              {text ? (
-                <button
-                  type="button"
-                  aria-label="Clear search"
-                  onClick={() => setText("")}
-                  className="absolute top-1/2 right-2.5 -translate-y-1/2 text-faint hover:text-fg"
-                >
-                  <X className="size-3.5" />
-                </button>
-              ) : null}
-            </div>
-            <Button type="submit" variant="primary" disabled={!text.trim()} loading={search.isFetching}>
-              {parsed ? "Open repository" : "Search"}
-            </Button>
-          </form>
+        {parsed?.revision || parsed?.file ? (
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+            <span className="font-mono text-fg">{parsed.repo}</span>
+            {parsed.revision ? <Badge tone="accent">@{parsed.revision}</Badge> : null}
+            {parsed.file ? <span className="truncate font-mono">{parsed.file}</span> : null}
+          </div>
+        ) : null}
 
-          {parsed?.revision || parsed?.file ? (
-            <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
-              <span className="font-mono text-fg">{parsed.repo}</span>
-              {parsed.revision ? <Badge tone="accent">@{parsed.revision}</Badge> : null}
-              {parsed.file ? <span className="truncate font-mono">{parsed.file}</span> : null}
-            </div>
-          ) : null}
+        {search.isError ? <p className="text-[13px] text-bad">{errorMessage(search.error)}</p> : null}
+        {search.data && search.data.length === 0 ? (
+          <p className="text-[13px] text-muted">No repositories found. Try different words.</p>
+        ) : null}
 
-          {search.isError ? <p className="text-[13px] text-bad">{errorMessage(search.error)}</p> : null}
-          {search.data && search.data.length === 0 ? <p className="text-[13px] text-muted">No repositories found. Try different words.</p> : null}
-
-          {search.data && search.data.length > 0 ? (
+        {search.data && search.data.length > 0 ? (
+          resultsOpen ? (
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-3">
-                  <div className="inline-flex items-center rounded-[3px] border border-line bg-surface p-0.5" role="group" aria-label="Filter by format">
+                  <div
+                    className="inline-flex items-center rounded-[3px] border border-line bg-surface p-0.5"
+                    role="group"
+                    aria-label="Filter by format"
+                  >
                     {FILTER_OPTIONS.map((o) => (
                       <button
                         key={o.value}
@@ -1040,7 +1330,11 @@ export function Downloader({
                       </button>
                     ))}
                   </div>
-                  <div className="inline-flex items-center rounded-[3px] border border-line bg-surface p-0.5" role="group" aria-label="Sort results">
+                  <div
+                    className="inline-flex items-center rounded-[3px] border border-line bg-surface p-0.5"
+                    role="group"
+                    aria-label="Sort results"
+                  >
                     {SORT_OPTIONS.map((o) => (
                       <button
                         key={o.value}
@@ -1082,6 +1376,7 @@ export function Downloader({
                             setRepo(r.id);
                             setRevision("main");
                             setPreselectFile(undefined);
+                            setResultsOpen(false);
                           }}
                           className={cn(
                             "flex w-full flex-wrap items-center gap-x-2.5 gap-y-1 px-3 py-2 text-left hover:bg-raised/60",
@@ -1113,9 +1408,35 @@ export function Downloader({
                 </ul>
               )}
             </div>
-          ) : null}
-        </CardBody>
-      </Card>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-line bg-surface px-3 py-1.5 text-[12.5px]">
+              <button
+                type="button"
+                onClick={() => setResultsOpen(true)}
+                className="inline-flex items-center gap-1.5 font-medium text-accent hover:underline"
+              >
+                <ArrowLeft className="size-3.5" />
+                Results for &ldquo;{term}&rdquo; ({search.data.length})
+              </button>
+              {repo ? (
+                <Button size="sm" variant="ghost" onClick={clearRepo}>
+                  Clear
+                </Button>
+              ) : null}
+            </div>
+          )
+        ) : null}
+      </div>
+
+      {job ? (
+        <ActiveDownload
+          job={job}
+          canManage={canManage}
+          onAddModel={onAddModel}
+          onOpenFolder={onOpenFolder}
+          onClose={() => setJob(null)}
+        />
+      ) : null}
 
       {repo ? (
         <RepoPicker
@@ -1124,6 +1445,7 @@ export function Downloader({
           preselectFile={preselectFile}
           canManage={canManage}
           onStarted={setJob}
+          onClear={clearRepo}
         />
       ) : null}
 

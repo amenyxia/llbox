@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildFileTree,
   buildModelInitial,
   detectRepoFormats,
   isModelWeightOrConfig,
@@ -167,5 +168,121 @@ describe("buildModelInitial", () => {
 
   it("sanitizes repo names into valid model IDs", () => {
     expect(suggestRepoModelId("org/My Model (v1)")).toBe("My-Model--v1-");
+  });
+});
+
+describe("buildFileTree", () => {
+  it("returns an empty array for empty input", () => {
+    expect(buildFileTree([])).toEqual([]);
+  });
+
+  it("groups nested folders, computes recursive sizes/counts, and sorts folders before files alphabetically", () => {
+    const tree = buildFileTree([
+      { path: "tokenizer.json", size: 300 },
+      { path: "config.json", size: 100 },
+      { path: "weights/fp8/shard-00002.safetensors", size: 2000 },
+      { path: "weights/fp8/shard-00001.safetensors", size: 1500 },
+      { path: "weights/index.json", size: 50 },
+      { path: "Q4_K_M/model.gguf", size: 4000 },
+    ]);
+
+    expect(tree).toEqual([
+      {
+        type: "dir",
+        name: "Q4_K_M",
+        path: "Q4_K_M",
+        size: 4000,
+        fileCount: 1,
+        children: [
+          {
+            type: "file",
+            name: "model.gguf",
+            path: "Q4_K_M/model.gguf",
+            size: 4000,
+          },
+        ],
+      },
+      {
+        type: "dir",
+        name: "weights",
+        path: "weights",
+        size: 3550,
+        fileCount: 3,
+        children: [
+          {
+            type: "dir",
+            name: "fp8",
+            path: "weights/fp8",
+            size: 3500,
+            fileCount: 2,
+            children: [
+              {
+                type: "file",
+                name: "shard-00001.safetensors",
+                path: "weights/fp8/shard-00001.safetensors",
+                size: 1500,
+              },
+              {
+                type: "file",
+                name: "shard-00002.safetensors",
+                path: "weights/fp8/shard-00002.safetensors",
+                size: 2000,
+              },
+            ],
+          },
+          {
+            type: "file",
+            name: "index.json",
+            path: "weights/index.json",
+            size: 50,
+          },
+        ],
+      },
+      {
+        type: "file",
+        name: "config.json",
+        path: "config.json",
+        size: 100,
+      },
+      {
+        type: "file",
+        name: "tokenizer.json",
+        path: "tokenizer.json",
+        size: 300,
+      },
+    ]);
+  });
+
+  it("deduplicates files by path without double-counting folder sizes", () => {
+    const tree = buildFileTree([
+      { path: "Q8_0/model.gguf", size: 5000 },
+      { path: "Q8_0/model.gguf", size: 5000 },
+      { path: "config.json", size: 120 },
+      { path: "/config.json", size: 120 },
+    ]);
+
+    expect(tree).toEqual([
+      {
+        type: "dir",
+        name: "Q8_0",
+        path: "Q8_0",
+        size: 5000,
+        fileCount: 1,
+        children: [
+          {
+            type: "file",
+            name: "model.gguf",
+            path: "Q8_0/model.gguf",
+            size: 5000,
+          },
+        ],
+      },
+      {
+        type: "file",
+        name: "config.json",
+        path: "config.json",
+        size: 120,
+      },
+    ]);
   });
 });
