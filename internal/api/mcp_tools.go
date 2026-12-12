@@ -71,6 +71,16 @@ func (s *mcpSession) instanceOf(modelID string) (string, error) {
 }
 
 func mcpTools() []mcpTool {
+	var tools []mcpTool
+	tools = append(tools, mcpSystemTools()...)
+	tools = append(tools, mcpModelTools()...)
+	tools = append(tools, mcpEngineTools()...)
+	tools = append(tools, mcpShareTools()...)
+	tools = append(tools, mcpFileTools()...)
+	return tools
+}
+
+func mcpSystemTools() []mcpTool {
 	return []mcpTool{
 		// ---- home ----
 		{name: "status", title: "Node status", cap: auth.SystemRead, readOnly: true,
@@ -96,6 +106,53 @@ func mcpTools() []mcpTool {
 				return out, nil
 			}},
 
+		// ---- mesh ----
+		{name: "mesh_nodes", title: "List linked computers", cap: auth.SystemRead,
+			desc:  "This node and the other llbox nodes linked with it (same owner): whether each is online, its GPUs and RAM, and which models and apps it serves and has loaded. Requests for a model another node serves are routed there automatically.",
+			props: map[string]any{},
+			run: func(s *mcpSession, a args) (any, error) {
+				var out any
+				return out, s.call(http.MethodGet, "/api/v2/mesh", nil, &out)
+			}},
+
+		// ---- activity ----
+		{name: "tasks", title: "List tasks", cap: auth.InstallsRead, readOnly: true,
+			desc:  "Background jobs (installs, builds, downloads, actions), newest first.",
+			props: map[string]any{"status": str("running | done | failed | canceled"), "limit": integer("default 20")},
+			run: func(s *mcpSession, a args) (any, error) {
+				return s.get("/api/v2/tasks?status=" + url.QueryEscape(a.str("status")) + "&limit=" + strconv.Itoa(a.num("limit", 20)))
+			}},
+		{name: "task_logs", title: "Read a task's output", cap: auth.InstallsRead, readOnly: true,
+			desc:     "The output of one background task (the last 200 lines).",
+			props:    map[string]any{"id": str("task id")},
+			required: []string{"id"},
+			run: func(s *mcpSession, a args) (any, error) {
+				id, err := a.need("id")
+				if err != nil {
+					return nil, err
+				}
+				var l struct {
+					Lines []string `json:"lines"`
+				}
+				if err := s.call(http.MethodGet, "/api/v2/tasks/"+esc(id)+"/logs", nil, &l); err != nil {
+					return nil, err
+				}
+				if len(l.Lines) > 200 {
+					l.Lines = l.Lines[len(l.Lines)-200:]
+				}
+				return strings.Join(l.Lines, "\n"), nil
+			}},
+		{name: "history", title: "Request history", cap: auth.HistoryRead, readOnly: true,
+			desc:  "Recent requests to this node (who, what, result), newest first.",
+			props: map[string]any{"limit": integer("default 50")},
+			run: func(s *mcpSession, a args) (any, error) {
+				return s.get("/api/v2/history?limit=" + strconv.Itoa(a.num("limit", 50)))
+			}},
+	}
+}
+
+func mcpModelTools() []mcpTool {
+	return []mcpTool{
 		// ---- models ----
 		{name: "list_models", title: "List models", cap: auth.ModelsRead, readOnly: true,
 			desc:  "Configured models, optionally only those of one install (runner).",
@@ -262,7 +319,11 @@ func mcpTools() []mcpTool {
 				return out, s.call(http.MethodPost, "/api/v2/models/"+esc(id)+"/prompt",
 					map[string]any{"benchmark": true, "max_tokens": a.num("max_tokens", 128)}, &out)
 			}},
+	}
+}
 
+func mcpEngineTools() []mcpTool {
+	return []mcpTool{
 		// ---- engines ----
 		{name: "list_installs", title: "List installed engines", cap: auth.InstallsRead, readOnly: true,
 			desc: "Installed engines and apps (runners and services) with their status.",
@@ -374,16 +435,11 @@ func mcpTools() []mcpTool {
 				return out, s.call(http.MethodPost, "/api/v2/installs", map[string]any{"recipe_id": a.str("recipe_id"),
 					"source": a["source"], "inputs": a.obj("inputs"), "id": a.str("id"), "confirm": a.boolean("confirm"), "catalog": a.str("catalog"), "reviewed_hash": a.str("reviewed_hash")}, &out)
 			}},
+	}
+}
 
-		// ---- mesh ----
-		{name: "mesh_nodes", title: "List linked computers", cap: auth.SystemRead,
-			desc:  "This node and the other llbox nodes linked with it (same owner): whether each is online, its GPUs and RAM, and which models and apps it serves and has loaded. Requests for a model another node serves are routed there automatically.",
-			props: map[string]any{},
-			run: func(s *mcpSession, a args) (any, error) {
-				var out any
-				return out, s.call(http.MethodGet, "/api/v2/mesh", nil, &out)
-			}},
-
+func mcpShareTools() []mcpTool {
+	return []mcpTool{
 		// ---- sharing ----
 		{name: "share_create", title: "Create a share link", cap: auth.SharesCreate,
 			desc: "Create a temporary share link (https://<node>/s/<token>) for an install's recipe, a recipe with its model configs, or one model's config. Secrets and local paths are stripped. The link is shown once; it expires (default 24h, max 30 days) and can be limited to a number of downloads.",
@@ -412,7 +468,11 @@ func mcpTools() []mcpTool {
 				var out any
 				return out, s.call(http.MethodPost, "/api/v2/import/resolve", map[string]any{"input": in}, &out)
 			}},
+	}
+}
 
+func mcpFileTools() []mcpTool {
+	return []mcpTool{
 		// ---- files ----
 		{name: "list_files", title: "Browse the models folder", cap: auth.FilesRead, readOnly: true,
 			desc:  "Files and folders in the models folder with sizes and which models use them.",
@@ -443,40 +503,6 @@ func mcpTools() []mcpTool {
 				var out any
 				return out, s.call(http.MethodPost, "/api/v2/hf/download",
 					map[string]any{"repo": a.str("repo"), "include": a["include"], "dest": a.str("dest")}, &out)
-			}},
-
-		// ---- activity ----
-		{name: "tasks", title: "List tasks", cap: auth.InstallsRead, readOnly: true,
-			desc:  "Background jobs (installs, builds, downloads, actions), newest first.",
-			props: map[string]any{"status": str("running | done | failed | canceled"), "limit": integer("default 20")},
-			run: func(s *mcpSession, a args) (any, error) {
-				return s.get("/api/v2/tasks?status=" + url.QueryEscape(a.str("status")) + "&limit=" + strconv.Itoa(a.num("limit", 20)))
-			}},
-		{name: "task_logs", title: "Read a task's output", cap: auth.InstallsRead, readOnly: true,
-			desc:     "The output of one background task (the last 200 lines).",
-			props:    map[string]any{"id": str("task id")},
-			required: []string{"id"},
-			run: func(s *mcpSession, a args) (any, error) {
-				id, err := a.need("id")
-				if err != nil {
-					return nil, err
-				}
-				var l struct {
-					Lines []string `json:"lines"`
-				}
-				if err := s.call(http.MethodGet, "/api/v2/tasks/"+esc(id)+"/logs", nil, &l); err != nil {
-					return nil, err
-				}
-				if len(l.Lines) > 200 {
-					l.Lines = l.Lines[len(l.Lines)-200:]
-				}
-				return strings.Join(l.Lines, "\n"), nil
-			}},
-		{name: "history", title: "Request history", cap: auth.HistoryRead, readOnly: true,
-			desc:  "Recent requests to this node (who, what, result), newest first.",
-			props: map[string]any{"limit": integer("default 50")},
-			run: func(s *mcpSession, a args) (any, error) {
-				return s.get("/api/v2/history?limit=" + strconv.Itoa(a.num("limit", 50)))
 			}},
 	}
 }
