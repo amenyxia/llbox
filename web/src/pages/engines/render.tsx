@@ -101,7 +101,7 @@ export function DataTable({ data }: { data: unknown }) {
     const rows = data as Record<string, unknown>[];
     const cols = [...new Set(rows.flatMap((r) => Object.keys(r)))].slice(0, 12);
     return (
-      <Table className="rounded-xl border border-line">
+      <Table className="rounded-[3px] border border-line">
         <thead>
           <tr>{cols.map((c) => <th key={c}>{c}</th>)}</tr>
         </thead>
@@ -115,14 +115,14 @@ export function DataTable({ data }: { data: unknown }) {
   }
   if (Array.isArray(data) && data.every((x) => x == null || typeof x !== "object")) {
     return (
-      <Table className="rounded-xl border border-line">
+      <Table className="rounded-[3px] border border-line">
         <tbody>{data.slice(0, 200).map((x, i) => <tr key={i}><td className="tabular">{cell(x)}</td></tr>)}</tbody>
       </Table>
     );
   }
   if (isObj(data)) {
     return (
-      <Table className="rounded-xl border border-line">
+      <Table className="rounded-[3px] border border-line">
         <tbody>
           {Object.entries(data).map(([k, v]) => (
             <tr key={k}>
@@ -196,7 +196,7 @@ export function ResultView({ result, render }: { result: ActionResult; render?: 
     case "image": {
       const img = findImage(data) ?? findImage(result.text.trim());
       return img ? (
-        <img src={img} alt="Result" className="max-h-96 max-w-full rounded-xl border border-line" />
+        <img src={img} alt="Result" className="max-h-96 max-w-full rounded-[3px] border border-line" />
       ) : (
         <Code className="max-h-96">{result.text || JSON.stringify(data, null, 2)}</Code>
       );

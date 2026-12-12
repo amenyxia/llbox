@@ -11,7 +11,7 @@ export function ManagingBanner() {
   return (
     <div
       role="status"
-      className="mb-5 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-accent/30 bg-accent-soft px-4 py-2.5 text-[13.5px]"
+      className="mb-5 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[3px] border border-accent/30 bg-accent-soft px-4 py-2.5 text-[13.5px]"
     >
       <Server className="size-4 shrink-0 text-accent" />
       <span className="min-w-48 flex-1">

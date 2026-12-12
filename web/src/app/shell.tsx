@@ -53,6 +53,14 @@ export const NAV: { section?: string; items: NavItem[] }[] = [
   },
 ];
 
+const navItemClass = (active: boolean) =>
+  cn(
+    "flex h-8 items-center gap-2.5 rounded-r-[3px] rounded-l-none border-l-2 px-2.5 text-[13.5px] font-medium transition-colors [&_svg]:size-4",
+    active
+      ? "border-accent bg-raised/70 text-fg"
+      : "border-transparent text-muted hover:bg-raised/50 hover:text-fg",
+  );
+
 function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
   const { me, can } = useMe();
   const on = useFeaturesOn();
@@ -79,12 +87,7 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
                   to={it.to}
                   onClick={onNavigate}
                   aria-current={active ? "page" : undefined}
-                  className={cn(
-                    "relative flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-[13.5px] font-medium transition-colors [&_svg]:size-4",
-                    active
-                      ? "bg-surface text-fg ring-1 ring-line before:absolute before:top-1.5 before:bottom-1.5 before:left-0 before:w-0.5 before:rounded-full before:bg-accent"
-                      : "text-muted hover:bg-raised/80 hover:text-fg",
-                  )}
+                  className={navItemClass(active)}
                 >
                   <span className={active ? "text-accent" : "text-muted"}>{it.icon}</span>
                   {it.label}
@@ -129,30 +132,25 @@ function SidebarFooter({ onNavigate }: { onNavigate?: () => void }) {
   const docsActive = path === "/docs" || path.startsWith("/docs/");
 
   return (
-    <div className="flex flex-col gap-2.5 border-t border-line pt-3">
+    <div className="flex flex-col gap-2.5 border-t border-line px-3 py-3">
       <Link
         to="/docs/$topic"
         params={{ topic }}
         onClick={onNavigate}
         aria-current={docsActive ? "page" : undefined}
-        className={cn(
-          "relative flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-[13.5px] font-medium transition-colors [&_svg]:size-4",
-          docsActive
-            ? "bg-surface text-fg ring-1 ring-line before:absolute before:top-1.5 before:bottom-1.5 before:left-0 before:w-0.5 before:rounded-full before:bg-accent"
-            : "text-muted hover:bg-raised/80 hover:text-fg",
-        )}
+        className={navItemClass(docsActive)}
       >
         <span className={docsActive ? "text-accent" : "text-muted"}>
           <BookOpen />
         </span>
         <span className="flex-1">Docs</span>
         {!docsActive && topic !== "overview" ? (
-          <span className="rounded bg-raised px-1.5 py-0.5 font-mono text-[10.5px] text-faint">{topic}</span>
+          <span className="rounded-[2px] bg-raised px-1.5 py-0.5 font-mono text-[10.5px] text-faint">{topic}</span>
         ) : null}
       </Link>
 
       <div className="flex items-center justify-between gap-2 px-1">
-        <div role="group" aria-label="Theme mode" className="inline-flex items-center rounded-lg border border-line bg-surface p-0.5">
+        <div role="group" aria-label="Theme mode" className="inline-flex items-center rounded-[3px] border border-line bg-surface p-0.5">
           {THEME_MODES.map((m) => {
             const on = theme === m.id;
             return (
@@ -163,7 +161,7 @@ function SidebarFooter({ onNavigate }: { onNavigate?: () => void }) {
                   aria-label={m.label}
                   aria-pressed={on}
                   className={cn(
-                    "grid size-6 place-items-center rounded-md transition-colors",
+                    "grid size-6 place-items-center rounded-[2px] transition-colors",
                     on ? "bg-raised text-fg" : "text-muted hover:text-fg",
                   )}
                 >
@@ -203,8 +201,8 @@ function Brand() {
   const { can } = useMe();
   const sys = useSystem(can("system.read"));
   return (
-    <Link to="/" className="flex items-center gap-2.5 px-2">
-      <div className="grid size-7 place-items-center rounded-lg bg-accent text-accent-fg shadow-card">
+    <Link to="/" className="flex items-center gap-2.5 px-1">
+      <div className="grid size-7 place-items-center rounded-[3px] bg-accent text-accent-fg">
         <BrandMark className="size-4" />
       </div>
       <div className="min-w-0 leading-tight">
@@ -235,7 +233,7 @@ function LoadedPill() {
       <Popover.Trigger asChild>
         <button
           type="button"
-          className="flex h-8 items-center gap-2 rounded-lg border border-line bg-surface px-2.5 text-[12.5px] font-medium transition-colors hover:border-line-strong hover:bg-raised"
+          className="flex h-8 items-center gap-2 rounded-[3px] border border-line bg-surface px-2.5 text-[12.5px] font-medium transition-colors hover:border-line-strong hover:bg-raised"
         >
           <StatusDot tone={live.length ? "ok" : "neutral"} pulse={live.some((x) => x.state === "starting")} />
           <span className="hidden tabular sm:inline">{live.length ? `${live.length} loaded` : "Idle"}</span>
@@ -243,15 +241,15 @@ function LoadedPill() {
         </button>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content align="end" sideOffset={8} className="z-50 w-80 rounded-xl border border-line bg-surface p-2 shadow-pop data-[state=open]:animate-in">
-          <div className="px-2 pt-1 pb-2 text-xs font-medium text-muted">Running now</div>
+        <Popover.Content align="end" sideOffset={8} className="z-50 w-80 rounded-[4px] border border-line bg-surface p-2 shadow-pop data-[state=open]:animate-in">
+          <div className="mb-1 border-b border-line px-2 pt-1 pb-2 text-xs font-medium text-muted">Running now</div>
           {live.length === 0 ? (
-            <p className="px-2 pb-2 text-[13px] text-muted">Nothing is loaded. Models load on demand when requested.</p>
+            <p className="px-2 pt-1 pb-2 text-[13px] text-muted">Nothing is loaded. Models load on demand when requested.</p>
           ) : (
             live.map((x) => {
               const label = x.model?.id ?? x.install_id;
               return (
-                <div key={x.id} className="flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-raised">
+                <div key={x.id} className="flex items-center gap-2 rounded-[2px] px-2 py-1.5 hover:bg-raised">
                   <StatusDot tone={x.state === "ready" ? (x.freed ? "warn" : "ok") : "accent"} pulse={x.state === "starting"} />
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-[13px] font-medium">{label}</div>
@@ -295,25 +293,25 @@ function TaskIndicator() {
         <Button variant="ghost" size="icon" aria-label="Background tasks" className="relative">
           <ListChecks />
           {running.length ? (
-            <span className="absolute top-1 right-1 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[10px] font-semibold text-accent-fg tabular">
+            <span className="absolute top-1 right-1 grid h-4 min-w-4 place-items-center rounded-[2px] bg-accent px-1 text-[10px] font-semibold text-accent-fg tabular">
               {running.length}
             </span>
           ) : null}
         </Button>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content align="end" sideOffset={8} className="z-50 w-80 rounded-xl border border-line bg-surface p-2 shadow-pop data-[state=open]:animate-in">
-          <div className="flex items-center justify-between px-2 pt-1 pb-2">
+        <Popover.Content align="end" sideOffset={8} className="z-50 w-80 rounded-[4px] border border-line bg-surface p-2 shadow-pop data-[state=open]:animate-in">
+          <div className="mb-1 flex items-center justify-between border-b border-line px-2 pt-1 pb-2">
             <span className="text-xs font-medium text-muted">Background tasks</span>
             <Link to="/activity" onClick={() => setOpen(false)} className="text-xs font-medium text-accent hover:underline">
               All activity
             </Link>
           </div>
           {running.length === 0 ? (
-            <p className="px-2 pb-2 text-[13px] text-muted">Nothing running.</p>
+            <p className="px-2 pt-1 pb-2 text-[13px] text-muted">Nothing running.</p>
           ) : (
             running.map((t) => (
-              <div key={t.id} className="space-y-1.5 rounded-lg px-2 py-2">
+              <div key={t.id} className="space-y-1.5 rounded-[2px] px-2 py-2">
                 <div className="flex items-center justify-between gap-2 text-[13px]">
                   <span className="truncate font-medium">{t.title}</span>
                   <span className="shrink-0 text-xs text-muted tabular">{t.progress != null ? `${Math.round(t.progress * 100)}%` : ""}</span>
@@ -339,7 +337,7 @@ function AccountMenu() {
       <MenuTrigger asChild>
         <button
           type="button"
-          className="grid size-8 place-items-center rounded-lg border border-line bg-surface text-[12.5px] font-semibold text-fg uppercase transition-colors hover:border-line-strong hover:bg-raised"
+          className="grid size-8 place-items-center rounded-[3px] border border-line bg-surface text-[12.5px] font-semibold text-fg uppercase transition-colors hover:border-line-strong hover:bg-raised"
           aria-label="Account"
         >
           {name.slice(0, 1)}
@@ -425,15 +423,17 @@ function ShellFrame({ node }: { node: string }) {
     <div className="flex min-h-dvh">
       <a
         href="#main"
-        className="sr-only z-50 rounded-lg bg-surface px-3 py-2 shadow-pop focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
+        className="sr-only z-50 rounded-[3px] bg-surface px-3 py-2 shadow-pop focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
       >
         Skip to content
       </a>
 
       {/* Sidebar (desktop) */}
-      <aside className="sticky top-0 hidden h-dvh w-56 shrink-0 flex-col gap-5 border-r border-line bg-bg px-3 py-3.5 lg:flex">
-        <Brand />
-        <div className="min-h-0 flex-1 overflow-y-auto">
+      <aside className="sticky top-0 hidden h-dvh w-56 shrink-0 flex-col border-r border-line bg-bg lg:flex">
+        <div className="flex h-13 shrink-0 items-center border-b border-line px-3">
+          <Brand />
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-3 py-4">
           <NavLinks />
         </div>
         <SidebarFooter />
@@ -442,14 +442,14 @@ function ShellFrame({ node }: { node: string }) {
       {/* Accessible Drawer (mobile) */}
       <Dialog.Root open={drawer} onOpenChange={setDrawer}>
         <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-40 bg-black/45 backdrop-blur-[2px] lg:hidden" />
+          <Dialog.Overlay className="fixed inset-0 z-40 bg-black/45 lg:hidden" />
           <Dialog.Content
             aria-label="Navigation menu"
-            className="fixed inset-y-0 left-0 z-50 flex w-72 flex-col gap-5 border-r border-line bg-bg px-3 py-3.5 shadow-pop focus:outline-none data-[state=open]:animate-in lg:hidden"
+            className="fixed inset-y-0 left-0 z-50 flex w-72 flex-col border-r border-line bg-bg shadow-pop focus:outline-none data-[state=open]:animate-in lg:hidden"
           >
             <Dialog.Title className="sr-only">Navigation menu</Dialog.Title>
             <Dialog.Description className="sr-only">Navigate between sections of llbox</Dialog.Description>
-            <div className="flex items-center justify-between">
+            <div className="flex h-13 shrink-0 items-center justify-between border-b border-line px-3">
               <Brand />
               <Dialog.Close asChild>
                 <Button variant="ghost" size="icon-sm" aria-label="Close menu">
@@ -457,7 +457,7 @@ function ShellFrame({ node }: { node: string }) {
                 </Button>
               </Dialog.Close>
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto">
+            <div className="min-h-0 flex-1 overflow-y-auto px-3 py-4">
               <NavLinks onNavigate={() => setDrawer(false)} />
             </div>
             <SidebarFooter onNavigate={() => setDrawer(false)} />
@@ -466,7 +466,7 @@ function ShellFrame({ node }: { node: string }) {
       </Dialog.Root>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-13 items-center gap-2 border-b border-line bg-bg/90 px-4 backdrop-blur-md">
+        <header className="sticky top-0 z-30 flex h-13 items-center gap-2 border-b border-line bg-bg px-4">
           <Button variant="ghost" size="icon" className="lg:hidden" onClick={() => setDrawer(true)} aria-label="Open menu">
             <MenuIcon />
           </Button>
@@ -474,7 +474,7 @@ function ShellFrame({ node }: { node: string }) {
             type="button"
             onClick={() => palette.setOpen(true)}
             aria-label="Search or jump to"
-            className="flex h-8 max-sm:shrink-0 items-center gap-2 rounded-lg border border-line bg-surface px-2.5 text-[13px] text-muted transition-colors hover:border-line-strong max-sm:w-8 max-sm:justify-center max-sm:px-0 sm:w-full sm:max-w-72"
+            className="flex h-8 max-sm:shrink-0 items-center gap-2 rounded-[3px] border border-line bg-surface px-2.5 text-[13px] text-muted transition-colors hover:border-line-strong max-sm:w-8 max-sm:justify-center max-sm:px-0 sm:w-full sm:max-w-72"
           >
             <Search className="size-3.5 shrink-0" />
             <span className="flex-1 text-left max-sm:hidden">Jump to model, engine, page…</span>

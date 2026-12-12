@@ -246,7 +246,7 @@ export function ActionControl({ install, instance, action, canRun = true }: { in
 
   const btnStyle = actionButtonStyle(action.tone);
   const control = toggle ? (
-    <div className="flex items-center justify-between gap-3 rounded-xl border border-line bg-surface px-3 py-2.5">
+    <div className="flex items-center justify-between gap-3 rounded-[3px] border border-line bg-surface px-3 py-2.5">
       <div className="min-w-0">
         <div className="truncate text-[13px] font-medium">{action.label}</div>
         {action.state_error ? <div className="truncate text-xs text-bad" title={action.state_error}>Can't tell right now</div> : action.help ? <div className="truncate text-xs text-muted">{action.help}</div> : null}

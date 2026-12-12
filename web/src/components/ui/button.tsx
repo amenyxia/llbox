@@ -6,17 +6,17 @@ type Variant = "primary" | "secondary" | "ghost" | "danger" | "outline";
 type Size = "sm" | "md" | "icon" | "icon-sm";
 
 const variants: Record<Variant, string> = {
-  primary: "bg-accent text-accent-fg hover:brightness-108 active:brightness-95 shadow-card",
+  primary: "bg-accent text-accent-fg hover:brightness-108 active:brightness-95",
   secondary: "bg-raised text-fg hover:bg-line/70 active:bg-line",
   outline: "border border-line bg-surface text-fg hover:border-line-strong hover:bg-raised/70",
   ghost: "text-muted hover:text-fg hover:bg-raised",
-  danger: "bg-bad text-bad-fg hover:brightness-108 active:brightness-95 shadow-card",
+  danger: "bg-bad text-bad-fg hover:brightness-108 active:brightness-95",
 };
 const sizes: Record<Size, string> = {
-  sm: "h-7 px-2.5 text-[13px] gap-1.5 rounded-lg",
-  md: "h-9 px-3.5 gap-2 rounded-lg",
-  icon: "h-9 w-9 rounded-lg",
-  "icon-sm": "h-7 w-7 rounded-md",
+  sm: "h-7 px-2.5 text-[13px] gap-1.5 rounded-[3px]",
+  md: "h-9 px-3.5 gap-2 rounded-[3px]",
+  icon: "h-9 w-9 rounded-[3px]",
+  "icon-sm": "h-7 w-7 rounded-[3px]",
 };
 
 /** Button styling for elements that aren't buttons (e.g. a router Link or <a>). */

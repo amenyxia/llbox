@@ -190,7 +190,7 @@ function RepoPicker({
           <Empty title="No GGUF files in this repository">Try a -GGUF repository.</Empty>
         ) : (
           <>
-            <div role="radiogroup" aria-label="Quantization" className="overflow-hidden rounded-xl border border-line">
+            <div role="radiogroup" aria-label="Quantization" className="overflow-hidden rounded-[3px] border border-line">
               {quants.map((x) => {
                 const on = x.name === quant;
                 return (
@@ -410,7 +410,7 @@ export function Downloader({ canManage, onOpenFolder, onAddModel }: { canManage:
           {search.isError ? <p className="text-[13px] text-bad">{errorMessage(search.error)}</p> : null}
           {search.data && search.data.length === 0 ? <p className="text-[13px] text-muted">No repositories found. Try different words.</p> : null}
           {search.data && search.data.length > 0 ? (
-            <ul className="overflow-hidden rounded-xl border border-line">
+            <ul className="overflow-hidden rounded-[3px] border border-line">
               {search.data.map((r) => (
                 <li key={r.id} className="border-t border-line first:border-t-0">
                   <button

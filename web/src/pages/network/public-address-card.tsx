@@ -53,7 +53,7 @@ export function PublicAddressCard() {
   const warn = warning(value);
   const changed = q.data ? value.trim() !== q.data.public_url : false;
   return (
-    <Card className="p-4">
+    <Card variant="panel" className="p-4">
       <div className="flex flex-wrap items-center gap-2">
         <Globe className="size-4 text-muted" />
         <h2 className="text-[15px] font-semibold">Public address</h2>

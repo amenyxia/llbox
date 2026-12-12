@@ -49,7 +49,7 @@ export function PlanView({ plan }: { plan: Plan }) {
     <div className="space-y-4">
       <div
         className={cn(
-          "flex items-start gap-2.5 rounded-xl px-3 py-2.5 text-[13px] leading-relaxed",
+          "flex items-start gap-2.5 rounded-[3px] px-3 py-2.5 text-[13px] leading-relaxed",
           plan.already_loaded ? "bg-ok-soft text-ok" : plan.fits ? "bg-accent-soft text-accent" : "bg-warn-soft text-warn",
         )}
       >

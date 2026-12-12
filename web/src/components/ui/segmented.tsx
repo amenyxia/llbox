@@ -22,7 +22,7 @@ export function SegmentedControl<T extends string>({
   className?: string;
 }) {
   return (
-    <div role="group" aria-label={label} className={cn("inline-flex max-w-full flex-wrap rounded-lg border border-line bg-surface p-0.5", className)}>
+    <div role="group" aria-label={label} className={cn("inline-flex max-w-full flex-wrap rounded-[3px] border border-line bg-surface p-0.5", className)}>
       {options.map((o) => {
         const active = o.value === value;
         return (
@@ -33,7 +33,7 @@ export function SegmentedControl<T extends string>({
             disabled={disabled}
             onClick={() => onChange(o.value)}
             className={cn(
-              "h-7 rounded-md px-2.5 text-[13px] font-medium transition-colors disabled:opacity-50",
+              "h-7 rounded-[2px] px-2.5 text-[13px] font-medium transition-colors disabled:opacity-50",
               active ? "bg-raised text-fg" : "text-muted hover:text-fg",
             )}
           >

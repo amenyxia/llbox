@@ -92,7 +92,7 @@ function FilesTab({ model, check }: { model: Model; check?: ModelCheck }) {
       <CardBody className="space-y-2">
         {files.length === 0 ? <p className="text-[13px] text-muted">This model has no files yet.</p> : null}
         {files.map((f, i) => (
-          <div key={i} className="flex flex-wrap items-center gap-2 rounded-xl border border-line px-2.5 py-2">
+          <div key={i} className="flex flex-wrap items-center gap-2 rounded-[3px] border border-line px-2.5 py-2">
             <Input
               aria-label="File path"
               value={f.source ?? f.path}
@@ -307,7 +307,7 @@ export function ModelDetailPage({ id }: { id: string }) {
         <ModelCostLine model={id} />
       </div>
       {installs.data && !installs.data.some((i) => i.id === model.install_id) ? (
-        <div className="mb-4 rounded-xl bg-bad-soft px-4 py-3 text-[13px] text-bad">
+        <div className="mb-4 rounded-[3px] bg-bad-soft px-4 py-3 text-[13px] text-bad">
           <p className="font-medium">This model needs an engine</p>
           <p>
             Its engine, {model.install_id}, isn&rsquo;t installed any more. Install it again from the <Link to="/catalog" className="underline">catalog</Link> (name the install{" "}

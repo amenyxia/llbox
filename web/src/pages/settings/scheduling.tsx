@@ -99,7 +99,7 @@ function DryRun() {
           </Button>
         </div>
         {plan ? (
-          <div className="space-y-2 rounded-xl bg-raised p-3 text-[13px] leading-relaxed">
+          <div className="space-y-2 rounded-[3px] bg-raised p-3 text-[13px] leading-relaxed">
             <div className="flex flex-wrap items-center gap-2">
               <Badge tone={plan.already_loaded ? "accent" : plan.fits ? "ok" : "bad"}>{plan.already_loaded ? "Already loaded" : plan.fits ? "Fits" : "Won't fit"}</Badge>
               {plan.evict.length ? <Badge tone="warn">Unloads {plan.evict.length}</Badge> : null}
@@ -187,7 +187,7 @@ export function SchedulingPanel() {
             <CardHeader title="Examples" description="Adds the snippet to the end of the editor. Review, then save." />
             <CardBody className="space-y-2">
               {EXAMPLES.map((e) => (
-                <button key={e.title} onClick={() => insert(e.yaml)} className="w-full rounded-xl border border-line p-3 text-left hover:bg-raised">
+                <button key={e.title} onClick={() => insert(e.yaml)} className="w-full rounded-[3px] border border-line p-3 text-left hover:bg-raised">
                   <div className="text-[13px] font-medium">{e.title}</div>
                   <div className="text-xs text-muted">{e.text}</div>
                 </button>

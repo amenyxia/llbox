@@ -30,7 +30,7 @@ export function Select({
         id={id}
         aria-label={ariaLabel}
         className={cn(
-          "inline-flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-line bg-surface px-3 text-left",
+          "inline-flex h-9 w-full items-center justify-between gap-2 rounded-[3px] border border-line bg-surface px-3 text-left",
           "hover:border-line-strong focus:border-accent focus:ring-3 focus:ring-accent/15 focus:outline-none data-[placeholder]:text-faint disabled:opacity-60",
           className,
         )}
@@ -44,7 +44,7 @@ export function Select({
         <S.Content
           position="popper"
           sideOffset={6}
-          className="z-50 max-h-80 min-w-(--radix-select-trigger-width) overflow-hidden rounded-xl border border-line bg-surface shadow-pop data-[state=open]:animate-in"
+          className="z-50 max-h-80 min-w-(--radix-select-trigger-width) overflow-hidden rounded-[4px] border border-line bg-surface shadow-pop data-[state=open]:animate-in"
         >
           <S.Viewport className="p-1">
             {options.map((o) => (
@@ -52,7 +52,7 @@ export function Select({
                 key={o.value}
                 value={o.value}
                 disabled={o.disabled}
-                className="relative flex min-h-8 cursor-default items-center rounded-lg py-1.5 pr-2 pl-7 text-[13px] outline-none select-none data-[disabled]:opacity-50 data-[highlighted]:bg-raised"
+                className="relative flex min-h-8 cursor-default items-center rounded-[2px] py-1.5 pr-2 pl-7 text-[13px] outline-none select-none data-[disabled]:opacity-50 data-[highlighted]:bg-raised"
               >
                 <S.ItemIndicator className="absolute left-2">
                   <Check className="size-3.5 text-accent" />

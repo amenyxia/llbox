@@ -341,7 +341,7 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
   );
 
   if (catalog.isLoading || effective.isLoading) return <Skeleton className="h-64" />;
-  if (catalog.isError) return <Card className="p-4 text-[13px] text-bad">Couldn&rsquo;t load this engine&rsquo;s settings: {errorMessage(catalog.error)}</Card>;
+  if (catalog.isError) return <Card variant="panel" className="p-4 text-[13px] text-bad">Couldn&rsquo;t load this engine&rsquo;s settings: {errorMessage(catalog.error)}</Card>;
 
   return (
     <div className="space-y-4">
@@ -351,7 +351,7 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
       </p>
 
       {needsReload && reload?.loaded ? (
-        <div className="flex flex-wrap items-center gap-3 rounded-xl bg-accent-soft px-3 py-2.5 text-[13px] text-accent">
+        <div className="flex flex-wrap items-center gap-3 rounded-[3px] bg-accent-soft px-3 py-2.5 text-[13px] text-accent">
           <span className="min-w-0 flex-1">Saved. This model is loaded, so the new settings aren&rsquo;t active yet.</span>
           <Button
             size="sm"
@@ -391,16 +391,16 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
       </div>
 
       {shown.length === 0 ? (
-        <Card className="p-6 text-center text-[13px] text-muted">{all.length === 0 ? "This engine has no editable settings." : "No settings match."}</Card>
+        <Card variant="panel" className="p-6 text-center text-[13px] text-muted">{all.length === 0 ? "This engine has no editable settings." : "No settings match."}</Card>
       ) : (!rawOn || view === "basic") && !needle ? (
-        <Card className="overflow-hidden">{shown.map(row)}</Card>
+        <Card variant="panel" className="overflow-hidden">{shown.map(row)}</Card>
       ) : (
         <div className="space-y-3">
           {groups.map(([g, ps]) => {
             const isOpen = !!needle || (open ? open.has(g) : g === groups[0][0]);
             const setCount = ps.filter((p) => draft[p.key] != null).length;
             return (
-              <Card key={g} className="overflow-hidden">
+              <Card variant="panel" key={g} className="overflow-hidden">
                 <button
                   type="button"
                   aria-expanded={isOpen}
@@ -434,7 +434,7 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
       </Card> : null}
 
       {canEdit && (dirty || errors.length > 0 || save.isPending) ? (
-        <div className={cn("sticky bottom-3 z-10 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface px-3 py-2.5 shadow-pop")}>
+        <div className={cn("sticky bottom-3 z-10 flex flex-wrap items-center gap-2 rounded-[4px] border border-line bg-surface px-3 py-2.5 shadow-pop")}>
           <span className="min-w-0 flex-1 text-[13px] text-muted">
             {errors.length ? <span className="text-bad">Fix {errors.length} invalid value{errors.length === 1 ? "" : "s"} to save.</span> : `${changedKeys.length} unsaved change${changedKeys.length === 1 ? "" : "s"}`}
           </span>

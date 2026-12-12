@@ -115,7 +115,7 @@ function Invite() {
             body: "It can run models and recipes for you, but gets no accounts, keys or settings, can't reach your other computers, and has no web interface; you manage it from here.",
           },
         ].map((o) => (
-          <label key={String(o.value)} className="flex cursor-pointer items-start gap-2 rounded-xl border border-line p-3 text-[13px]">
+          <label key={String(o.value)} className="flex cursor-pointer items-start gap-2 rounded-[3px] border border-line p-3 text-[13px]">
             <input type="radio" name="link-kind" className="mt-1" checked={worker === o.value} onChange={() => { setWorker(o.value); reset(); }} />
             <span>
               <span className="block font-medium">{o.title}</span>
@@ -175,7 +175,7 @@ function Join({ onDone }: { onDone: () => void }) {
       <Field label="Code" htmlFor="join-code">
         <Textarea id="join-code" rows={3} value={code} spellCheck={false} autoComplete="off" className="font-mono text-[12.5px] break-all" onChange={(e) => setCode(e.target.value)} placeholder="Paste the code…" />
       </Field>
-      <div className="flex items-start gap-2 rounded-xl border border-warn/30 bg-warn-soft p-3 text-[13px] text-warn">
+      <div className="flex items-start gap-2 rounded-[3px] border border-warn/30 bg-warn-soft p-3 text-[13px] text-warn">
         <TriangleAlert className="mt-0.5 size-4 shrink-0" />
         <p>
           This computer will use the accounts, keys and settings of the computers you join. Its own accounts are replaced. You'll sign in again with an account from the other computer.

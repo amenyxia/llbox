@@ -396,7 +396,7 @@ function KeyDialog({
 
           {models.length > 0 ? <ModelPreview models={models} protocols={protocols} choose={choose} /> : null}
 
-          <div className="flex items-start justify-between gap-3 rounded-xl border border-line p-3">
+          <div className="flex items-start justify-between gap-3 rounded-[3px] border border-line p-3">
             <label htmlFor="key-choose" className="min-w-0 text-[13px] font-medium">
               Let apps pick which computer runs the model
               <span className="block text-xs font-normal text-muted">
@@ -441,7 +441,7 @@ function KeyDialog({
           </Field>
 
           {mine.length > 0 ? (
-            <div className="space-y-2 rounded-xl border border-line p-3">
+            <div className="space-y-2 rounded-[3px] border border-line p-3">
               <label className="flex items-center justify-between gap-3 text-[13px] font-medium">
                 <span>
                   Let it manage llbox itself

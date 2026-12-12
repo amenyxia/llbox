@@ -67,7 +67,7 @@ export function CatalogsPanel() {
               Only the engines built into llbox are listed. Add a catalog's web address below to get more.
             </Empty>
           ) : (
-            <ul className="divide-y divide-line rounded-xl border border-line">
+            <ul className="divide-y divide-line rounded-[3px] border border-line">
               {list.map((c) => (
                 <li key={c.url} className="flex flex-wrap items-start gap-x-3 gap-y-2 p-3">
                   <div className="min-w-0 flex-1 basis-56">

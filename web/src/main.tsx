@@ -47,7 +47,7 @@ function Gate() {
       return (
         <div className="grid min-h-dvh place-items-center px-4">
           <div className="w-full max-w-sm rounded-(--radius-card) border border-line bg-surface p-6 text-center">
-            <div className="mx-auto mb-3 grid size-10 place-items-center rounded-xl bg-bad-soft text-bad">
+            <div className="mx-auto mb-3 grid size-10 place-items-center rounded-[3px] bg-bad-soft text-bad">
               <AlertTriangle className="size-5" />
             </div>
             <h1 className="text-base font-semibold">Can&rsquo;t reach llbox</h1>

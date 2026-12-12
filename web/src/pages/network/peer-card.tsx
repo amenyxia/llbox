@@ -33,7 +33,7 @@ export function SelfCard({ st, canManage }: { st: MeshStatus; canManage: boolean
   const [editing, setEditing] = useState(false);
   const addresses = st.addresses ?? [];
   return (
-    <Card className="p-4">
+    <Card variant="panel" className="p-4">
       <div className="flex flex-wrap items-center gap-2">
         <Monitor className="size-4 text-muted" />
         <h2 className="text-[15px] font-semibold">{st.name || "This computer"}</h2>
@@ -101,7 +101,7 @@ export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: 
   const gpus = d ? realGpus(d) : [];
 
   return (
-    <Card className={cn("flex min-w-0 flex-col p-4", removed && "opacity-75")}>
+    <Card variant="panel" className={cn("flex min-w-0 flex-col p-4", removed && "opacity-75")}>
       <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
         <div className="min-w-0 flex-1 basis-48">
           <div className="flex flex-wrap items-center gap-2">

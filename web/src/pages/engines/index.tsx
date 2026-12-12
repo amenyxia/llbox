@@ -89,7 +89,7 @@ function EngineRow({ install, instances, mounts }: { install: Install; instances
   const footerLinks = primaryLink ? [] : links;
 
   return (
-    <Card className="p-4">
+    <Card variant="panel" className="p-4">
       <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
         <div className="min-w-0 flex-1 basis-60">
           <div className="flex flex-wrap items-center gap-2">

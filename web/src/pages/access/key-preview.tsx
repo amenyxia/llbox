@@ -20,7 +20,7 @@ export function ModelPreview({ models, protocols, choose }: { models: string[]; 
   const shown = 40;
   const list = q.data ?? [];
   return (
-    <div className="space-y-1.5 rounded-xl border border-line bg-raised/40 p-3" aria-live="polite">
+    <div className="space-y-1.5 rounded-[3px] border border-line bg-raised/40 p-3" aria-live="polite">
       <div className="text-[13px] font-medium">This key can use</div>
       {q.error ? (
         <p className="text-xs text-bad">{errorMessage(q.error)}</p>

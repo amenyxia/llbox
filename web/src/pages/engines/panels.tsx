@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ExternalLink, Play, Puzzle, Search } from "lucide-react";
+import { ExternalLink, Maximize2, Minimize2, Play, Puzzle, Search } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage, getTarget, seg } from "@/lib/api";
 import { useCan } from "@/lib/auth";
@@ -17,7 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Progress, Skeleton } from "@/components/ui/misc";
 import { ActionControl, InputFields, missingRequired, RunOutcome, useActions, useRunAction, type RunOut } from "./actions";
 import { DataTable, findNumber, Markdown, ResultView, safeHref } from "./render";
-import { instancePath, instanceTone, stripAnsi } from "./shared";
+import { instancePath, instanceTone, mountUrl, stripAnsi, useGateway, useRoutes } from "./shared";
 
 export type PanelDef = { id: string; widget: string; title: string; size: "normal" | "wide" | "full"; config: Record<string, unknown> };
 
@@ -68,8 +68,9 @@ export function PanelView({ install, panel, instance }: { install: string; panel
     case "markdown":
       return <Markdown text={str(cfg.text)} />;
     case "link":
+      return <LinkWidget url={str(cfg.url)} />;
     case "embed":
-      return <LinkWidget url={str(cfg.url)} embed={panel.widget === "embed"} />;
+      return <EmbedWidget install={install} instance={instance} url={str(cfg.url)} title={panelTitle(panel)} />;
     default:
       return (
         <div className="flex items-center gap-3 text-[13px] text-muted">
@@ -84,6 +85,9 @@ export function PanelView({ install, panel, instance }: { install: string; panel
 
 /** A panel framed as a card with its title. */
 export function PanelCard({ install, panel, instance, actions }: { install: string; panel: PanelDef; instance?: string; actions?: ReactNode }) {
+  if (panel.widget === "embed") {
+    return <EmbedPanelCard install={install} panel={panel} instance={instance} actions={actions} />;
+  }
   return (
     <Card className="min-w-0">
       <CardHeader title={panelTitle(panel)} actions={actions} />
@@ -319,10 +323,10 @@ export function LogView({ instanceId, running, compact }: { instanceId: string; 
           <Button variant={follow ? "secondary" : "outline"} onClick={() => setFollow(!follow)} aria-pressed={follow}>
             Follow latest
           </Button>
-          {running ? <Badge tone="ok">Live</Badge> : <Badge>Stopped</Badge>}
+          {running ? <Badge tone="ok">Running</Badge> : <Badge>Stopped</Badge>}
         </div>
       )}
-      <div ref={box} className={cn("overflow-auto rounded-xl border border-line bg-raised p-3", compact ? "h-44" : "h-[min(60vh,32rem)]")}>
+      <div ref={box} className={cn("overflow-auto rounded-[3px] border border-line bg-raised p-3", compact ? "h-44" : "h-[min(60vh,32rem)]")}>
         {q.isPending ? (
           <Skeleton className="h-full" />
         ) : (
@@ -561,12 +565,121 @@ function FormWidget({ install, instance, action, render }: { install: string; in
 
 // ---- link / embed ----
 
-function LinkWidget({ url, embed }: { url: string; embed: boolean }) {
+const EmbedCardContext = createContext<{ expanded: boolean; inCard: boolean } | null>(null);
+
+function useEmbedTarget(install: string, instance?: string, fallbackUrl?: string) {
+  const inst = useInstances();
+  const routes = useRoutes();
+  const gw = useGateway();
+  const hasLive = inst.data?.some((x) => (instance ? x.id === instance : x.install_id === install) && isLive(x)) ?? false;
+  const serviceMountUrl =
+    (routes.data?.mounts ?? [])
+      .filter((m) => m.install === install)
+      .map((m) => mountUrl(m, gw))
+      .find(Boolean) ?? null;
+  const href = serviceMountUrl ?? (fallbackUrl ? safeHref(fallbackUrl) : null);
+  return {
+    instPending: inst.isPending,
+    routesPending: routes.isPending,
+    hasLive,
+    href,
+  };
+}
+
+function EmbedHeaderActions({ href, expanded, onToggle }: { href: string; expanded: boolean; onToggle: () => void }) {
+  return (
+    <>
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        aria-label={expanded ? "Minimize" : "Maximize"}
+        title={expanded ? "Minimize" : "Maximize"}
+        onClick={onToggle}
+      >
+        {expanded ? <Minimize2 /> : <Maximize2 />}
+      </Button>
+      <a
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label="Open in new tab"
+        title="Open in new tab"
+        className={buttonClass("ghost", "icon-sm")}
+      >
+        <ExternalLink />
+      </a>
+    </>
+  );
+}
+
+function EmbedPanelCard({ install, panel, instance, actions }: { install: string; panel: PanelDef; instance?: string; actions?: ReactNode }) {
+  const [expanded, setExpanded] = useState(false);
+  const { hasLive, href } = useEmbedTarget(install, instance, str(panel.config?.url));
+  const headerActions =
+    actions || (hasLive && href) ? (
+      <>
+        {actions}
+        {hasLive && href ? <EmbedHeaderActions href={href} expanded={expanded} onToggle={() => setExpanded((e) => !e)} /> : null}
+      </>
+    ) : undefined;
+
+  return (
+    <Card className="min-w-0">
+      <CardHeader title={panelTitle(panel)} actions={headerActions} />
+      <CardBody>
+        <EmbedCardContext.Provider value={{ expanded, inCard: true }}>
+          <PanelView install={install} panel={panel} instance={instance} />
+        </EmbedCardContext.Provider>
+      </CardBody>
+    </Card>
+  );
+}
+
+function EmbedWidget({ install, instance, url, title }: { install: string; instance?: string; url: string; title: string }) {
+  const cardCtx = useContext(EmbedCardContext);
+  const [localExpanded, setLocalExpanded] = useState(false);
+  const expanded = cardCtx?.inCard ? cardCtx.expanded : localExpanded;
+  const { instPending, routesPending, hasLive, href } = useEmbedTarget(install, instance, url);
+
+  if (instPending) return <Skeleton className="h-48" />;
+  if (!hasLive) {
+    return (
+      <div className="flex h-40 items-center justify-center rounded-[3px] border border-dashed border-line bg-raised/50 px-4 text-center">
+        <p className="text-[13px] text-muted">Start this service to load its embedded UI.</p>
+      </div>
+    );
+  }
+  if (!href) {
+    if (routesPending) return <Skeleton className="h-48" />;
+    return <Note>This service doesn&apos;t have an embedded web URL right now.</Note>;
+  }
+
+  return (
+    <div className="space-y-2">
+      {!cardCtx?.inCard ? (
+        <div className="flex items-center justify-end gap-1">
+          <EmbedHeaderActions href={href} expanded={expanded} onToggle={() => setLocalExpanded((e) => !e)} />
+        </div>
+      ) : null}
+      <iframe
+        src={href}
+        title={title || "Embedded UI"}
+        className={cn(
+          "w-full rounded-[3px] border border-line bg-surface transition-[height] duration-200",
+          expanded ? "h-[80vh]" : "h-[520px]",
+        )}
+        allow="clipboard-read; clipboard-write"
+      />
+    </div>
+  );
+}
+
+function LinkWidget({ url }: { url: string }) {
   const href = safeHref(url);
   if (!href) return <Note>This link isn't a web address llbox can open.</Note>;
   return (
     <div className="space-y-2">
-      <Note>{embed ? "This opens in its own tab." : url}</Note>
+      <Note>{url}</Note>
       <a href={href} target="_blank" rel="noopener noreferrer" className={buttonClass("outline", "sm")}>
         <ExternalLink /> Open
       </a>

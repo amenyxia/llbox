@@ -12,7 +12,7 @@ export function MenuContent({ children, align = "end", className }: { children: 
         align={align}
         sideOffset={6}
         className={cn(
-          "z-50 min-w-44 rounded-xl border border-line bg-surface p-1 shadow-pop data-[state=open]:animate-in",
+          "z-50 min-w-44 rounded-[4px] border border-line bg-surface p-1 shadow-pop data-[state=open]:animate-in",
           className,
         )}
       >
@@ -42,7 +42,7 @@ export function MenuItem({
       disabled={disabled}
       onSelect={onSelect}
       className={cn(
-        "flex h-8 cursor-default items-center gap-2 rounded-lg px-2 text-[13px] outline-none select-none data-[disabled]:opacity-50",
+        "flex h-8 cursor-default items-center gap-2 rounded-[2px] px-2 text-[13px] outline-none select-none data-[disabled]:opacity-50",
         "data-[highlighted]:bg-raised [&_svg]:size-4",
         danger ? "text-bad" : "text-fg",
         className,

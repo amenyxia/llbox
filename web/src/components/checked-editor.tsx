@@ -16,7 +16,7 @@ export function ProblemList({ problems, onJump, checking }: { problems: Problem[
       role="status"
       aria-live="polite"
       aria-label={`${errors} problem${errors === 1 ? "" : "s"}, ${problems.length - errors} warning${problems.length - errors === 1 ? "" : "s"}`}
-      className={cn("rounded-xl border border-line bg-raised/60 text-[13px] transition-opacity", checking && "opacity-70")}
+      className={cn("rounded-[3px] border border-line bg-raised/60 text-[13px] transition-opacity", checking && "opacity-70")}
     >
       <ul className="max-h-40 divide-y divide-line overflow-y-auto">
         {problems.map((p, i) => {

@@ -14,10 +14,10 @@
   --font-mono: "JetBrains Mono Variable", ui-monospace, monospace;
 
   --color-bg: oklch(0.972 0.003 95);
-  --color-surface: oklch(1 0 0);
-  --color-raised: oklch(0.946 0.004 95);
-  --color-line: oklch(0.892 0.006 240);
-  --color-line-strong: oklch(0.805 0.009 240);
+  --color-surface: oklch(0.992 0.002 95);
+  --color-raised: oklch(0.948 0.003 95);
+  --color-line: oklch(0.916 0.004 240);
+  --color-line-strong: oklch(0.835 0.007 240);
   --color-fg: oklch(0.18 0.008 240);
   --color-muted: oklch(0.45 0.012 240);
   --color-faint: oklch(0.51 0.012 240);
@@ -34,9 +34,9 @@
   --color-bad-fg: oklch(0.99 0 0);
   --color-bad-soft: oklch(0.95 0.032 25);
 
-  --radius-card: 0.75rem;
-  --shadow-card: 0 1px 1px oklch(0 0 0 / 0.03);
-  --shadow-pop: 0 12px 32px -12px oklch(0 0 0 / 0.22), 0 4px 10px -4px oklch(0 0 0 / 0.08);
+  --radius-card: 3px;
+  --shadow-card: none;
+  --shadow-pop: 0 8px 20px -6px oklch(0 0 0 / 0.16), 0 1px 3px oklch(0 0 0 / 0.08);
 
   --animate-in: in 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
   @keyframes in {
@@ -56,10 +56,10 @@
 
 .dark {
   --color-bg: oklch(0.155 0.007 245);
-  --color-surface: oklch(0.195 0.009 245);
-  --color-raised: oklch(0.24 0.011 245);
-  --color-line: oklch(0.285 0.011 245);
-  --color-line-strong: oklch(0.365 0.013 245);
+  --color-surface: oklch(0.180 0.008 245);
+  --color-raised: oklch(0.222 0.009 245);
+  --color-line: oklch(0.258 0.009 245);
+  --color-line-strong: oklch(0.335 0.011 245);
   --color-fg: oklch(0.955 0.004 245);
   --color-muted: oklch(0.72 0.012 245);
   --color-faint: oklch(0.63 0.012 245);
@@ -76,8 +76,8 @@
   --color-bad-fg: oklch(0.15 0.015 24);
   --color-bad-soft: oklch(0.29 0.055 24);
 
-  --shadow-card: 0 1px 0 oklch(0 0 0 / 0.25);
-  --shadow-pop: 0 16px 40px -10px oklch(0 0 0 / 0.7);
+  --shadow-card: none;
+  --shadow-pop: 0 12px 28px -6px oklch(0 0 0 / 0.65), 0 0 0 1px oklch(1 0 0 / 0.04);
 
   --cm-key: oklch(0.78 0.13 48);
   --cm-str: oklch(0.78 0.125 148);

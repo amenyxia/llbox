@@ -226,7 +226,7 @@ function TaskDialog({ task }: { task: Task }) {
             const el = e.currentTarget;
             stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
           }}
-          className="h-72 overflow-auto rounded-xl border border-line bg-raised p-3 font-mono text-[12px] leading-relaxed whitespace-pre-wrap break-all"
+          className="h-72 overflow-auto rounded-[3px] border border-line bg-raised p-3 font-mono text-[12px] leading-relaxed whitespace-pre-wrap break-all"
         >
           {lines.length ? lines.join("\n") : <span className="text-faint">No log output yet.</span>}
         </pre>

@@ -44,7 +44,7 @@ export function CopyBox({ value, label, mono = true }: { value: string; label: s
 export function Notes({ notes, title = "Left out for safety" }: { notes: string[]; title?: string }) {
   if (!notes.length) return null;
   return (
-    <div className="space-y-1.5 rounded-xl border border-line bg-raised/50 p-3 text-[13px]">
+    <div className="space-y-1.5 rounded-[3px] border border-line bg-raised/50 p-3 text-[13px]">
       <p className="font-medium">{title}</p>
       <ul className="list-disc space-y-1 pl-5 text-muted">
         {notes.map((n, i) => (

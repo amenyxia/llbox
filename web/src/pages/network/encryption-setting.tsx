@@ -134,7 +134,7 @@ export function ReceiverEncryptionSetting({ canManage }: { canManage: boolean })
   if (remote || (q.isError && !q.data)) return null;
   const accepting = q.data?.mode === "optional";
   return (
-    <details className="rounded-xl border border-line px-3 py-2 text-[13px]">
+    <details className="rounded-[3px] border border-line px-3 py-2 text-[13px]">
       <summary className="cursor-pointer select-none text-xs font-medium text-muted">Advanced</summary>
       <div className="mt-2 flex items-start justify-between gap-3">
         {q.isPending ? (

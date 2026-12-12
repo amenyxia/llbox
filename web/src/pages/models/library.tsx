@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, FileUp, Pencil, Share2, Trash2 } from "lucide-react";
+import { ArrowLeftRight, Check, ChevronDown, Download, FileUp, Pencil, Share2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, apiUrl, errorMessage, seg } from "@/lib/api";
 import { useCan } from "@/lib/auth";
+import { useInstalls } from "@/lib/queries";
 import { timeAgo } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -11,6 +12,7 @@ import { Card } from "@/components/ui/card";
 import { CheckedEditor } from "@/components/checked-editor";
 import { Confirm, Dialog, DialogContent } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/input";
+import { Menu, MenuContent, MenuItem, MenuLabel, MenuTrigger } from "@/components/ui/menu";
 import { Skeleton } from "@/components/ui/misc";
 import { Tooltip } from "@/components/ui/tooltip";
 
@@ -19,6 +21,12 @@ export type LibraryIni = { name: string; text?: string; models: string[]; warnin
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,79}$/;
 export const nameOk = (s: string) => NAME.test(s) && s === s.trim();
+
+export type ActivateIniResult = {
+  active: string;
+  install_id: string;
+  report: { created: string[]; updated: string[]; warnings: string[]; needs_download?: string[] };
+};
 
 export function useLibraryIni() {
   return useQuery({
@@ -29,6 +37,33 @@ export function useLibraryIni() {
   });
 }
 
+export function useActiveLibraryIni(enabled = true) {
+  return useQuery({
+    enabled,
+    queryKey: ["library", "ini", "active"],
+    queryFn: async () => (await api.get<{ active: Record<string, string> }>("/library/ini/active")).active,
+    staleTime: 30_000,
+    retry: false,
+  });
+}
+
+export function useActivateLibraryIni() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ name, installId, replace = true }: { name: string; installId: string; replace?: boolean }) =>
+      api.post<ActivateIniResult>(`/library/ini/${seg(name)}/activate`, { install_id: installId, replace }),
+    onSuccess: (res, vars) => {
+      const total = res.report.created.length + res.report.updated.length;
+      toast.success(`Switched to preset "${vars.name}"`, {
+        description: `${total} model${total === 1 ? "" : "s"} active on ${vars.installId}.`,
+      });
+      void qc.invalidateQueries({ queryKey: ["models"] });
+      void qc.invalidateQueries({ queryKey: ["library"] });
+    },
+    onError: (e) => toast.error("Couldn't switch preset", { description: errorMessage(e) }),
+  });
+}
+
 function when(ms: number) {
   return timeAgo(new Date(ms).toISOString());
 }
@@ -36,9 +71,14 @@ function when(ms: number) {
 /** The files of the shared library, with what to do with each. Hidden while there are none. */
 export function LibraryCard({ onImport }: { onImport: (f: { name: string; text: string }) => void }) {
   const q = useLibraryIni();
+  const activeQ = useActiveLibraryIni();
+  const installs = useInstalls();
   const canEdit = useCan("models.edit");
   const qc = useQueryClient();
   const [open, setOpen] = useState<string | null>(null);
+  const runners = (installs.data ?? []).filter((i) => i.kind === "runner");
+  const active = activeQ.data ?? {};
+  const activate = useActivateLibraryIni();
   const del = useMutation({
     mutationFn: (name: string) => api.del(`/library/ini/${seg(name)}`),
     onSuccess: () => {
@@ -60,54 +100,97 @@ export function LibraryCard({ onImport }: { onImport: (f: { name: string; text: 
       <div>
         <h2 id="shared-ini" className="text-[15px] font-semibold">Shared model files</h2>
         <p className="text-[13px] text-muted">
-          .ini files kept for all your computers. Import one here to add its models to this computer; change it once and it changes everywhere.
+          .ini files kept for all your computers. Activate one as a preset or import it on this computer; change it once and it changes everywhere.
         </p>
       </div>
-      <Card className="overflow-hidden">
-        {q.data.map((f) => (
-          <div key={f.name} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line px-4 py-3 first:border-t-0">
-            <div className="min-w-0 flex-1 basis-56">
-              <p className="truncate font-medium">{f.name}</p>
-              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted">
-                <span>
-                  {f.models.length} model{f.models.length === 1 ? "" : "s"}
-                  {f.models.length ? `: ${f.models.slice(0, 3).join(", ")}${f.models.length > 3 ? ` and ${f.models.length - 3} more` : ""}` : ""}
-                </span>
-                <span>· {f.updated_by ? `saved by ${f.updated_by}, ` : ""}{when(f.updated_at)}</span>
-                {f.warnings?.length ? (
-                  <Tooltip content={f.warnings.join("\n")}><Badge tone="warn">{f.warnings.length} warning{f.warnings.length === 1 ? "" : "s"}</Badge></Tooltip>
+      <Card variant="panel" className="overflow-hidden">
+        {q.data.map((f) => {
+          const activeNames = Object.entries(active)
+            .filter(([, ini]) => ini === f.name)
+            .map(([id]) => runners.find((r) => r.id === id)?.name ?? id);
+          const activatingThis = activate.isPending && activate.variables?.name === f.name;
+          return (
+            <div key={f.name} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line px-4 py-3 first:border-t-0">
+              <div className="min-w-0 flex-1 basis-56">
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="truncate font-medium">{f.name}</p>
+                  {activeNames.length > 0 ? (
+                    <Badge tone="ok">
+                      <Check /> Active{runners.length > 1 ? ` · ${activeNames.join(", ")}` : ""}
+                    </Badge>
+                  ) : null}
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted">
+                  <span>
+                    {f.models.length} model{f.models.length === 1 ? "" : "s"}
+                    {f.models.length ? `: ${f.models.slice(0, 3).join(", ")}${f.models.length > 3 ? ` and ${f.models.length - 3} more` : ""}` : ""}
+                  </span>
+                  <span>· {f.updated_by ? `saved by ${f.updated_by}, ` : ""}{when(f.updated_at)}</span>
+                  {f.warnings?.length ? (
+                    <Tooltip content={f.warnings.join("\n")}><Badge tone="warn">{f.warnings.length} warning{f.warnings.length === 1 ? "" : "s"}</Badge></Tooltip>
+                  ) : null}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1">
+                {canEdit && runners.length === 1 ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    loading={activatingThis}
+                    onClick={() => activate.mutate({ name: f.name, installId: runners[0].id })}
+                  >
+                    <ArrowLeftRight /> Activate
+                  </Button>
+                ) : canEdit && runners.length > 1 ? (
+                  <Menu>
+                    <MenuTrigger asChild>
+                      <Button size="sm" variant="secondary" loading={activatingThis}>
+                        <ArrowLeftRight /> Activate <ChevronDown className="size-3.5 text-muted" />
+                      </Button>
+                    </MenuTrigger>
+                    <MenuContent>
+                      <MenuLabel>Activate on engine</MenuLabel>
+                      {runners.map((r) => (
+                        <MenuItem
+                          key={r.id}
+                          icon={active[r.id] === f.name ? <Check className="text-ok" /> : undefined}
+                          onSelect={() => activate.mutate({ name: f.name, installId: r.id })}
+                        >
+                          {r.name}
+                        </MenuItem>
+                      ))}
+                    </MenuContent>
+                  </Menu>
+                ) : null}
+                {canEdit ? (
+                  <Button size="sm" variant="outline" loading={pick.isPending && pick.variables === f.name} onClick={() => pick.mutate(f.name)}>
+                    <FileUp /> Import on this computer
+                  </Button>
+                ) : null}
+                <Button size="icon-sm" variant="ghost" aria-label={`${canEdit ? "Edit" : "View"} ${f.name}`} onClick={() => setOpen(f.name)}>
+                  <Pencil />
+                </Button>
+                <a
+                  href={apiUrl(`/library/ini/${seg(f.name)}?download=1`)}
+                  aria-label={`Download ${f.name}`}
+                  className="inline-flex size-8 items-center justify-center rounded-lg text-muted transition-colors hover:bg-raised hover:text-fg [&_svg]:size-4"
+                >
+                  <Download />
+                </a>
+                {canEdit ? (
+                  <Confirm
+                    trigger={<Button size="icon-sm" variant="ghost" aria-label={`Remove ${f.name} from the shared library`}><Trash2 /></Button>}
+                    danger
+                    title={`Remove ${f.name}?`}
+                    description="It's removed from the shared library on all your computers. Models already imported from it stay."
+                    confirmLabel="Remove"
+                    onConfirm={() => del.mutateAsync(f.name).catch(() => undefined)}
+                  />
                 ) : null}
               </div>
             </div>
-            <div className="flex flex-wrap items-center gap-1">
-              {canEdit ? (
-                <Button size="sm" variant="outline" loading={pick.isPending && pick.variables === f.name} onClick={() => pick.mutate(f.name)}>
-                  <FileUp /> Import on this computer
-                </Button>
-              ) : null}
-              <Button size="icon-sm" variant="ghost" aria-label={`${canEdit ? "Edit" : "View"} ${f.name}`} onClick={() => setOpen(f.name)}>
-                <Pencil />
-              </Button>
-              <a
-                href={apiUrl(`/library/ini/${seg(f.name)}?download=1`)}
-                aria-label={`Download ${f.name}`}
-                className="inline-flex size-8 items-center justify-center rounded-lg text-muted transition-colors hover:bg-raised hover:text-fg [&_svg]:size-4"
-              >
-                <Download />
-              </a>
-              {canEdit ? (
-                <Confirm
-                  trigger={<Button size="icon-sm" variant="ghost" aria-label={`Remove ${f.name} from the shared library`}><Trash2 /></Button>}
-                  danger
-                  title={`Remove ${f.name}?`}
-                  description="It's removed from the shared library on all your computers. Models already imported from it stay."
-                  confirmLabel="Remove"
-                  onConfirm={() => del.mutateAsync(f.name).catch(() => undefined)}
-                />
-              ) : null}
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </Card>
       <Dialog open={!!open} onOpenChange={(o) => !o && setOpen(null)}>{open ? <EditDialog name={open} onClose={() => setOpen(null)} /> : null}</Dialog>
     </section>

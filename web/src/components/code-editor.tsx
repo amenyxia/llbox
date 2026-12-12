@@ -137,7 +137,7 @@ export function CodeEditor({
       ref={host}
       style={{ minHeight }}
       className={cn(
-        "overflow-hidden rounded-xl border border-line transition-colors focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20 [&_.cm-editor]:min-h-[inherit] [&_.cm-scroller]:min-h-[inherit]",
+        "overflow-hidden rounded-[3px] border border-line transition-colors focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20 [&_.cm-editor]:min-h-[inherit] [&_.cm-scroller]:min-h-[inherit]",
         className,
       )}
     />

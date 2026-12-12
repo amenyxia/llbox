@@ -26,9 +26,9 @@ function UsageCard() {
   return (
     <div className="mb-4 space-y-3">
       <Card>
-        <CardBody className="flex flex-wrap items-center gap-x-6 gap-y-2 pt-4">
+        <CardBody className="flex flex-wrap items-center gap-x-6 gap-y-2">
           <div className="flex items-center gap-3">
-            <div className="rounded-xl bg-raised p-2 text-muted">
+            <div className="rounded-[3px] bg-raised p-2 text-muted">
               <HardDrive className="size-5" />
             </div>
             <div>
@@ -42,7 +42,7 @@ function UsageCard() {
         </CardBody>
       </Card>
       {missing.length > 0 ? (
-        <div className="rounded-xl border border-transparent bg-warn-soft px-4 py-3 text-[13px] text-warn">
+        <div className="rounded-[3px] border border-transparent bg-warn-soft px-4 py-3 text-[13px] text-warn">
           <p className="flex items-center gap-2 font-medium">
             <AlertTriangle className="size-4" /> {missing.length} file{missing.length === 1 ? " is" : "s are"} missing from disk
           </p>
@@ -218,7 +218,7 @@ export function FileBrowser({
   return (
     <div>
       <UsageCard />
-      <Card className="overflow-hidden">
+      <Card variant="panel" className="overflow-hidden">
         <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2">
           <nav aria-label="Folder path" className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5 text-[13px]">
             <button type="button" className="rounded px-1.5 py-0.5 font-medium hover:bg-raised" onClick={() => onPath(".")}>

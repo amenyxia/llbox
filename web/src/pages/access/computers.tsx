@@ -61,7 +61,7 @@ export function ComputerBreakdown({
     <Card>
       <CardHeader title="By computer" description={description} />
       {away.length > 0 ? (
-        <p className="mx-4 mb-2 rounded-lg bg-warn-soft px-3 py-2 text-[13px] text-warn">
+        <p className="mb-2 rounded-[3px] bg-warn-soft px-3 py-2 text-[13px] text-warn">
           {away.length === 1 ? `${away[0].name} is offline.` : `${away.length} computers are offline.`} Their numbers are included, as of the last time this computer heard from them.
         </p>
       ) : null}

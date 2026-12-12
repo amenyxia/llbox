@@ -1,12 +1,12 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, Eye, EyeOff, Pin, PinOff, Play, RefreshCw, RotateCw, Settings2, Square, Trash2 } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, Eye, EyeOff, FileCode2, Pin, PinOff, Play, RefreshCw, RotateCcw, RotateCw, Save, Settings2, Square, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { useFeature } from "@/lib/features";
-import { cn, formatDate, timeAgo } from "@/lib/utils";
+import { cn, formatBytes, formatDate, timeAgo } from "@/lib/utils";
 import { isLive } from "@/lib/queries";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -23,6 +23,10 @@ import { LogView, PanelCard, panelTitle, sizeClass, type PanelDef } from "./pane
 import { InstallStatus, TaskLog, TaskProgress, instanceTone, mountUrl, useGateway, useInstall, useInstallInstances, useRoutes, useServiceActions } from "./shared";
 
 type PanelRow = PanelDef & { hidden: boolean; pinned: boolean };
+type ConfigFileMeta = { index: number; label: string; path: string; exists: boolean; size: number };
+type ConfigFilePayload = { content?: string; text?: string };
+
+const LazyCodeEditor = lazy(() => import("@/components/code-editor").then((m) => ({ default: m.CodeEditor })));
 
 export function EngineDetailPage({ id }: { id: string }) {
   const q = useInstall(id);
@@ -126,13 +130,13 @@ export function EngineDetailPage({ id }: { id: string }) {
       ) : null}
 
       {busy ? (
-        <Card className="p-4">
+        <Card variant="panel" className="p-4">
           <TaskProgress taskId={i.task_id} fallbackLabel={i.status === "updating" ? "Updating…" : "Installing…"} />
           <p className="mt-2 text-xs text-muted">This keeps going if you leave the page. The log is under the Install tab.</p>
         </Card>
       ) : null}
       {i.status === "failed" ? (
-        <div className="flex items-start gap-2 rounded-xl bg-bad-soft px-4 py-3 text-[13px] text-bad">
+        <div className="flex items-start gap-2 rounded-[3px] bg-bad-soft px-4 py-3 text-[13px] text-bad">
           <AlertTriangle className="mt-0.5 size-4 shrink-0" />
           <div className="min-w-0 break-words">
             <p className="font-medium">The install didn't finish</p>
@@ -156,17 +160,29 @@ function BackLink() {
 
 function Body({ id }: { id: string }) {
   const [tab, setTab] = useState("overview");
+  const configsQ = useQuery({
+    queryKey: ["install", id, "configs"],
+    queryFn: async () => (await api.get<{ configs?: ConfigFileMeta[] }>(`/installs/${seg(id)}/configs`)).configs ?? [],
+    retry: false,
+  });
+  const configs = configsQ.data ?? [];
+  const activeTab = tab === "configs" && configs.length === 0 ? "overview" : tab;
+
   return (
-    <Tabs value={tab} onValueChange={setTab}>
+    <Tabs value={activeTab} onValueChange={setTab}>
       <TabsList>
         <TabsTrigger value="overview">Overview</TabsTrigger>
         <TabsTrigger value="actions">Actions</TabsTrigger>
+        {configs.length > 0 ? <TabsTrigger value="configs">Configs</TabsTrigger> : null}
         <TabsTrigger value="logs">Logs</TabsTrigger>
         <TabsTrigger value="install">Install</TabsTrigger>
       </TabsList>
       <div className="pt-5">
         <TabsContent value="overview"><Overview id={id} /></TabsContent>
         <TabsContent value="actions"><ActionsTab id={id} /></TabsContent>
+        {configs.length > 0 ? (
+          <TabsContent value="configs"><ConfigsTab id={id} configs={configs} /></TabsContent>
+        ) : null}
         <TabsContent value="logs"><LogsTab id={id} /></TabsContent>
         <TabsContent value="install"><InstallTab id={id} /></TabsContent>
       </div>
@@ -226,7 +242,7 @@ function Overview({ id }: { id: string }) {
   return (
     <div className="space-y-4">
       {live.length || openLinks.length ? (
-        <Card className="p-4">
+        <Card variant="panel" className="p-4">
           <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
             <Stat label="Status" value={live.length ? instanceTone(live[0]).label : "Not running"} />
             <Stat label="Running now" value={live.length} hint={live.map((x) => x.model?.id).filter(Boolean).join(", ") || undefined} />
@@ -269,7 +285,7 @@ function Overview({ id }: { id: string }) {
           {shown.map((p, idx) => (
             <div key={p.id} className={cn("min-w-0", sizeClass(p.size))}>
               {editing ? (
-                <Card className={cn("min-w-0", p.hidden && "opacity-60")}>
+                <Card variant="panel" className={cn("min-w-0 px-4 pt-3", p.hidden && "opacity-60")}>
                   <CardHeader
                     title={panelTitle(p)}
                     description={p.hidden ? "Hidden" : p.pinned ? "Shown on Home" : undefined}
@@ -333,7 +349,7 @@ function ActionsTab({ id }: { id: string }) {
           {buttons.length ? (
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {buttons.map((a) => (
-                <Card key={a.name} className="flex flex-col gap-2 p-4">
+                <Card variant="panel" key={a.name} className="flex flex-col gap-2 p-4">
                   <div className="text-[14px] font-semibold">{a.label}</div>
                   <p className="flex-1 text-[13px] text-muted">{a.help || "Runs this action on the engine."}</p>
                   <div><ActionControl install={id} action={a} canRun={canRun} /></div>
@@ -363,6 +379,136 @@ function ActionsTab({ id }: { id: string }) {
           </CardBody>
         </Card>
       ) : null}
+    </div>
+  );
+}
+
+// ---- configs ----
+
+function ConfigsTab({ id, configs }: { id: string; configs: ConfigFileMeta[] }) {
+  const canManage = useCan("installs.manage");
+  const qc = useQueryClient();
+  const [selectedIdx, setSelectedIdx] = useState<number>(() => configs[0]?.index ?? 0);
+  const active = configs.find((c) => c.index === selectedIdx) ?? configs[0];
+  const idx = active?.index ?? 0;
+
+  const fileQ = useQuery({
+    queryKey: ["install", id, "config", idx],
+    enabled: Boolean(active),
+    queryFn: async () => {
+      const res = await api.get<ConfigFilePayload | string>(`/installs/${seg(id)}/configs/${idx}`);
+      return typeof res === "string" ? res : (res.content ?? res.text ?? "");
+    },
+  });
+
+  const [draft, setDraft] = useState("");
+  const [syncedFor, setSyncedFor] = useState("");
+  const fileKey = `${id}:${idx}`;
+  const serverContent = fileQ.data ?? "";
+
+  useEffect(() => {
+    if (fileQ.isSuccess && syncedFor !== fileKey) {
+      setDraft(serverContent);
+      setSyncedFor(fileKey);
+    }
+  }, [fileQ.isSuccess, fileKey, syncedFor, serverContent]);
+
+  const dirty = syncedFor === fileKey && draft !== serverContent;
+
+  const save = useMutation({
+    mutationFn: () => api.put(`/installs/${seg(id)}/configs/${idx}`, { content: draft }),
+    onSuccess: () => {
+      toast.success(`Saved ${active.label}`);
+      qc.setQueryData(["install", id, "config", idx], draft);
+      void qc.invalidateQueries({ queryKey: ["install", id, "configs"] });
+      void qc.invalidateQueries({ queryKey: ["install", id, "config", idx] });
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+
+  const pickFile = (nextIdx: number) => {
+    if (nextIdx === idx) return;
+    if (dirty && !window.confirm("Discard unsaved changes to this config file?")) return;
+    setSelectedIdx(nextIdx);
+  };
+
+  if (!active) return null;
+  const language = /\.(ya?ml)$/i.test(active.path || active.label) ? "yaml" : "text";
+
+  return (
+    <div className="space-y-4">
+      {configs.length > 1 ? (
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Config files">
+          {configs.map((c) => {
+            const on = c.index === idx;
+            return (
+              <button
+                key={c.index}
+                type="button"
+                aria-pressed={on}
+                onClick={() => pickFile(c.index)}
+                className={cn(
+                  "inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-[13px] font-medium transition-colors",
+                  on ? "border-accent bg-accent-soft text-accent" : "border-line bg-surface text-muted hover:bg-raised hover:text-fg",
+                )}
+              >
+                <FileCode2 className="size-3.5" />
+                <span>{c.label}</span>
+                {!c.exists ? <span className="text-[11px] opacity-75">(new)</span> : null}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
+      <Card>
+        <CardHeader
+          icon={<FileCode2 />}
+          title={
+            <span className="inline-flex flex-wrap items-center gap-2">
+              <span>{active.label}</span>
+              {dirty ? <Badge tone="warn">Unsaved changes</Badge> : null}
+              {!active.exists ? <Badge tone="neutral">Not created yet</Badge> : <Badge tone="neutral">{formatBytes(active.size)}</Badge>}
+            </span>
+          }
+          description={<code className="font-mono text-xs break-all">{active.path}</code>}
+          actions={
+            canManage ? (
+              <>
+                {dirty ? (
+                  <Button size="sm" variant="ghost" disabled={save.isPending} onClick={() => setDraft(serverContent)}>
+                    <RotateCcw /> Discard
+                  </Button>
+                ) : null}
+                <Button size="sm" variant="primary" disabled={!dirty || fileQ.isPending} loading={save.isPending} onClick={() => save.mutate()}>
+                  <Save /> Save
+                </Button>
+              </>
+            ) : null
+          }
+        />
+        <CardBody className="space-y-2.5">
+          {!canManage ? (
+            <p className="text-xs text-muted">You can view this config file, but need permission to edit it.</p>
+          ) : null}
+          {fileQ.isPending ? (
+            <Skeleton className="h-[360px]" />
+          ) : fileQ.isError ? (
+            <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] text-bad">{errorMessage(fileQ.error)}</p>
+          ) : (
+            <Suspense fallback={<Skeleton className="h-[360px]" />}>
+              <LazyCodeEditor
+                value={draft}
+                onChange={setDraft}
+                language={language}
+                readOnly={!canManage}
+                minHeight={360}
+              />
+            </Suspense>
+          )}
+          <p className="text-xs text-muted">Changes take effect after restarting the service.</p>
+        </CardBody>
+      </Card>
     </div>
   );
 }

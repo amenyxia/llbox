@@ -26,7 +26,7 @@ export function AppearancePanel() {
                 aria-checked={theme === o.v}
                 onClick={() => setTheme(o.v)}
                 className={cn(
-                  "rounded-xl border p-3.5 text-left transition-colors [&_svg]:size-5",
+                  "rounded-[3px] border p-3.5 text-left transition-colors [&_svg]:size-5",
                   theme === o.v ? "border-accent bg-accent-soft" : "border-line hover:bg-raised",
                 )}
               >
@@ -53,7 +53,7 @@ export function AppearancePanel() {
                   aria-checked={on}
                   onClick={() => setAccent(a.id)}
                   className={cn(
-                    "flex items-center gap-3 rounded-xl border p-3.5 text-left transition-colors",
+                    "flex items-center gap-3 rounded-[3px] border p-3.5 text-left transition-colors",
                     on ? "border-accent bg-accent-soft" : "border-line hover:bg-raised",
                   )}
                 >

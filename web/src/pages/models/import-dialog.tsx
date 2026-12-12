@@ -194,7 +194,7 @@ export function ImportDialog({
             </div>
           ) : null}
           {result ? (
-            <div className="space-y-2 rounded-xl border border-line bg-raised/60 p-3 text-[13px] animate-in">
+            <div className="space-y-2 rounded-[3px] border border-line bg-raised/60 p-3 text-[13px] animate-in">
               <div className="flex flex-wrap gap-1.5">
                 <Badge tone="ok">{result.created.length} created</Badge>
                 <Badge tone="accent">{result.updated.length} updated</Badge>

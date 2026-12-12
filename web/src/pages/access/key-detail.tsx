@@ -85,7 +85,7 @@ function UsageTab({ id }: { id: string }) {
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-4">
         {(["day", "month"] as const).map((p) => (
-          <div key={p} className="rounded-xl border border-line p-3">
+          <div key={p} className="rounded-[3px] border border-line p-3">
             <div className="mb-2 text-[13px] font-medium">{p === "day" ? "Today" : "This month"}</div>
             <div className="grid gap-2 sm:grid-cols-3">
               {tiles.map((u) => (
@@ -192,7 +192,7 @@ function LimitsTab({ id }: { id: string }) {
         </div>
         {quotas.length === 0 ? <p className="text-[13px] text-muted">No quotas. This key can use as much as it likes.</p> : null}
         {quotas.map((x, i) => (
-          <div key={i} className="space-y-2 rounded-xl border border-line p-3">
+          <div key={i} className="space-y-2 rounded-[3px] border border-line p-3">
             <div className="grid gap-2 sm:grid-cols-[2fr_1.2fr_1fr_1.2fr_auto]">
               <Select disabled={ro} value={x.unit} onChange={(v) => set(i, { unit: v })} options={UNITS.map((u) => ({ value: u.value, label: u.label }))} />
               <Select

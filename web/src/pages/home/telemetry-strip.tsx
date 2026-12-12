@@ -3,7 +3,7 @@ import { ChevronDown, ChevronUp, Flame, Zap } from "lucide-react";
 import { getTarget } from "@/lib/api";
 import type { Hardware, ProcSample, Telemetry } from "@/lib/types";
 import { cn, formatBytes } from "@/lib/utils";
-import { Badge, StatusDot } from "@/components/ui/badge";
+import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/misc";
 
 const MAX_POINTS = 60; // ~3 minutes at 3s sampling
@@ -73,12 +73,16 @@ export function TelemetryStrip({ tel, hw }: { tel: Telemetry; hw?: Hardware }) {
   const cpuPct = tel.cpu.percent;
   const cpuFrac = cpuPct != null ? cpuPct / 100 : tel.cpu.load_1 != null && tel.cpu.cores > 0 ? Math.min(1, tel.cpu.load_1 / tel.cpu.cores) : 0;
 
+  const cellPad =
+    tel.gpus.length >= 2
+      ? "py-3 first:pt-0 last:pb-0 md:py-0 md:px-5 md:first:pl-0 md:last:pr-0"
+      : "py-3 first:pt-0 last:pb-0 sm:py-0 sm:px-5 sm:first:pl-0 sm:last:pr-0";
+
   return (
-    <section aria-label="Live machine telemetry" className="overflow-hidden rounded-(--radius-card) border border-line bg-surface">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-raised/45 px-4 py-2.5">
-        <div className="flex items-center gap-2 text-[12.5px] font-medium text-fg">
-          <StatusDot tone="ok" pulse />
-          <span>Live telemetry</span>
+    <section aria-label="Live machine telemetry" className="border-y border-line py-4">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 text-[12.5px] font-medium text-muted">
+          <span className="text-fg">Telemetry</span>
           {tel.cpu.load_1 != null ? (
             <span className="hidden font-mono text-[11.5px] text-muted tabular sm:inline">
               load {tel.cpu.load_1.toFixed(2)}
@@ -94,7 +98,7 @@ export function TelemetryStrip({ tel, hw }: { tel: Telemetry; hw?: Hardware }) {
               type="button"
               onClick={() => setShowProcs((v) => !v)}
               aria-expanded={showProcs}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] font-medium text-muted transition-colors hover:bg-raised hover:text-fg"
+              className="inline-flex items-center gap-1 rounded-[3px] px-1.5 py-0.5 text-[12px] font-medium text-muted transition-colors hover:bg-raised hover:text-fg"
             >
               Top processes
               {showProcs ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
@@ -105,8 +109,12 @@ export function TelemetryStrip({ tel, hw }: { tel: Telemetry; hw?: Hardware }) {
 
       <div
         className={cn(
-          "grid divide-y divide-line md:divide-x md:divide-y-0",
-          tel.gpus.length >= 2 ? "md:grid-cols-2 xl:grid-cols-4" : tel.gpus.length === 1 ? "md:grid-cols-3" : "md:grid-cols-2",
+          "grid divide-y divide-line",
+          tel.gpus.length >= 2
+            ? "md:grid-cols-4 md:divide-x md:divide-y-0"
+            : tel.gpus.length === 1
+              ? "sm:grid-cols-3 sm:divide-x sm:divide-y-0"
+              : "sm:grid-cols-2 sm:divide-x sm:divide-y-0",
         )}
       >
         {tel.gpus.map((g) => {
@@ -114,7 +122,7 @@ export function TelemetryStrip({ tel, hw }: { tel: Telemetry; hw?: Hardware }) {
           const pts = historyStore.get(`${nodeKey}:gpu:${g.index}`) ?? [];
           const tone = toneFor(vramFrac);
           return (
-            <div key={g.index} className="space-y-2 p-4">
+            <div key={g.index} className={cn("space-y-2", cellPad)}>
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <div className="truncate text-[13px] font-semibold" title={g.name}>
@@ -156,7 +164,7 @@ export function TelemetryStrip({ tel, hw }: { tel: Telemetry; hw?: Hardware }) {
         })}
 
         {/* CPU */}
-        <div className="space-y-2 p-4">
+        <div className={cn("space-y-2", cellPad)}>
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
               <div className="truncate text-[13px] font-semibold">Processor</div>
@@ -187,7 +195,7 @@ export function TelemetryStrip({ tel, hw }: { tel: Telemetry; hw?: Hardware }) {
         </div>
 
         {/* System RAM */}
-        <div className="space-y-2 p-4">
+        <div className={cn("space-y-2", cellPad)}>
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
               <div className="text-[13px] font-semibold">System memory</div>
@@ -217,7 +225,7 @@ export function TelemetryStrip({ tel, hw }: { tel: Telemetry; hw?: Hardware }) {
       </div>
 
       {showProcs && hasProcs ? (
-        <div className="grid gap-4 border-t border-line bg-raised/30 p-4 md:grid-cols-3">
+        <div className="mt-4 grid divide-y divide-line border-t border-line pt-4 md:grid-cols-3 md:divide-x md:divide-y-0">
           <ProcList title="GPU memory" items={tel.top_gpu} format={(p) => formatBytes(p.bytes ?? 0)} empty="No active GPU compute processes." />
           <ProcList title="Processor" items={tel.top_cpu} format={(p) => `${(p.percent ?? 0).toFixed(1)}%`} empty="No active CPU processes." />
           <ProcList title="Memory" items={tel.top_memory} format={(p) => formatBytes(p.bytes ?? 0)} empty="No memory readings." />
@@ -229,7 +237,7 @@ export function TelemetryStrip({ tel, hw }: { tel: Telemetry; hw?: Hardware }) {
 
 function ProcList({ title, items, format, empty }: { title: string; items: ProcSample[]; format: (p: ProcSample) => string; empty: string }) {
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-1.5 py-3 first:pt-0 last:pb-0 md:py-0 md:px-5 md:first:pl-0 md:last:pr-0">
       <div className="text-[12px] font-medium text-muted">{title}</div>
       {items.length === 0 ? (
         <p className="text-xs text-faint">{empty}</p>

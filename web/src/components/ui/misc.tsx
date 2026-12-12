@@ -3,7 +3,7 @@ import { Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export function Skeleton({ className, ...rest }: HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("animate-pulse rounded-lg bg-raised", className)} {...rest} />;
+  return <div className={cn("animate-pulse rounded-[3px] bg-raised", className)} {...rest} />;
 }
 
 export function Spinner({ className }: { className?: string }) {
@@ -13,8 +13,8 @@ export function Spinner({ className }: { className?: string }) {
 /** A friendly empty state: icon, one line of what's missing, and what to do. */
 export function Empty({ icon, title, children, action, className }: { icon?: ReactNode; title: ReactNode; children?: ReactNode; action?: ReactNode; className?: string }) {
   return (
-    <div className={cn("flex flex-col items-center justify-center rounded-(--radius-card) border border-dashed border-line bg-surface/60 px-6 py-14 text-center", className)}>
-      {icon ? <div className="mb-3 rounded-xl border border-line bg-raised p-2.5 text-muted [&_svg]:size-5">{icon}</div> : null}
+    <div className={cn("flex flex-col items-center justify-center rounded-[3px] border border-dashed border-line bg-surface/60 px-6 py-14 text-center", className)}>
+      {icon ? <div className="mb-3 rounded-[3px] border border-line bg-raised p-2.5 text-muted [&_svg]:size-5">{icon}</div> : null}
       <p className="font-medium">{title}</p>
       {children ? <p className="mt-1 max-w-md text-[13px] leading-relaxed text-muted">{children}</p> : null}
       {action ? <div className="mt-4">{action}</div> : null}
@@ -55,12 +55,12 @@ export function Progress({
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={v == null ? undefined : Math.round(v * 100)}
-      className={cn("h-1.5 w-full overflow-hidden rounded-full bg-raised", className)}
+      className={cn("h-1.5 w-full overflow-hidden rounded-[2px] bg-raised", className)}
     >
       {v == null ? (
-        <div className={cn("h-full w-1/3 animate-pulse rounded-full", c)} />
+        <div className={cn("h-full w-1/3 animate-pulse rounded-[2px]", c)} />
       ) : (
-        <div className={cn("h-full rounded-full transition-[width] duration-300", c)} style={{ width: `${v * 100}%` }} />
+        <div className={cn("h-full rounded-[2px] transition-[width] duration-300", c)} style={{ width: `${v * 100}%` }} />
       )}
     </div>
   );
@@ -68,7 +68,7 @@ export function Progress({
 
 export function Kbd({ children }: { children: ReactNode }) {
   return (
-    <kbd className="inline-flex h-5 min-w-5 items-center justify-center rounded border border-line bg-raised px-1 font-mono text-[11px] text-muted">
+    <kbd className="inline-flex h-5 min-w-5 items-center justify-center rounded-[3px] border border-line bg-raised px-1 font-mono text-[11px] text-muted">
       {children}
     </kbd>
   );
@@ -99,7 +99,7 @@ export function Table({ children, className }: { children: ReactNode; className?
 /** Monospace block with optional max height (logs, YAML, JSON). */
 export function Code({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <pre className={cn("overflow-auto rounded-xl border border-line bg-raised p-3 font-mono text-[12px] leading-relaxed whitespace-pre-wrap break-all", className)}>
+    <pre className={cn("overflow-auto rounded-[3px] border border-line bg-raised p-3 font-mono text-[12px] leading-relaxed whitespace-pre-wrap break-all", className)}>
       {children}
     </pre>
   );

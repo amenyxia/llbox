@@ -34,7 +34,7 @@ export function FilePicker({ onPick, picked, start = "." }: { onPick: (path: str
   const crumbs = path === "." ? [] : path.split("/");
   const entries = (q.data?.entries ?? []).filter((e) => e.dir || /\.gguf$/i.test(e.name));
   return (
-    <div className="rounded-xl border border-line">
+    <div className="rounded-[3px] border border-line">
       <div className="flex flex-wrap items-center gap-0.5 border-b border-line px-2 py-1.5 text-[13px]">
         <button type="button" className="rounded px-1.5 py-0.5 hover:bg-raised" onClick={() => setPath(".")}>
           Models folder

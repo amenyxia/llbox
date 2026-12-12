@@ -166,7 +166,7 @@ export function PromptTester({ models, defaultModel, compact }: { models: string
       </div>
       {errMsg ? <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] text-bad">{errMsg}</p> : null}
       {r || shownText || shownReasoning ? (
-        <div className="space-y-2.5 rounded-xl border border-line bg-raised/50 p-3.5 animate-in">
+        <div className="space-y-2.5 rounded-[3px] border border-line bg-raised/50 p-3.5 animate-in">
           {r ? (
             <div className="flex flex-wrap gap-1.5">
               {r.gen_per_sec ? <Badge tone="accent">{formatNumber(r.gen_per_sec, 1)} tok/s generation</Badge> : null}

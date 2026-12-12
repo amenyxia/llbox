@@ -189,7 +189,7 @@ export function TaskLog({ taskId, height = "max-h-72" }: { taskId: string; heigh
   }, [lines]);
 
   return (
-    <div ref={box} className={cn("min-h-16 overflow-auto rounded-xl border border-line bg-raised p-3", height)}>
+    <div ref={box} className={cn("min-h-16 overflow-auto rounded-[3px] border border-line bg-raised p-3", height)}>
       <pre className="font-mono text-[12px] leading-relaxed whitespace-pre-wrap break-all">
         {lines.length ? lines.join("\n") : <span className="text-muted">{running ? "Waiting for output…" : "No log."}</span>}
       </pre>

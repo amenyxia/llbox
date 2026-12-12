@@ -40,9 +40,9 @@ export function CatalogPage() {
     i.recipe_id === r.id && (r.source === "library" ? i.recipe_source === "library" : (r.source === "builtin") === (i.recipe_source === "builtin")),
   );
     return (
-      <Card key={`${r.source}/${r.id}`} className="flex flex-col p-4">
+      <Card variant="panel" key={`${r.source}/${r.id}`} className="flex flex-col p-4">
         <div className="flex items-start gap-3">
-          <div className="rounded-xl bg-accent-soft p-2 text-accent [&_svg]:size-5">{r.kind === "service" ? <Server /> : <Boxes />}</div>
+          <div className="rounded-[3px] bg-accent-soft p-2 text-accent [&_svg]:size-5">{r.kind === "service" ? <Server /> : <Boxes />}</div>
           <div className="min-w-0 flex-1">
             <h3 className="truncate text-[15px] font-semibold">{r.name}</h3>
             <div className="mt-1 flex flex-wrap gap-1.5">

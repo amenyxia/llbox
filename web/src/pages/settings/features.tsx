@@ -30,7 +30,7 @@ export function FeaturesPanel() {
       {q.isLoading ? <Skeleton className="h-64" /> : null}
       {q.error ? <p className="text-[13px] text-bad">{errorMessage(q.error)}</p> : null}
       {q.data ? (
-        <Card className="divide-y divide-line overflow-hidden">
+        <Card variant="panel" className="divide-y divide-line overflow-hidden">
           {q.data.map((f) => {
             const on = f.effective;
             return (

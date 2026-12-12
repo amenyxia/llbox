@@ -12,7 +12,7 @@ function Frame({ title, subtitle, children }: { title: string; subtitle: ReactNo
     <div className="grid min-h-dvh place-items-center px-4 py-10">
       <div className="w-full max-w-sm animate-in">
         <div className="mb-7 flex flex-col items-center text-center">
-          <div className="mb-3.5 grid size-11 place-items-center rounded-xl bg-accent text-accent-fg shadow-card">
+          <div className="mb-3.5 grid size-11 place-items-center rounded-[3px] bg-accent text-accent-fg">
             <BrandMark className="size-5" />
           </div>
           <h1 className="text-[21px] font-semibold tracking-[-0.025em]">{title}</h1>

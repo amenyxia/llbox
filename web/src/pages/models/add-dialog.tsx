@@ -150,7 +150,7 @@ export function AddModelDialog({
             </div>
             {files.length === 0 ? <p className="text-[13px] text-muted">No files yet. Browse your models folder and add the .gguf file.</p> : null}
             {files.map((f, i) => (
-              <div key={f.path} className="flex flex-wrap items-center gap-2 rounded-xl border border-line px-2.5 py-2">
+              <div key={f.path} className="flex flex-wrap items-center gap-2 rounded-[3px] border border-line px-2.5 py-2">
                 <span className="min-w-0 flex-1 basis-48 truncate font-mono text-[12px]" title={f.path}>
                   {f.path}
                 </span>
@@ -170,7 +170,7 @@ export function AddModelDialog({
             {files.length > 0 && !hasModelFile ? <p className="text-xs text-warn">Give at least one file the role &ldquo;Model&rdquo;.</p> : null}
           </div>
 
-          <details className="rounded-xl border border-line px-3 py-2">
+          <details className="rounded-[3px] border border-line px-3 py-2">
             <summary className="cursor-pointer text-[13px] font-medium select-none">Starter settings (optional)</summary>
             <div className="mt-3 space-y-3">
               <Field label="Context size" htmlFor="am-ctx" help="How much text the model can keep in mind at once (in tokens). Leave empty to use the model's own default. Bigger uses more memory.">

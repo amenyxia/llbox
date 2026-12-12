@@ -45,7 +45,7 @@ export function DownloadBanner({ model, check, downloads }: { model: Model; chec
   const missing = check?.files.filter((f) => !f.present && f.source) ?? [];
   const repos = [...new Set(missing.map((f) => sourceDir(f.source)))];
   return (
-    <div className="mb-4 space-y-2 rounded-xl border border-line bg-surface p-3">
+    <div className="mb-4 space-y-2 rounded-[3px] border border-line bg-surface p-3">
       <div className="flex flex-wrap items-center gap-3">
         <CloudDownload className="size-5 shrink-0 text-accent" />
         <div className="min-w-0 flex-1 text-[13px]">
@@ -88,7 +88,7 @@ export function ProblemList({ problems }: { problems: Problem[] }) {
   const order = { error: 0, warning: 1, info: 2 };
   list.sort((a, b) => order[a.level] - order[b.level]);
   return (
-    <ul className="mb-4 space-y-1.5 rounded-xl border border-line bg-surface p-3" aria-label="Problems">
+    <ul className="mb-4 space-y-1.5 rounded-[3px] border border-line bg-surface p-3" aria-label="Problems">
       {list.map((p, i) => (
         <li key={i} className="flex items-start gap-2 text-[13px]">
           {icon[p.level]}

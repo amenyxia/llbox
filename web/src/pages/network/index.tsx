@@ -48,7 +48,7 @@ export function NetworkPage() {
       ) : (
         <div className="space-y-5">
           {st.revoked ? (
-            <div className="flex items-start gap-2 rounded-xl bg-warn-soft px-4 py-3 text-[13px] text-warn">
+            <div className="flex items-start gap-2 rounded-[3px] bg-warn-soft px-4 py-3 text-[13px] text-warn">
               <TriangleAlert className="mt-0.5 size-4 shrink-0" />
               <span>This computer was removed from its group. It no longer shares accounts or models with the others. You can link it again with a new code.</span>
             </div>

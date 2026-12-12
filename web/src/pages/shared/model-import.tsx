@@ -26,7 +26,7 @@ export function ModelImportPanel({ installId, bundle, engineName }: { installId:
   if (!n || !can) return null;
   if (result)
     return (
-      <div className="space-y-2 rounded-xl border border-line bg-raised/60 p-3 text-[13px] animate-in">
+      <div className="space-y-2 rounded-[3px] border border-line bg-raised/60 p-3 text-[13px] animate-in">
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge tone="ok"><Check /> {result.created.length} added</Badge>
           {result.skipped.length ? <Badge>{result.skipped.length} skipped</Badge> : null}
@@ -42,7 +42,7 @@ export function ModelImportPanel({ installId, bundle, engineName }: { installId:
       </div>
     );
   return (
-    <div className="space-y-2 rounded-xl border border-line p-3">
+    <div className="space-y-2 rounded-[3px] border border-line p-3">
       <p className="text-[13px] font-medium">{n} model {n === 1 ? "setting" : "settings"} came with this</p>
       <p className="text-xs text-muted">
         {(bundle.models ?? []).map((m) => m.name || m.id).slice(0, 6).join(", ")}

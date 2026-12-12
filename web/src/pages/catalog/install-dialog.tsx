@@ -182,7 +182,7 @@ function Flow({ recipe, onClose }: { recipe: RecipeRef; onClose: () => void }) {
           <PlanView plan={p.plan} />
 
           {unmet.length ? (
-            <div className="space-y-2 rounded-xl border border-bad/30 bg-bad-soft p-3 text-[13px] text-bad">
+            <div className="space-y-2 rounded-[3px] border border-bad/30 bg-bad-soft p-3 text-[13px] text-bad">
               <p className="font-medium">This machine can't install this yet</p>
               <ul className="space-y-1.5">
                 {unmet.map((u, k) => (
@@ -192,7 +192,7 @@ function Flow({ recipe, onClose }: { recipe: RecipeRef; onClose: () => void }) {
             </div>
           ) : null}
           {warnings.length ? (
-            <div className="space-y-1.5 rounded-xl border border-warn/30 bg-warn-soft p-3 text-[13px] text-warn">
+            <div className="space-y-1.5 rounded-[3px] border border-warn/30 bg-warn-soft p-3 text-[13px] text-warn">
               <p className="flex items-center gap-1.5 font-medium"><AlertTriangle className="size-4" /> Worth a look</p>
               <ul className="list-disc space-y-1 pl-5">
                 {warnings.map((w, k) => <li key={k} className="break-words">{w}</li>)}
@@ -200,7 +200,7 @@ function Flow({ recipe, onClose }: { recipe: RecipeRef; onClose: () => void }) {
             </div>
           ) : null}
           {p.needs_confirm ? (
-            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-line p-3 text-[13px]">
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-[3px] border border-line p-3 text-[13px]">
               <input type="checkbox" checked={reviewed} onChange={(e) => setReviewed(e.target.checked)} className="mt-0.5 size-4 accent-[var(--color-accent)]" />
               <span>
                 <span className="font-medium">I reviewed this recipe</span>
@@ -221,7 +221,7 @@ function PlanView({ plan }: { plan: Preview["plan"] }) {
   const src = plan.source;
   const from = src?.git ? `Source code from ${src.git.repo.replace(/^https?:\/\//, "")} (${src.git.ref})` : src?.release ? `Ready-made download from ${src.release.repo}${src.release.tag ? ` (${src.release.tag})` : ""}` : null;
   return (
-    <div className="space-y-2 rounded-xl border border-line bg-raised/50 p-3">
+    <div className="space-y-2 rounded-[3px] border border-line bg-raised/50 p-3">
       <p className="text-[13px] font-medium">What will happen</p>
       {from ? <p className="text-[13px] text-muted break-words">{from}</p> : null}
       {steps.length ? (

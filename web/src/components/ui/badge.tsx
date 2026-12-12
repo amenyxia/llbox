@@ -14,7 +14,7 @@ export function Badge({ tone = "neutral", className, ...rest }: HTMLAttributes<H
   return (
     <span
       className={cn(
-        "inline-flex h-5 items-center gap-1 rounded-md border px-1.5 text-[11.5px] font-medium whitespace-nowrap [&_svg]:size-3",
+        "inline-flex h-5 items-center gap-1 rounded-[2px] border px-1.5 text-[11px] font-medium whitespace-nowrap [&_svg]:size-3",
         tones[tone],
         className,
       )}
@@ -23,13 +23,8 @@ export function Badge({ tone = "neutral", className, ...rest }: HTMLAttributes<H
   );
 }
 
-/** A small colored dot; pulses while busy. */
-export function StatusDot({ tone = "neutral", pulse }: { tone?: Tone; pulse?: boolean }) {
+/** A small colored dot status indicator. */
+export function StatusDot({ tone = "neutral" }: { tone?: Tone; pulse?: boolean }) {
   const c = { neutral: "bg-faint", accent: "bg-accent", ok: "bg-ok", warn: "bg-warn", bad: "bg-bad" }[tone];
-  return (
-    <span className="relative inline-flex size-2 shrink-0">
-      {pulse ? <span className={cn("absolute inset-0 animate-ping rounded-full opacity-60", c)} /> : null}
-      <span className={cn("relative inline-flex size-2 rounded-full", c)} />
-    </span>
-  );
+  return <span className={cn("inline-flex size-1.5 shrink-0 rounded-full", c)} />;
 }

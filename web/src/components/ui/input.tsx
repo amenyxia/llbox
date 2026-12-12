@@ -2,8 +2,8 @@ import { forwardRef, type InputHTMLAttributes, type TextareaHTMLAttributes, type
 import { cn } from "@/lib/utils";
 
 const base =
-  "w-full rounded-lg border border-line bg-surface px-3 text-fg placeholder:text-faint transition-colors " +
-  "hover:border-line-strong focus:border-accent focus:outline-none focus:ring-3 focus:ring-accent/15 disabled:opacity-60";
+  "w-full rounded-[3px] border border-line bg-surface px-3 text-fg placeholder:text-faint transition-colors " +
+  "hover:border-line-strong focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 disabled:opacity-60";
 
 export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(function Input(
   { className, ...rest },

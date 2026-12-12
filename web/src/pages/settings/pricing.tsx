@@ -170,7 +170,7 @@ function ComputerSection({ computer, all, pricing, estimates, can }: { computer:
         description="What it costs to run, and what each model on it costs per unit."
       />
       <CardBody className="space-y-4">
-        <div className="rounded-xl border border-line p-3">
+        <div className="rounded-[3px] border border-line p-3">
           <div className="mb-2 text-[13px] font-medium">Hourly cost</div>
           <HourlyCostEditor computer={computer.id} name={computer.name} current={mine?.hourly} currency={pricing.currency} canEdit={can} />
         </div>
@@ -194,7 +194,7 @@ function ComputerSection({ computer, all, pricing, estimates, can }: { computer:
           {rows.map((r, i) => {
             const e = estFor(r.pattern);
             return (
-              <div key={i} className="space-y-3 rounded-xl border border-line p-3">
+              <div key={i} className="space-y-3 rounded-[3px] border border-line p-3">
                 <div className="flex items-center gap-2">
                   <Input aria-label="Model pattern" disabled={!can} value={r.pattern} onChange={(ev) => upd(i, (x) => ({ ...x, pattern: ev.target.value }))} placeholder="Model name or pattern, e.g. qwen* or *" />
                   {can ? (

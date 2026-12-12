@@ -1,17 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { Boxes, Download, FileDown, FileUp, FolderOpen, MessageSquare, Plus, Search, Share2, Upload } from "lucide-react";
+import { Boxes, Check, ChevronDown, Download, FileDown, FileUp, FolderOpen, Layers, MessageSquare, Plus, Search, Share2, Upload } from "lucide-react";
 import { apiUrl } from "@/lib/api";
 import { usePref } from "@/lib/prefs";
 import { useCan } from "@/lib/auth";
 import { useInstalls, useInstances, useModels } from "@/lib/queries";
-import type { Model } from "@/lib/types";
+import type { Install, Model } from "@/lib/types";
 import { Badge, StatusDot } from "@/components/ui/badge";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
+import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { Empty, Kbd, PageHeader, Skeleton } from "@/components/ui/misc";
 import { SegmentedControl } from "@/components/ui/segmented";
 import { Select } from "@/components/ui/select";
@@ -20,7 +20,7 @@ import { PromptTester } from "@/components/prompt-tester";
 import { AddModelDialog } from "./add-dialog";
 import { LoadButton, StateBadge, runOf } from "./common";
 import { ImportDialog } from "./import-dialog";
-import { LibraryCard, SaveExportDialog } from "./library";
+import { LibraryCard, SaveExportDialog, useActivateLibraryIni, useActiveLibraryIni, useLibraryIni, type LibraryIni } from "./library";
 import { ImportFlow } from "../shared/import-flow";
 
 type Group = "family" | "install" | "none";
@@ -89,9 +89,74 @@ function ModelRow({ m, showInstall, onTest }: { m: Model; showInstall: boolean; 
   );
 }
 
+function PresetSwitcher({
+  files,
+  active,
+  runners,
+  activating,
+  onActivate,
+}: {
+  files: LibraryIni[];
+  active: Record<string, string>;
+  runners: Install[];
+  activating: boolean;
+  onActivate: (name: string, installId: string) => void;
+}) {
+  const single = runners.length === 1 ? runners[0] : null;
+  const activeName = single ? active[single.id] : undefined;
+  return (
+    <Menu>
+      <MenuTrigger asChild>
+        <Button size="sm" variant="outline" loading={activating} className="h-9 gap-1.5" aria-label="Switch preset">
+          <Layers className="text-muted" />
+          <span className="max-w-44 truncate">{activeName ? `Preset: ${activeName}` : "Preset"}</span>
+          <ChevronDown className="size-3.5 text-muted" />
+        </Button>
+      </MenuTrigger>
+      <MenuContent align="start" className="max-h-80 min-w-56 overflow-y-auto">
+        {single ? (
+          <>
+            <MenuLabel>Switch preset ({single.name})</MenuLabel>
+            {files.map((f) => (
+              <MenuItem
+                key={f.name}
+                icon={active[single.id] === f.name ? <Check className="text-ok" /> : undefined}
+                onSelect={() => onActivate(f.name, single.id)}
+              >
+                <span className="flex-1 truncate">{f.name}</span>
+                <span className="font-mono text-[11px] text-muted tabular">{f.models.length}</span>
+              </MenuItem>
+            ))}
+          </>
+        ) : (
+          runners.map((r, idx) => (
+            <Fragment key={r.id}>
+              {idx > 0 ? <MenuSeparator /> : null}
+              <MenuLabel>{r.name}</MenuLabel>
+              {files.map((f) => (
+                <MenuItem
+                  key={`${r.id}:${f.name}`}
+                  icon={active[r.id] === f.name ? <Check className="text-ok" /> : undefined}
+                  onSelect={() => onActivate(f.name, r.id)}
+                >
+                  <span className="flex-1 truncate">{f.name}</span>
+                  <span className="font-mono text-[11px] text-muted tabular">{f.models.length}</span>
+                </MenuItem>
+              ))}
+            </Fragment>
+          ))
+        )}
+      </MenuContent>
+    </Menu>
+  );
+}
+
 export function ModelsPage() {
   const models = useModels();
   const installs = useInstalls();
+  const libraryIni = useLibraryIni();
+  const activeIni = useActiveLibraryIni();
+  const activatePreset = useActivateLibraryIni();
   const canEdit = useCan("models.edit");
   const [q, setQ] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
@@ -196,7 +261,7 @@ export function ModelsPage() {
           <Skeleton className="h-40" />
         </div>
       ) : models.isError ? (
-        <Card className="p-4 text-[13px] text-bad">Couldn&rsquo;t load models. Try refreshing the page.</Card>
+        <Card variant="panel" className="p-4 text-[13px] text-bad">Couldn&rsquo;t load models. Try refreshing the page.</Card>
       ) : (models.data ?? []).length === 0 ? (
         <Empty
           icon={<Boxes />}
@@ -229,6 +294,15 @@ export function ModelsPage() {
               ) : null}
             </div>
             <SegmentedControl label="Group models" value={group} onChange={setGroup} options={GROUP_OPTIONS} />
+            {canEdit && (libraryIni.data?.length ?? 0) > 0 && runners.length > 0 ? (
+              <PresetSwitcher
+                files={libraryIni.data!}
+                active={activeIni.data ?? {}}
+                runners={runners}
+                activating={activatePreset.isPending}
+                onActivate={(name, installId) => activatePreset.mutate({ name, installId })}
+              />
+            ) : null}
             <span className="font-mono text-xs text-muted tabular">
               {groups.total} {groups.total === 1 ? "model" : "models"}
             </span>
@@ -240,7 +314,7 @@ export function ModelsPage() {
           ) : (
             <div className="space-y-4">
               {groups.entries.map(([name, list]) => (
-                <Card key={name || "all"} className="overflow-hidden">
+                <Card variant="panel" key={name || "all"} className="overflow-hidden">
                   {name ? (
                     <div className="flex items-center justify-between gap-2 border-b border-line bg-raised/45 px-4 py-2">
                       <h2 className="text-[13px] font-semibold">{name}</h2>

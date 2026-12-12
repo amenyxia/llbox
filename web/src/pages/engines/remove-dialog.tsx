@@ -99,7 +99,7 @@ function Body({ id, name, onClose, onRemoved }: { id: string; name: string; onCl
                 ).map((o) => (
                   <label
                     key={o.v}
-                    className={cn("flex cursor-pointer items-start gap-2.5 rounded-xl border p-3", models === o.v ? "border-accent bg-accent-soft" : "border-line hover:bg-raised")}
+                    className={cn("flex cursor-pointer items-start gap-2.5 rounded-[3px] border p-3", models === o.v ? "border-accent bg-accent-soft" : "border-line hover:bg-raised")}
                   >
                     <input type="radio" name="models" className="mt-1 accent-[var(--color-accent)]" checked={models === o.v} onChange={() => setModels(o.v)} />
                     <span>
