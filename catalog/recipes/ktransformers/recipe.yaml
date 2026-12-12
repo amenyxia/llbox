@@ -1,0 +1,70 @@
+recipe: 1
+id: ktransformers
+name: KTransformers
+version: 2026.12.1
+kind: runner
+description: >-
+  Hybrid CPU/GPU MoE inference via SGLang-KT on Linux. Installs into its own
+  Python environment.
+homepage: https://github.com/kvcache-ai/ktransformers
+
+inputs:
+  version:
+    type: text
+    label: sglang-kt version
+    help: Leave empty for the latest release.
+    default: ""
+    advanced: true
+  python:
+    type: text
+    label: Python version
+    default: "3.12"
+    advanced: true
+
+requires:
+  - check: ${{ os == "linux" }}
+    fix: KTransformers runs on Linux only. Use llama.cpp on this machine instead.
+  - check: ${{ tools.uv != nil }}
+    fix: Install uv (https://docs.astral.sh/uv/getting-started/installation/).
+
+install:
+  - name: Create Python environment
+    run: [uv, venv, --allow-existing, --python, "${{ inputs.python }}", .venv]
+  - name: Install sglang-kt
+    run: [uv, pip, install, --python, .venv/bin/python, --torch-backend, auto,
+          "${{ inputs.version == '' ? 'sglang-kt' : 'sglang-kt==' + inputs.version }}"]
+
+update:
+  steps:
+    - name: Upgrade sglang-kt
+      run: [uv, pip, install, --python, .venv/bin/python, --torch-backend, auto, --upgrade,
+            "${{ inputs.version == '' ? 'sglang-kt' : 'sglang-kt==' + inputs.version }}"]
+
+binary: .venv/bin/python
+
+launch:
+  run: ["${{ binary }}", -m, sglang.launch_server, --host, 127.0.0.1, --port, "${{ port }}",
+        --served-model-name, "${{ model.id }}"]
+  params:
+    style: gnu
+    rename: { model: --model-path }
+  health:
+    http: http://127.0.0.1:${{ port }}/health
+  ready_timeout: 25m
+
+params:
+  discover: ["${{ binary }}", -m, sglang.launch_server, --help]
+
+provides:
+  - protocol: openai
+    features: [chat, completions]
+
+lifecycle:
+  prefer: stop
+  stop: { signal: TERM, grace: 30s }
+
+panels:
+  - { widget: tps }
+  - { widget: prompt-tester, size: wide }
+  - { widget: models }
+  - { widget: logs, size: full }

@@ -26,8 +26,10 @@ func (a *API) libraryRoutes() {
 	a.handle("DELETE /api/v2/library/recipes/{id}", "library.recipes.delete", auth.InstallsManage, a.libGate(a.deleteLibRecipe))
 
 	a.handle("GET /api/v2/library/ini", "library.ini.list", auth.ModelsRead, a.libGate(a.listLibINI))
+	a.handle("GET /api/v2/library/ini/active", "library.ini.active", auth.ModelsRead, a.libGate(a.activeLibINIs))
 	a.handle("GET /api/v2/library/ini/{name}", "library.ini.get", auth.ModelsRead, a.libGate(a.getLibINI))
 	a.handle("POST /api/v2/library/ini", "library.ini.create", auth.ModelsEdit, a.libGate(a.createLibINI))
+	a.handle("POST /api/v2/library/ini/{id}/activate", "library.ini.activate", auth.ModelsEdit, a.libGate(a.activateLibINI))
 	a.handle("PUT /api/v2/library/ini/{name}", "library.ini.put", auth.ModelsEdit, a.libGate(a.putLibINI))
 	a.handle("DELETE /api/v2/library/ini/{name}", "library.ini.delete", auth.ModelsEdit, a.libGate(a.deleteLibINI))
 }
@@ -209,4 +211,90 @@ func (a *API) deleteLibINI(w http.ResponseWriter, r *http.Request, _ *auth.Princ
 	}
 	httpx.SetSummary(r, "removed "+r.PathValue("name")+" from the shared library")
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *API) activeLibINIs(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	active, err := a.d.Library.ActiveINIs(r.Context())
+	if err != nil {
+		a.writeLibraryErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"active": active})
+}
+
+func (a *API) activateLibINI(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	if a.d.Models == nil {
+		httpx.WriteError(w, http.StatusServiceUnavailable, "unavailable", "models store is not configured")
+		return
+	}
+	var in struct {
+		InstallID string `json:"install_id"`
+		Replace   *bool  `json:"replace"`
+	}
+	if httpx.DecodeJSON(w, r, &in, maxLibBody) != nil {
+		return
+	}
+	installID := strings.TrimSpace(in.InstallID)
+	if installID == "" {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid", "install_id is required")
+		return
+	}
+	replace := true
+	if in.Replace != nil {
+		replace = *in.Replace
+	}
+
+	ctx := r.Context()
+	if err := a.requireInstall(ctx, installID); err != nil {
+		a.writeModelsErr(w, err)
+		return
+	}
+	id := r.PathValue("id")
+	iniFile, err := a.d.Library.INI(ctx, id)
+	if err != nil {
+		a.writeLibraryErr(w, err)
+		return
+	}
+	cat, err := a.catalogFor(ctx, installID)
+	if err != nil {
+		a.writeModelsErr(w, err)
+		return
+	}
+	res, err := a.d.Models.ImportINI(ctx, installID, []byte(iniFile.Text), canon(cat), replace, a.iniPaths(cat))
+	if err != nil {
+		a.writeModelsErr(w, err)
+		return
+	}
+	if err := a.d.Library.SetActiveINI(ctx, installID, id); err != nil {
+		a.writeLibraryErr(w, err)
+		return
+	}
+	if a.d.Events != nil {
+		a.d.Events.Publish("models.changed", map[string]any{
+			"install_id": installID,
+			"active_ini": id,
+		})
+	}
+	httpx.SetOp(r, "library.ini.activate", id)
+	httpx.SetSummary(r, "activated preset "+id+" on "+installID)
+
+	needs := []string{}
+	if a.d.Loader != nil {
+		for _, mid := range append(append([]string{}, res.Created...), res.Updated...) {
+			if m, err := a.d.Models.Get(ctx, mid); err == nil && len(a.d.Loader.Missing(m)) > 0 {
+				needs = append(needs, mid)
+			}
+		}
+	}
+	report := map[string]any{
+		"created":        nonNil(res.Created),
+		"updated":        nonNil(res.Updated),
+		"warnings":       nonNil(res.Warnings),
+		"needs_download": needs,
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"active":     id,
+		"install_id": installID,
+		"report":     report,
+	})
 }

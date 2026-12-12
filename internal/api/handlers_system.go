@@ -298,3 +298,23 @@ func (a *API) putUI(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
 	httpx.SetSummary(r, "set web access to "+in.Mode)
 	httpx.WriteJSON(w, http.StatusOK, map[string]string{"mode": in.Mode})
 }
+
+func (a *API) hotswap(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	if a.d.Hotswap == nil {
+		httpx.WriteError(w, http.StatusNotImplemented, "unsupported", "hotswap is not available on this node")
+		return
+	}
+	httpx.SetSummary(r, "trigger binary hotswap")
+	httpx.WriteJSON(w, http.StatusAccepted, map[string]bool{
+		"ok":                   true,
+		"preserving_instances": true,
+	})
+	fn := a.d.Hotswap
+	log := a.log
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		if err := fn(); err != nil && log != nil {
+			log.Error("hotswap failed", "err", err)
+		}
+	}()
+}

@@ -37,8 +37,9 @@ type Recipe struct {
 	Params      *ParamsSpec
 	Lifecycle   Lifecycle
 
-	Provides []Provide // protocols a runner serves through the gateway
-	Mount    *Mount    // web UI / API path a service exposes on the gateway
+	Provides    []Provide    // protocols a runner serves through the gateway
+	Mount       *Mount       // web UI / API path a service exposes on the gateway
+	ConfigFiles []ConfigFile // declared configuration files editable via the API
 
 	// Later-phase sections, kept as raw YAML (zero Node when absent).
 	Actions, Panels, Metrics yaml.Node
@@ -163,6 +164,12 @@ type Mount struct {
 
 // ReservedMounts are gateway paths that can't be mount names.
 var ReservedMounts = map[string]bool{"v1": true, "anthropic": true, "s": true, "mcp": true, "_llbox": true, "health": true}
+
+// ConfigFile declares a configuration file exposed for editing via the API.
+type ConfigFile struct {
+	Label string `json:"label"`
+	Path  string `json:"path"`
+}
 
 // ParamsSpec points at the parameter catalog and discovery command.
 type ParamsSpec struct {

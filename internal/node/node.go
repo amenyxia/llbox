@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/amenyxia/llbox/internal/api"
@@ -196,6 +197,7 @@ func Open(ctx context.Context, dataDir, version string, stderr io.Writer) (*Node
 		return nil, err
 	}
 	n.engines = engine.New(n.installer, n.facts, n.events, filepath.Join(l.LogDir, "instances"), n.Log)
+	n.engines.SetHandoffPath(n.handoffPath())
 
 	modelsDir := n.Config.Models.Dir
 	if modelsDir == "" {
@@ -346,6 +348,11 @@ func (n *Node) Start(ctx context.Context) error {
 
 	n.migrateSettings(ctx)
 	n.seedLibrary(ctx)
+	if adopted, err := n.engines.AdoptHandoff(ctx, n.handoffPath()); err != nil {
+		n.Log.Warn("adopt handoff", "err", err)
+	} else if adopted > 0 {
+		n.Log.Info("adopted live instances from handoff", "count", adopted)
+	}
 	n.wg.Add(2)
 	go func() { defer n.wg.Done(); n.remote.Run(ctx) }()
 	go func() { defer n.wg.Done(); n.mesh.Run(ctx) }()
@@ -387,6 +394,7 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 		SystemLogs:         n.systemLogs,
 		Telemetry:          n.telemetry.Sample,
 		Exposure:           n.exposure,
+		Hotswap:            n.Hotswap,
 		Self:               func() []string { return []string{n.mesh.Name(), n.mesh.ID.ID} },
 		Log:                n.Log,
 		Facts:              n.facts,
@@ -680,6 +688,29 @@ func (n *Node) housekeeping(ctx context.Context) {
 			}
 		}
 	}
+}
+
+func (n *Node) handoffPath() string { return filepath.Join(n.Layout.Dir, "handoff.json") }
+
+// Hotswap marks running instances to be preserved across shutdown and signals
+// the process to exit gracefully so systemd/launchd restarts the new binary
+// without dropping live models.
+func (n *Node) Hotswap() error {
+	if n.engines != nil {
+		n.engines.SetHandoffPath(n.handoffPath())
+		n.engines.SetPreserveOnShutdown(true)
+	}
+	n.Log.Info("hotswap requested; preserving running instances for restart")
+	if runtime.GOOS == "windows" {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		return n.Shutdown(ctx)
+	}
+	p, err := os.FindProcess(os.Getpid())
+	if err != nil {
+		return err
+	}
+	return p.Signal(syscall.SIGTERM)
 }
 
 // Shutdown stops serving (draining in-flight requests until ctx expires),

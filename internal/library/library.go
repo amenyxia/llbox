@@ -361,3 +361,38 @@ func (s *Store) DeleteINI(ctx context.Context, name string) error {
 	s.changed(KindINI, name)
 	return nil
 }
+
+const activeINIPrefix = "active_ini:"
+
+// ActiveINIs returns the active library .ini preset per runner install ID
+// from local node settings (key 'active_ini:<install_id>').
+func (s *Store) ActiveINIs(ctx context.Context) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT key, value FROM settings WHERE substr(key, 1, ?) = ?`,
+		len(activeINIPrefix), activeINIPrefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, err
+		}
+		installID := strings.TrimPrefix(k, activeINIPrefix)
+		if installID != "" && v != "" {
+			out[installID] = v
+		}
+	}
+	return out, rows.Err()
+}
+
+// SetActiveINI records the active library .ini preset for installID in local
+// node settings (empty id clears it).
+func (s *Store) SetActiveINI(ctx context.Context, installID, id string) error {
+	if strings.TrimSpace(installID) == "" {
+		return invalid("install_id is required")
+	}
+	return s.db.SetSetting(ctx, activeINIPrefix+installID, id)
+}

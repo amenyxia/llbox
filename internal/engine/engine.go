@@ -19,9 +19,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/amenyxia/llbox/internal/detect"
@@ -98,8 +100,10 @@ type Manager struct {
 	http   *http.Client
 	models string // the models folder, ${{ models }} in recipes
 
-	mu        sync.Mutex
-	instances map[string]*Instance
+	mu                 sync.Mutex
+	instances          map[string]*Instance
+	preserveOnShutdown bool
+	handoffPath        string
 }
 
 // SetModelsDir sets the models folder recipes see as ${{ models }}.
@@ -226,18 +230,7 @@ func (m *Manager) Start(ctx context.Context, installID string, req StartRequest)
 	m.instances[id] = x
 	m.mu.Unlock()
 
-	env := installer.Env(m.facts.Get(ctx), in)
-	env["port"] = port
-	env["models"] = m.models
-	if req.Model != nil {
-		mm := map[string]any{"id": req.Model.ID, "path": req.Model.Path, "file": req.Model.Path, "dir": ""}
-		if req.Model.Path != "" {
-			mm["dir"] = filepath.Dir(req.Model.Path)
-		}
-		env["model"] = mm
-	} else {
-		env["model"] = map[string]any{}
-	}
+	env := m.buildEnv(ctx, in, port, req.Model)
 	m.mu.Lock()
 	x.env = env
 	if x.State == StateStopping {
@@ -433,21 +426,31 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 		m.mu.Unlock()
 		return nil
 	}
+	alreadyStopping := x.State == StateStopping
 	x.State = StateStopping
 	p := x.proc
+	pid := x.PID
 	done := x.done
-	sig, grace := x.recipe.Lifecycle.Stop.Signal, x.recipe.Lifecycle.Stop.Grace
+	var sig string
+	var grace time.Duration
+	if x.recipe != nil {
+		sig, grace = x.recipe.Lifecycle.Stop.Signal, x.recipe.Lifecycle.Stop.Grace
+	}
 	m.mu.Unlock()
-	m.publish(x)
+	if !alreadyStopping {
+		m.publish(x)
+	}
+	if sig == "" {
+		sig = "TERM"
+	}
+	if grace <= 0 {
+		grace = 10 * time.Second
+	}
 	var err error
 	if p != nil {
-		if sig == "" {
-			sig = "TERM"
-		}
-		if grace <= 0 {
-			grace = 10 * time.Second
-		}
 		err = p.Stop(sig, grace)
+	} else if pid > 0 && !alreadyStopping {
+		return m.stopAdopted(ctx, x, pid, sig, grace)
 	}
 	if done != nil {
 		select {
@@ -461,6 +464,79 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 	} else {
 		m.runCleanup(ctx, x)
 	}
+	return err
+}
+
+func (m *Manager) stopAdopted(ctx context.Context, x *Instance, pid int, sig string, grace time.Duration) error {
+	var err error
+	p, findErr := os.FindProcess(pid)
+	if findErr != nil {
+		err = findErr
+	} else if runtime.GOOS == "windows" {
+		if kerr := p.Kill(); kerr != nil && !errors.Is(kerr, os.ErrProcessDone) {
+			err = kerr
+		}
+	} else {
+		normSig := strings.TrimPrefix(strings.ToUpper(sig), "SIG")
+		if normSig == "KILL" {
+			if kerr := p.Signal(syscall.SIGKILL); kerr != nil && !errors.Is(kerr, os.ErrProcessDone) && !errors.Is(kerr, syscall.ESRCH) {
+				err = kerr
+			}
+		} else {
+			termSig := syscall.SIGTERM
+			if normSig == "INT" {
+				termSig = syscall.SIGINT
+			}
+			serr := p.Signal(termSig)
+			if serr != nil && !errors.Is(serr, os.ErrProcessDone) && !errors.Is(serr, syscall.ESRCH) {
+				err = serr
+			} else if serr == nil {
+				deadline := time.Now().Add(grace)
+				tick := time.NewTicker(50 * time.Millisecond)
+				defer tick.Stop()
+				exited := false
+				for {
+					if sigErr := p.Signal(syscall.Signal(0)); sigErr != nil && !errors.Is(sigErr, syscall.EPERM) {
+						exited = true
+						break
+					}
+					if time.Now().After(deadline) {
+						break
+					}
+					select {
+					case <-ctx.Done():
+						err = ctx.Err()
+					case <-tick.C:
+						continue
+					}
+					break
+				}
+				if !exited {
+					_ = p.Signal(syscall.SIGKILL)
+					killDeadline := time.Now().Add(2 * time.Second)
+					for time.Now().Before(killDeadline) {
+						if sigErr := p.Signal(syscall.Signal(0)); sigErr != nil && !errors.Is(sigErr, syscall.EPERM) {
+							break
+						}
+						time.Sleep(25 * time.Millisecond)
+					}
+				}
+			}
+		}
+	}
+
+	m.runCleanup(ctx, x)
+	m.mu.Lock()
+	x.State = StateStopped
+	if x.done != nil {
+		select {
+		case <-x.done:
+		default:
+			close(x.done)
+		}
+	}
+	m.mu.Unlock()
+	m.publish(x)
 	return err
 }
 
@@ -564,7 +640,7 @@ func (m *Manager) runCleanup(ctx context.Context, x *Instance) {
 func (m *Manager) Free(ctx context.Context, id string) error {
 	m.mu.Lock()
 	x, ok := m.instances[id]
-	if !ok || x.proc == nil || x.State != StateReady {
+	if !ok || (x.proc == nil && x.PID <= 0) || x.State != StateReady {
 		m.mu.Unlock()
 		return ErrNotFound
 	}
@@ -716,8 +792,24 @@ func (m *Manager) Forget(installID string) {
 	}
 }
 
-// Shutdown stops every instance (used when the node stops).
+// Shutdown stops every instance (used when the node stops), unless
+// preserve-on-shutdown is enabled, in which case ready instances are saved to
+// the handoff file and left running for the replacement process.
 func (m *Manager) Shutdown(ctx context.Context) {
+	m.mu.Lock()
+	preserve := m.preserveOnShutdown
+	handoffPath := m.handoffPath
+	m.mu.Unlock()
+	if preserve {
+		if handoffPath != "" {
+			if err := m.SaveHandoff(handoffPath); err != nil {
+				m.log.Error("save handoff failed", "path", handoffPath, "err", err)
+			}
+		} else {
+			m.log.Warn("preserve-on-shutdown enabled without handoff path; leaving instances running without saving handoff")
+		}
+		return
+	}
 	var wg sync.WaitGroup
 	for _, x := range m.List() {
 		if x.State == StateStarting || x.State == StateReady || x.State == StateStopping {
@@ -728,6 +820,30 @@ func (m *Manager) Shutdown(ctx context.Context) {
 	wg.Wait()
 }
 
+func (m *Manager) buildEnv(ctx context.Context, in *installer.Install, port int, model *Model) expr.Env {
+	env := installer.Env(m.facts.Get(ctx), in)
+	env["port"] = port
+	env["models"] = m.models
+	if model != nil {
+		mm := map[string]any{"id": model.ID, "path": model.Path, "file": model.Path, "dir": ""}
+		if model.Path != "" {
+			mm["dir"] = filepath.Dir(model.Path)
+		}
+		env["model"] = mm
+	} else {
+		env["model"] = map[string]any{}
+	}
+	return env
+}
+
+func cloneModel(m *Model) *Model {
+	if m == nil {
+		return nil
+	}
+	cp := *m
+	return &cp
+}
+
 func (m *Manager) snapshot(x *Instance) *Instance {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -735,14 +851,10 @@ func (m *Manager) snapshot(x *Instance) *Instance {
 }
 
 func cloneStartRequest(req StartRequest) StartRequest {
-	out := StartRequest{
+	return StartRequest{
+		Model:  cloneModel(req.Model),
 		Params: append([]recipe.Param(nil), req.Params...),
 	}
-	if req.Model != nil {
-		cp := *req.Model
-		out.Model = &cp
-	}
-	return out
 }
 
 func (m *Manager) snapshotLocked(x *Instance) *Instance {

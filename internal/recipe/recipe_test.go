@@ -828,3 +828,68 @@ lifecycle:
 		t.Fatal("expected non-zero lifecycle.cleanup")
 	}
 }
+
+func TestConfigFiles(t *testing.T) {
+	r, err := Parse([]byte(`recipe: 1
+id: svc
+kind: service
+launch: { run: [bin] }
+config_files:
+  - { label: "Main config", path: "config.yaml" }
+  - { label: "Subdir config", path: "conf/server.toml" }
+  - { label: "Absolute config", path: "/etc/svc/app.conf" }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []ConfigFile{
+		{Label: "Main config", Path: "config.yaml"},
+		{Label: "Subdir config", Path: "conf/server.toml"},
+		{Label: "Absolute config", Path: "/etc/svc/app.conf"},
+	}
+	if !reflect.DeepEqual(r.ConfigFiles, want) {
+		t.Fatalf("ConfigFiles = %+v, want %+v", r.ConfigFiles, want)
+	}
+
+	badCases := []struct {
+		name  string
+		extra string
+		field string
+	}{
+		{"not a list", "config_files: { label: a, path: b }", "config_files"},
+		{"item not a mapping", "config_files: [foo]", "config_files[0]"},
+		{"unknown key", "config_files: [{ label: a, path: b, extra: 1 }]", "config_files[0].extra"},
+		{"missing label", "config_files: [{ path: config.yaml }]", "config_files[0].label"},
+		{"empty label", "config_files: [{ label: '', path: config.yaml }]", "config_files[0].label"},
+		{"non-scalar label", "config_files: [{ label: [a], path: config.yaml }]", "config_files[0].label"},
+		{"missing path", "config_files: [{ label: Main }]", "config_files[0].path"},
+		{"empty path", "config_files: [{ label: Main, path: '' }]", "config_files[0].path"},
+		{"whitespace path", "config_files: [{ label: Main, path: '   ' }]", "config_files[0].path"},
+		{"non-scalar path", "config_files: [{ label: Main, path: [a] }]", "config_files[0].path"},
+		{"dotdot prefix", "config_files: [{ label: Main, path: '../secret.yaml' }]", "config_files[0].path"},
+		{"dotdot nested", "config_files: [{ label: Main, path: 'a/../../secret.yaml' }]", "config_files[0].path"},
+		{"dotdot mid", "config_files: [{ label: Main, path: 'a/../b.yaml' }]", "config_files[0].path"},
+		{"dotdot bare", "config_files: [{ label: Main, path: '..' }]", "config_files[0].path"},
+		{"dotdot backslash", "config_files: [{ label: Main, path: '..\\\\secret.yaml' }]", "config_files[0].path"},
+		{"dot bare", "config_files: [{ label: Main, path: '.' }]", "config_files[0].path"},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse([]byte("recipe: 1\nid: svc\nkind: service\nlaunch: { run: [bin] }\n" + tc.extra + "\n"))
+			if err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+			pes := ParseErrors(err)
+			found := false
+			for _, pe := range pes {
+				if pe.Field == tc.field {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("expected error on field %q, got %v", tc.field, err)
+			}
+		})
+	}
+}

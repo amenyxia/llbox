@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -259,7 +260,7 @@ func (p *parser) strMap(n *yaml.Node, field string) map[string]string {
 func (p *parser) recipe(n *yaml.Node, r *Recipe) {
 	pairs, _ := p.mapping(n, "", "recipe", "id", "name", "version", "kind", "description", "homepage",
 		"inputs", "requires", "source", "install", "update", "binary", "launch", "params",
-		"lifecycle", "actions", "panels", "provides", "mount", "metrics")
+		"lifecycle", "actions", "panels", "provides", "mount", "metrics", "config_files")
 	have := map[string]bool{}
 	for _, pr := range pairs {
 		have[pr.key] = true
@@ -326,6 +327,8 @@ func (p *parser) recipe(n *yaml.Node, r *Recipe) {
 			r.Mount = p.mount(v)
 		case "metrics":
 			r.Metrics = *v
+		case "config_files":
+			r.ConfigFiles = p.configFiles(v)
 		}
 	}
 	for _, req := range []string{"recipe", "id", "kind"} {
@@ -940,4 +943,67 @@ func (p *parser) mount(n *yaml.Node) *Mount {
 		p.add(n, "mount.path", "required field is missing")
 	}
 	return m
+}
+
+func (p *parser) configFiles(n *yaml.Node) []ConfigFile {
+	if n.Kind != yaml.SequenceNode {
+		p.add(n, "config_files", "expected a list")
+		return nil
+	}
+	var out []ConfigFile
+	for i, item := range n.Content {
+		f := fmt.Sprintf("config_files[%d]", i)
+		pairs, ok := p.mapping(item, f, "label", "path")
+		if !ok {
+			continue
+		}
+		var cf ConfigFile
+		var labelNode, pathNode *yaml.Node
+		labelOK, pathOK := false, false
+		for _, kv := range pairs {
+			switch kv.key {
+			case "label":
+				labelNode = kv.val
+				cf.Label, labelOK = p.scalar(kv.val, f+".label")
+			case "path":
+				pathNode = kv.val
+				cf.Path, pathOK = p.scalar(kv.val, f+".path")
+			}
+		}
+		if labelNode == nil {
+			p.add(item, f+".label", "required field is missing")
+		} else if labelOK && strings.TrimSpace(cf.Label) == "" {
+			p.add(labelNode, f+".label", "label cannot be empty")
+		}
+		if pathNode == nil {
+			p.add(item, f+".path", "required field is missing")
+		} else if pathOK {
+			if msg := validateConfigFilePath(cf.Path); msg != "" {
+				p.add(pathNode, f+".path", "%s", msg)
+			}
+		}
+		out = append(out, cf)
+	}
+	return out
+}
+
+func validateConfigFilePath(p string) string {
+	if strings.TrimSpace(p) == "" {
+		return "path cannot be empty"
+	}
+	if strings.ContainsRune(p, 0) {
+		return "path contains null byte"
+	}
+	if !filepath.IsAbs(p) {
+		norm := strings.ReplaceAll(p, "\\", "/")
+		for _, seg := range strings.Split(norm, "/") {
+			if seg == ".." {
+				return "relative path must not contain .."
+			}
+		}
+		if filepath.Clean(p) == "." {
+			return "path must refer to a file"
+		}
+	}
+	return ""
 }

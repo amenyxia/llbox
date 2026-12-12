@@ -57,6 +57,7 @@ type Deps struct {
 	SystemLogs func(lines int) (string, error)            // recent daemon log lines
 	Telemetry  func(ctx context.Context) detect.Telemetry // live host CPU/RAM/GPU/processes
 	Exposure   func(r *http.Request) any
+	Hotswap    func() error    // preserve live runners and trigger graceful restart
 	Self       func() []string // this node's name and id, for key node grants; nil = unchecked
 	Log        *slog.Logger    // internal errors; nil = slog.Default()
 
@@ -471,6 +472,7 @@ func (a *API) routes() {
 	a.handle("GET /api/v2/system/exposure", "system.exposure", auth.SettingsManage, a.exposure)
 	a.handle("GET /api/v2/system/ui", "system.ui", auth.SystemRead, a.getUI)
 	a.handle("PUT /api/v2/system/ui", "system.ui.set", auth.SettingsManage, a.putUI)
+	a.handle("POST /api/v2/system/hotswap", "system.hotswap", auth.SettingsManage, a.hotswap)
 
 	a.engineRoutes()
 	a.fileRoutes()

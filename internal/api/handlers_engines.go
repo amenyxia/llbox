@@ -7,10 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/amenyxia/llbox/internal/auth"
@@ -44,6 +47,9 @@ func (a *API) engineRoutes() {
 	a.handle("POST /api/v2/installs/{id}/update", "installs.update", auth.InstallsManage, a.updateInstall)
 	a.handle("GET /api/v2/installs/{id}/removal", "installs.removal", auth.InstallsRead, a.removalPlan)
 	a.handle("DELETE /api/v2/installs/{id}", "installs.delete", auth.InstallsManage, a.deleteInstall)
+	a.handle("GET /api/v2/installs/{id}/configs", "installs.configs", auth.InstallsRead, a.listInstallConfigs)
+	a.handle("GET /api/v2/installs/{id}/configs/{idx}", "installs.config.read", auth.InstallsRead, a.readInstallConfig)
+	a.handle("PUT /api/v2/installs/{id}/configs/{idx}", "installs.config.write", auth.InstallsManage, a.writeInstallConfig)
 	a.handle("POST /api/v2/installs/{id}/start", "instances.start", auth.ModelsLoad, a.startInstance)
 
 	a.handle("GET /api/v2/instances", "instances.list", auth.ModelsRead, a.listInstances)
@@ -529,6 +535,214 @@ func plural(n int, one, many string) string {
 		return one
 	}
 	return many
+}
+
+// ---- config files ----------------------------------------------------------
+
+const maxConfigBytes = 1 << 20
+
+type configFileEntry struct {
+	Index  int    `json:"index"`
+	Label  string `json:"label"`
+	Path   string `json:"path"`
+	Exists bool   `json:"exists"`
+	Size   int64  `json:"size"`
+}
+
+func (a *API) installConfigFiles(ctx context.Context, id string) (*installer.Install, []recipe.ConfigFile, error) {
+	in, err := a.d.Installer.Get(ctx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	rec, err := in.Recipe()
+	if err != nil {
+		return nil, nil, err
+	}
+	if in.RecipeSource == "builtin" && a.d.Catalog != nil && len(rec.ConfigFiles) == 0 {
+		if cur, err := a.d.Catalog.Get(in.RecipeID); err == nil {
+			return in, cur.ConfigFiles, nil
+		}
+	}
+	return in, rec.ConfigFiles, nil
+}
+
+func resolveConfigPath(instDir, cfgPath string) (string, error) {
+	if strings.TrimSpace(cfgPath) == "" || strings.ContainsRune(cfgPath, 0) {
+		return "", fmt.Errorf("invalid config path %q", cfgPath)
+	}
+	if filepath.IsAbs(cfgPath) {
+		return filepath.Clean(cfgPath), nil
+	}
+	norm := strings.ReplaceAll(cfgPath, "\\", "/")
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == ".." {
+			return "", fmt.Errorf("invalid config path %q", cfgPath)
+		}
+	}
+	base := filepath.Clean(instDir)
+	joined := filepath.Join(base, cfgPath)
+	rel, err := filepath.Rel(base, joined)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("invalid config path %q", cfgPath)
+	}
+	return joined, nil
+}
+
+func (a *API) selectInstallConfig(w http.ResponseWriter, r *http.Request) (*installer.Install, recipe.ConfigFile, string, bool) {
+	in, files, err := a.installConfigFiles(r.Context(), r.PathValue("id"))
+	if err != nil {
+		a.writeEngineErr(w, err)
+		return nil, recipe.ConfigFile{}, "", false
+	}
+	idx, err := strconv.Atoi(r.PathValue("idx"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid", "invalid config index")
+		return nil, recipe.ConfigFile{}, "", false
+	}
+	if idx < 0 || idx >= len(files) {
+		httpx.WriteError(w, http.StatusNotFound, "not_found", "config file not found")
+		return nil, recipe.ConfigFile{}, "", false
+	}
+	resolved, err := resolveConfigPath(in.Dir, files[idx].Path)
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid", err.Error())
+		return nil, recipe.ConfigFile{}, "", false
+	}
+	return in, files[idx], resolved, true
+}
+
+func (a *API) listInstallConfigs(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	in, files, err := a.installConfigFiles(r.Context(), r.PathValue("id"))
+	if err != nil {
+		a.writeEngineErr(w, err)
+		return
+	}
+	out := make([]configFileEntry, 0, len(files))
+	for i, cf := range files {
+		entry := configFileEntry{Index: i, Label: cf.Label, Path: cf.Path}
+		if resolved, err := resolveConfigPath(in.Dir, cf.Path); err == nil {
+			if fi, err := os.Stat(resolved); err == nil && !fi.IsDir() {
+				entry.Exists = true
+				entry.Size = fi.Size()
+			}
+		}
+		out = append(out, entry)
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"configs": out})
+}
+
+func (a *API) readInstallConfig(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	_, cf, resolved, ok := a.selectInstallConfig(w, r)
+	if !ok {
+		return
+	}
+	f, err := os.Open(resolved)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			httpx.WriteError(w, http.StatusNotFound, "not_found", "config file does not exist")
+			return
+		}
+		a.writeEngineErr(w, err)
+		return
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		a.writeEngineErr(w, err)
+		return
+	}
+	if fi.IsDir() {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid", "config path is a directory")
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxConfigBytes+1))
+	if err != nil {
+		a.writeEngineErr(w, err)
+		return
+	}
+	if len(data) > maxConfigBytes {
+		httpx.WriteError(w, http.StatusRequestEntityTooLarge, "too_large", "config file exceeds 1 MiB")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"label":   cf.Label,
+		"path":    cf.Path,
+		"content": string(data),
+	})
+}
+
+func (a *API) writeInstallConfig(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	in, cf, resolved, ok := a.selectInstallConfig(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Content *string `json:"content"`
+	}
+	if httpx.DecodeJSON(w, r, &body, maxBody+maxBody) != nil {
+		return
+	}
+	if body.Content == nil {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid", "content is required")
+		return
+	}
+	if len(*body.Content) > maxConfigBytes {
+		httpx.WriteError(w, http.StatusRequestEntityTooLarge, "too_large", "config content exceeds 1 MiB")
+		return
+	}
+	mode := os.FileMode(0o644)
+	if fi, err := os.Stat(resolved); err == nil {
+		if fi.IsDir() {
+			httpx.WriteError(w, http.StatusBadRequest, "invalid", "config path is a directory")
+			return
+		}
+		mode = fi.Mode().Perm()
+	}
+	if err := writeFileAtomic(resolved, []byte(*body.Content), mode); err != nil {
+		a.writeEngineErr(w, err)
+		return
+	}
+	httpx.SetOp(r, "installs.config.write", in.ID)
+	httpx.SetSummary(r, fmt.Sprintf("updated config %s on %s", cf.Path, in.ID))
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "size": len(*body.Content)})
+}
+
+func writeFileAtomic(dst string, data []byte, mode os.FileMode) error {
+	dir := filepath.Dir(dst)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".llbox-cfg-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, dst); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 // ---- instances -------------------------------------------------------------

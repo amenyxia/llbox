@@ -13,6 +13,17 @@ recipes:
     tags:
       - service
       - web-ui
+  - id: ktransformers
+    name: KTransformers
+    version: 2026.12.1
+    kind: runner
+    description: Hybrid CPU/GPU MoE inference via SGLang-KT on Linux. Installs into its own Python environment.
+    homepage: https://github.com/kvcache-ai/ktransformers
+    url: recipes/ktransformers/recipe.yaml
+    sha256: 4c86a3e70c87508e53aa53795e37f80c97f3abace082a06806391a42be20c3b6
+    tags:
+      - runner
+      - openai
   - id: llama.cpp
     name: llama.cpp
     version: 2026.12.1
