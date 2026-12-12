@@ -98,24 +98,37 @@ func (a *API) requireInstall(ctx context.Context, id string) error {
 
 // ---- models ----------------------------------------------------------------
 
+type modelView struct {
+	models.Model
+	NeedsDownload     bool   `json:"needs_download,omitempty"`
+	MeasuredVRAMBytes int64  `json:"measured_vram_bytes,omitempty"`
+	MeasuredRSSBytes  int64  `json:"measured_rss_bytes,omitempty"`
+	MeasuredCtxSize   string `json:"measured_ctx_size,omitempty"`
+}
+
 func (a *API) listModels(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
 	list, err := a.d.Models.List(r.Context(), r.URL.Query().Get("install"))
 	if err != nil {
 		a.writeModelsErr(w, err)
 		return
 	}
-	// needs_download marks models whose files still have to be downloaded.
-	type listed struct {
-		models.Model
-		NeedsDownload bool `json:"needs_download,omitempty"`
+	var mem map[string]ModelMemoryRecord
+	if a.d.ModelMemory != nil {
+		mem = a.d.ModelMemory(r.Context())
 	}
-	out := make([]listed, 0, len(list))
+	// needs_download marks models whose files still have to be downloaded.
+	out := make([]modelView, 0, len(list))
 	for i := range list {
-		l := listed{Model: list[i]}
+		v := modelView{Model: list[i]}
 		if a.d.Loader != nil {
-			l.NeedsDownload = len(a.d.Loader.Missing(&list[i])) > 0
+			v.NeedsDownload = len(a.d.Loader.Missing(&list[i])) > 0
 		}
-		out = append(out, l)
+		if rec, ok := mem[list[i].ID]; ok {
+			v.MeasuredVRAMBytes = rec.VRAMBytes
+			v.MeasuredRSSBytes = rec.RSSBytes
+			v.MeasuredCtxSize = rec.CtxSize
+		}
+		out = append(out, v)
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"models": out})
 }
@@ -189,7 +202,15 @@ func (a *API) getModel(w http.ResponseWriter, r *http.Request, _ *auth.Principal
 		a.writeModelsErr(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, m)
+	v := modelView{Model: *m}
+	if a.d.ModelMemory != nil {
+		if rec, ok := a.d.ModelMemory(r.Context())[m.ID]; ok {
+			v.MeasuredVRAMBytes = rec.VRAMBytes
+			v.MeasuredRSSBytes = rec.RSSBytes
+			v.MeasuredCtxSize = rec.CtxSize
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, v)
 }
 
 func (a *API) updateModel(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {

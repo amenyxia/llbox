@@ -86,6 +86,66 @@ func (a *API) systemTelemetry(w http.ResponseWriter, r *http.Request, _ *auth.Pr
 	httpx.WriteJSON(w, http.StatusOK, a.d.Telemetry(r.Context()))
 }
 
+func (a *API) getMemoryCache(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	enabled, count := true, 0
+	if a.d.ModelMemoryStatus != nil {
+		enabled, count = a.d.ModelMemoryStatus(r.Context())
+	} else if a.d.ModelMemory != nil {
+		count = len(a.d.ModelMemory(r.Context()))
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"enabled": enabled,
+		"count":   count,
+	})
+}
+
+func (a *API) putMemoryCache(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	if a.d.SetModelMemoryCache == nil {
+		httpx.WriteError(w, http.StatusNotImplemented, "unsupported", "memory cache control is not available on this node")
+		return
+	}
+	var in struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if httpx.DecodeJSON(w, r, &in, 1<<10) != nil {
+		return
+	}
+	if in.Enabled == nil {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid", "enabled is required")
+		return
+	}
+	if err := a.d.SetModelMemoryCache(r.Context(), *in.Enabled); err != nil {
+		a.internal(w, err)
+		return
+	}
+	enabled, count := *in.Enabled, 0
+	if a.d.ModelMemoryStatus != nil {
+		enabled, count = a.d.ModelMemoryStatus(r.Context())
+	}
+	if *in.Enabled {
+		httpx.SetSummary(r, "enabled model memory caching")
+	} else {
+		httpx.SetSummary(r, "disabled model memory caching")
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"enabled": enabled,
+		"count":   count,
+	})
+}
+
+func (a *API) clearMemoryCache(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	if a.d.ClearModelMemory == nil {
+		httpx.WriteError(w, http.StatusNotImplemented, "unsupported", "memory cache control is not available on this node")
+		return
+	}
+	if err := a.d.ClearModelMemory(r.Context()); err != nil {
+		a.internal(w, err)
+		return
+	}
+	httpx.SetSummary(r, "cleared cached model memory measurements")
+	httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
 func (a *API) exposure(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
 	httpx.WriteJSON(w, http.StatusOK, a.d.Exposure(r))
 }

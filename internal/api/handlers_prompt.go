@@ -58,8 +58,30 @@ type promptResult struct {
 	Plan         string  `json:"plan,omitempty"`
 }
 
+type promptMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+func buildPromptMessages(system, prompt string, messages []promptMessage) []promptMessage {
+	if len(messages) > 0 {
+		out := make([]promptMessage, 0, len(messages)+1)
+		if system != "" && !strings.EqualFold(strings.TrimSpace(messages[0].Role), "system") {
+			out = append(out, promptMessage{Role: "system", Content: system})
+		}
+		out = append(out, messages...)
+		return out
+	}
+	out := make([]promptMessage, 0, 2)
+	if system != "" {
+		out = append(out, promptMessage{Role: "system", Content: system})
+	}
+	out = append(out, promptMessage{Role: "user", Content: prompt})
+	return out
+}
+
 // runPrompt loads a model and sends one chat request straight to it.
-func (a *API) runPrompt(ctx context.Context, modelID, system, prompt string, maxTokens int, temperature *float64) (*promptResult, error) {
+func (a *API) runPrompt(ctx context.Context, modelID string, msgs []promptMessage, maxTokens int, temperature *float64) (*promptResult, error) {
 	job, err := a.d.Loader.PrepareModel(ctx, modelID, loader.Options{Download: true})
 	if err != nil {
 		return nil, err
@@ -73,11 +95,6 @@ func (a *API) runPrompt(ctx context.Context, modelID, system, prompt string, max
 	if !plan.Loaded {
 		res.LoadMS, res.Plan = time.Since(t0).Milliseconds(), plan.Summary
 	}
-	msgs := []map[string]string{}
-	if system != "" {
-		msgs = append(msgs, map[string]string{"role": "system", "content": system})
-	}
-	msgs = append(msgs, map[string]string{"role": "user", "content": prompt})
 	body := map[string]any{"model": modelID, "messages": msgs, "max_tokens": maxTokens, "stream": false}
 	if temperature != nil {
 		body["temperature"] = *temperature
@@ -135,24 +152,25 @@ func (a *API) promptModel(w http.ResponseWriter, r *http.Request, p *auth.Princi
 		}
 	}
 	var in struct {
-		Prompt      string   `json:"prompt"`
-		System      string   `json:"system"`
-		MaxTokens   int      `json:"max_tokens"`
-		Temperature *float64 `json:"temperature"`
-		Benchmark   bool     `json:"benchmark"` // use the fixed benchmark prompt
-		Stream      bool     `json:"stream"`    // stream tokens over SSE
+		Prompt      string          `json:"prompt"`
+		System      string          `json:"system"`
+		Messages    []promptMessage `json:"messages"`
+		MaxTokens   int             `json:"max_tokens"`
+		Temperature *float64        `json:"temperature"`
+		Benchmark   bool            `json:"benchmark"` // use the fixed benchmark prompt
+		Stream      bool            `json:"stream"`    // stream tokens over SSE
 	}
 	if httpx.DecodeJSON(w, r, &in, maxBody) != nil {
 		return
 	}
 	if in.Benchmark {
-		in.Prompt, in.System = benchPrompt, ""
+		in.Prompt, in.System, in.Messages = benchPrompt, "", nil
 		in.Stream = false
 		if in.MaxTokens == 0 {
 			in.MaxTokens = 128
 		}
 	}
-	if in.Prompt == "" {
+	if len(in.Messages) == 0 && in.Prompt == "" {
 		httpx.WriteError(w, http.StatusBadRequest, "invalid", "prompt is required")
 		return
 	}
@@ -213,14 +231,15 @@ func (a *API) promptModel(w http.ResponseWriter, r *http.Request, p *auth.Princi
 			adm.Done(usage.Units{usage.UnitRequests: 1}, 0)
 		}
 	}()
+	msgs := buildPromptMessages(in.System, in.Prompt, in.Messages)
 	ctx, cancel := context.WithTimeout(r.Context(), loadTimeout)
 	defer cancel()
 	if in.Stream {
-		a.streamPrompt(ctx, w, modelID, in.System, in.Prompt, in.MaxTokens, in.Temperature, finishUsage)
+		a.streamPrompt(ctx, w, modelID, msgs, in.MaxTokens, in.Temperature, finishUsage)
 		return
 	}
 	extendWrite(w, loadTimeout)
-	res, err := a.runPrompt(ctx, modelID, in.System, in.Prompt, in.MaxTokens, in.Temperature)
+	res, err := a.runPrompt(ctx, modelID, msgs, in.MaxTokens, in.Temperature)
 	if err != nil {
 		a.writePromptErr(w, err)
 		return
@@ -246,7 +265,7 @@ func writeSSE(w http.ResponseWriter, fl http.Flusher, event string, payload any)
 	}
 }
 
-func (a *API) streamPrompt(ctx context.Context, w http.ResponseWriter, modelID, system, prompt string, maxTokens int, temperature *float64, finishUsage func(in, out int64)) {
+func (a *API) streamPrompt(ctx context.Context, w http.ResponseWriter, modelID string, msgs []promptMessage, maxTokens int, temperature *float64, finishUsage func(in, out int64)) {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -272,11 +291,6 @@ func (a *API) streamPrompt(ctx context.Context, w http.ResponseWriter, modelID, 
 	}
 	writeSSE(w, fl, "status", map[string]any{"phase": "generating", "load_ms": res.LoadMS, "plan": res.Plan})
 
-	msgs := []map[string]string{}
-	if system != "" {
-		msgs = append(msgs, map[string]string{"role": "system", "content": system})
-	}
-	msgs = append(msgs, map[string]string{"role": "user", "content": prompt})
 	body := map[string]any{
 		"model":          modelID,
 		"messages":       msgs,

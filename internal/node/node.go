@@ -112,6 +112,9 @@ type Node struct {
 	factsMu    sync.Mutex
 	factsCache map[string]factsEntry // model -> what ":cheap" / ":fast" know (costs.go)
 
+	memSampleMu sync.Mutex
+	memSampleAt time.Time
+
 	uiMode      atomic.Pointer[string]
 	meshAddrs   atomic.Pointer[[]string] // this node's advertised addresses (can change while running)
 	meshEnc     atomic.Pointer[string]   // mesh.encryption (can change while running)
@@ -356,13 +359,14 @@ func (n *Node) Start(ctx context.Context) error {
 	n.wg.Add(2)
 	go func() { defer n.wg.Done(); n.remote.Run(ctx) }()
 	go func() { defer n.wg.Done(); n.mesh.Run(ctx) }()
-	n.wg.Add(7)
+	n.wg.Add(8)
 	go func() { defer n.wg.Done(); n.backupLoop(ctx) }()
 	go func() { defer n.wg.Done(); n.rollupLoop(ctx) }()
 	go func() { defer n.wg.Done(); n.meter.Run(ctx) }()
 	go func() { defer n.wg.Done(); n.history.Run(ctx) }()
 	go func() { defer n.wg.Done(); n.sched.Run(ctx, 30*time.Second) }()
 	go func() { defer n.wg.Done(); n.housekeeping(ctx) }()
+	go func() { defer n.wg.Done(); n.memSampleLoop(ctx) }()
 	go func() { defer n.wg.Done(); n.serve(llboxSrv, llboxLn, "llbox") }()
 	gw := "(none: this is a worker)"
 	if gatewayLn != nil {
@@ -392,7 +396,11 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 		Config:             n.Config,
 		System:             n.systemInfo,
 		SystemLogs:         n.systemLogs,
-		Telemetry:          n.telemetry.Sample,
+		Telemetry:           n.sampleTelemetry,
+		ModelMemory:         n.apiModelMemory,
+		ModelMemoryStatus:   n.ModelMemoryStatus,
+		SetModelMemoryCache: n.SetModelMemoryCacheEnabled,
+		ClearModelMemory:    n.ClearModelMemory,
 		Exposure:           n.exposure,
 		Hotswap:            n.Hotswap,
 		Self:               func() []string { return []string{n.mesh.Name(), n.mesh.ID.ID} },

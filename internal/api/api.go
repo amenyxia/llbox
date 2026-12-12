@@ -69,9 +69,13 @@ type Deps struct {
 	Tasks     *tasks.Manager
 
 	// Phase 3: model files. Optional.
-	Files    *files.Manager
-	FileRefs FileRefs // nil = no model references
-	Models   *models.Store
+	Files       *files.Manager
+	FileRefs    FileRefs // nil = no model references
+	Models              *models.Store
+	ModelMemory         func(ctx context.Context) map[string]ModelMemoryRecord // cached measured VRAM/RSS per model; nil = none
+	ModelMemoryStatus   func(ctx context.Context) (enabled bool, count int)
+	SetModelMemoryCache func(ctx context.Context, enabled bool) error
+	ClearModelMemory    func(ctx context.Context) error
 	// Params returns an install's parameter catalog (nil when its recipe
 	// has none).
 	Params  func(ctx context.Context, installID string) (*params.Catalog, error)
@@ -149,6 +153,14 @@ type Deps struct {
 	RestoreNotice  func(ctx context.Context) *RestoreNotice
 	RestoreRetry   func(ctx context.Context, id string) error
 	RestoreDismiss func(ctx context.Context) error
+}
+
+// ModelMemoryRecord holds the last measured memory footprint for a model.
+type ModelMemoryRecord struct {
+	VRAMBytes int64  `json:"vram_bytes,omitempty"`
+	RSSBytes  int64  `json:"rss_bytes,omitempty"`
+	CtxSize   string `json:"ctx_size,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
 }
 
 // Features are the optional features (DESIGN §16): each account has its own
@@ -469,6 +481,9 @@ func (a *API) routes() {
 	a.handle("GET /api/v2/system/info", "system.info", auth.SystemRead, a.systemInfo)
 	a.handle("GET /api/v2/system/logs", "system.logs", auth.SystemRead, a.systemLogs)
 	a.handle("GET /api/v2/system/telemetry", "system.telemetry", auth.SystemRead, a.systemTelemetry)
+	a.handle("GET /api/v2/system/memory-cache", "system.memory_cache", auth.SettingsManage, a.getMemoryCache)
+	a.handle("PUT /api/v2/system/memory-cache", "system.memory_cache.set", auth.SettingsManage, a.putMemoryCache)
+	a.handle("DELETE /api/v2/system/memory-cache", "system.memory_cache.clear", auth.SettingsManage, a.clearMemoryCache)
 	a.handle("GET /api/v2/system/exposure", "system.exposure", auth.SettingsManage, a.exposure)
 	a.handle("GET /api/v2/system/ui", "system.ui", auth.SystemRead, a.getUI)
 	a.handle("PUT /api/v2/system/ui", "system.ui.set", auth.SettingsManage, a.putUI)
