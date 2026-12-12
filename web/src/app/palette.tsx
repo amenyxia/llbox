@@ -66,7 +66,12 @@ export function CommandPalette({ state }: { state: { open: boolean; setOpen: (v:
                 {NAV.flatMap((g) => g.items)
                   .filter((it) => (!it.cap || can(it.cap)) && (!it.feature || featureOn(it.feature)))
                   .map((it) => (
-                    <Command.Item key={it.to} value={`go ${it.label}`} onSelect={() => go(it.to)} className={item}>
+                    <Command.Item
+                      key={it.to}
+                      value={`go ${it.label}${it.to === "/playground" ? " chat prompt" : ""}`}
+                      onSelect={() => go(it.to)}
+                      className={item}
+                    >
                       {it.icon}
                       {it.label}
                     </Command.Item>

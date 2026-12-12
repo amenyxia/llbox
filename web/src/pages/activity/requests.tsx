@@ -1,9 +1,11 @@
-import { useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Globe, Search, X } from "lucide-react";
+import { ChevronRight, Globe, Search, X } from "lucide-react";
 import { api, errorMessage } from "@/lib/api";
+import { useCan } from "@/lib/auth";
+import { useModels, useSystem } from "@/lib/queries";
 import { useDebounced } from "@/lib/use-debounced";
-import { formatDate, formatDuration, timeAgo } from "@/lib/utils";
+import { cn, formatDate, formatDuration, formatNumber, timeAgo } from "@/lib/utils";
 import { Badge, type Tone } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -28,6 +30,19 @@ type Entry = {
   status: number;
   duration_ms: number;
   summary: string;
+  ttft_ms?: number;
+  gen_per_sec?: number;
+  prompt_per_sec?: number;
+  tokens_in?: number;
+  tokens_out?: number;
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  computer?: string;
+  node?: string;
+  engine?: string;
+  install_id?: string;
+  model?: string;
+  key_name?: string;
 };
 
 const RANGES: Record<string, number> = { "1h": 3600e3, "24h": 86400e3, "7d": 7 * 86400e3, all: 0 };
@@ -51,7 +66,121 @@ function who(e: Entry) {
   return e.actor_name;
 }
 
+function TimingStat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="min-w-0">
+      <div className="text-[11px] text-faint">{label}</div>
+      <div className="mt-0.5 truncate font-mono text-xs text-fg tabular">{value}</div>
+    </div>
+  );
+}
+
+function TimingBreakdown({
+  entry: e,
+  modelEngineMap,
+  localNode,
+}: {
+  entry: Entry;
+  modelEngineMap: ReadonlyMap<string, string>;
+  localNode?: string;
+}) {
+  const totalMs = Math.max(0, e.duration_ms || 0);
+  const rawTtft = e.ttft_ms;
+  const ttftMs = rawTtft != null && Number.isFinite(rawTtft) && rawTtft >= 0 ? Math.min(totalMs || rawTtft, rawTtft) : null;
+  const genMs = ttftMs != null ? Math.max(0, totalMs - ttftMs) : null;
+
+  const ttftPct = ttftMs != null && totalMs > 0 ? (ttftMs / totalMs) * 100 : 0;
+  const genPct = genMs != null && totalMs > 0 ? Math.max(0, 100 - ttftPct) : 0;
+
+  const promptTokens = e.tokens_in ?? e.prompt_tokens;
+  const completionTokens = e.tokens_out ?? e.completion_tokens;
+  const computedSpeed =
+    completionTokens != null && genMs != null && genMs > 0 ? completionTokens / (genMs / 1000) : null;
+  const genSpeed =
+    e.gen_per_sec != null && Number.isFinite(e.gen_per_sec) && e.gen_per_sec > 0
+      ? e.gen_per_sec
+      : computedSpeed != null && Number.isFinite(computedSpeed)
+        ? computedSpeed
+        : null;
+
+  const targetModel = e.model || e.target;
+  const engine = e.engine || e.install_id || (targetModel ? modelEngineMap.get(targetModel) : undefined);
+  const engineModel = engine && targetModel ? `${engine} / ${targetModel}` : targetModel || engine || "—";
+  const targetComputer = e.computer || e.node || localNode || "—";
+  const apiKeyName = e.key_name || (e.actor_kind === "key" ? e.actor_name : "") || "—";
+
+  return (
+    <div className="space-y-3">
+      <div className="space-y-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted">
+          <div className="flex flex-wrap items-center gap-3 font-mono tabular">
+            {ttftMs != null ? (
+              <>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="inline-block size-2 rounded-[2px]" style={{ backgroundColor: "var(--color-metric-cpu)" }} />
+                  TTFT / wait {formatDuration(ttftMs)} ({Math.round(ttftPct)}%)
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="inline-block size-2 rounded-[2px]" style={{ backgroundColor: "var(--color-metric-gpu)" }} />
+                  Generation {formatDuration(genMs)} ({Math.round(genPct)}%)
+                </span>
+              </>
+            ) : (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="inline-block size-2 rounded-[2px]" style={{ backgroundColor: "var(--color-metric-cpu)" }} />
+                Request duration {formatDuration(totalMs)}
+              </span>
+            )}
+          </div>
+          <span className="font-mono text-faint tabular">Total {formatDuration(totalMs)}</span>
+        </div>
+        <div className="flex h-2 w-full gap-px overflow-hidden rounded-[2px] bg-raised">
+          {totalMs > 0 && ttftMs != null ? (
+            <>
+              {ttftPct > 0 ? (
+                <div
+                  className="h-full"
+                  style={{ width: `${ttftPct}%`, backgroundColor: "var(--color-metric-cpu)" }}
+                  title={`TTFT / wait: ${formatDuration(ttftMs)}`}
+                />
+              ) : null}
+              {genPct > 0 ? (
+                <div
+                  className="h-full"
+                  style={{ width: `${genPct}%`, backgroundColor: "var(--color-metric-gpu)" }}
+                  title={`Generation: ${formatDuration(genMs)}`}
+                />
+              ) : null}
+            </>
+          ) : totalMs > 0 ? (
+            <div
+              className="h-full w-full"
+              style={{ backgroundColor: "var(--color-metric-cpu)" }}
+              title={`Total duration: ${formatDuration(totalMs)}`}
+            />
+          ) : null}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-x-6 gap-y-2 border-t border-line pt-2.5 sm:grid-cols-4">
+        <TimingStat label="TTFT" value={ttftMs != null ? formatDuration(ttftMs) : "—"} />
+        <TimingStat label="Total duration" value={formatDuration(totalMs)} />
+        <TimingStat label="Generation speed" value={genSpeed != null ? `${formatNumber(genSpeed, 1)} tok/s` : "—"} />
+        <TimingStat label="Prompt tokens" value={promptTokens != null ? formatNumber(promptTokens, 0) : "—"} />
+        <TimingStat label="Completion tokens" value={completionTokens != null ? formatNumber(completionTokens, 0) : "—"} />
+        <TimingStat label="Target computer" value={targetComputer} />
+        <TimingStat label="Engine / Model" value={engineModel} />
+        <TimingStat label="API key" value={apiKeyName} />
+      </div>
+    </div>
+  );
+}
+
 export function RequestsPanel() {
+  const canModels = useCan("models.read");
+  const canSystem = useCan("system.read");
+  const modelsQ = useModels(undefined, canModels);
+  const sysQ = useSystem(canSystem);
   const [text, setText] = useState("");
   const debounced = useDebounced(text.trim(), 250);
   const q = text.trim() === "" ? "" : debounced;
@@ -62,6 +191,17 @@ export function RequestsPanel() {
   const [limit, setLimit] = useState(100);
   const [auto, setAuto] = useState(true);
   const [hideUi, setHideUi] = useState(true);
+  const [expandedId, setExpandedId] = useState<number | null>(null);
+
+  const modelEngineMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const m of modelsQ.data ?? []) {
+      map.set(m.id, m.install_id);
+    }
+    return map;
+  }, [modelsQ.data]);
+
+  const toggle = (id: number) => setExpandedId((cur) => (cur === id ? null : id));
 
   const query = useQuery({
     queryKey: ["history", { q, actor, port, onlyErrors, range, limit, hideUi }],
@@ -165,6 +305,7 @@ export function RequestsPanel() {
             <Table>
               <thead>
                 <tr>
+                  <th className="w-7" aria-label="Timing breakdown" />
                   <th>When</th>
                   <th>Who</th>
                   <th>What</th>
@@ -174,34 +315,60 @@ export function RequestsPanel() {
                 </tr>
               </thead>
               <tbody>
-                {rows.map((e) => (
-                  <tr key={e.id}>
-                    <td className="whitespace-nowrap text-muted">
-                      <Tooltip content={formatDate(new Date(e.ts).toISOString())}>
-                        <span>{timeAgo(new Date(e.ts).toISOString())}</span>
-                      </Tooltip>
-                    </td>
-                    <td className="max-w-40">
-                      <div className="truncate">{who(e)}</div>
-                      <div className="truncate text-xs text-faint">
-                        {e.actor_kind === "key" ? "API key" : e.actor_kind === "account" ? "Person" : "Anonymous"} · {e.ip}
-                      </div>
-                    </td>
-                    <td className="max-w-72">
-                      <div className="truncate">{e.summary || e.operation || e.path}</div>
-                      <div className="truncate font-mono text-xs text-faint">
-                        {e.method} {e.path}
-                      </div>
-                    </td>
-                    <td className="hidden max-w-40 truncate md:table-cell">{e.target || <span className="text-faint">—</span>}</td>
-                    <td className="whitespace-nowrap">
-                      <Tooltip content={`HTTP ${e.status}`}>
-                        <Badge tone={statusTone(e.status)}>{statusText(e.status)}</Badge>
-                      </Tooltip>
-                    </td>
-                    <td className="hidden whitespace-nowrap tabular sm:table-cell">{formatDuration(e.duration_ms)}</td>
-                  </tr>
-                ))}
+                {rows.map((e) => {
+                  const isOpen = expandedId === e.id;
+                  return (
+                    <Fragment key={e.id}>
+                      <tr className="cursor-pointer" onClick={() => toggle(e.id)}>
+                        <td className="w-7 pr-0">
+                          <button
+                            type="button"
+                            aria-expanded={isOpen}
+                            aria-label={isOpen ? "Collapse timing breakdown" : "Expand timing breakdown"}
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              toggle(e.id);
+                            }}
+                            className="inline-flex size-5 items-center justify-center rounded-[2px] text-muted transition-colors hover:bg-raised hover:text-fg"
+                          >
+                            <ChevronRight className={cn("size-3.5 transition-transform", isOpen && "rotate-90")} />
+                          </button>
+                        </td>
+                        <td className="whitespace-nowrap text-muted">
+                          <Tooltip content={formatDate(new Date(e.ts).toISOString())}>
+                            <span>{timeAgo(new Date(e.ts).toISOString())}</span>
+                          </Tooltip>
+                        </td>
+                        <td className="max-w-40">
+                          <div className="truncate">{who(e)}</div>
+                          <div className="truncate text-xs text-faint">
+                            {e.actor_kind === "key" ? "API key" : e.actor_kind === "account" ? "Person" : "Anonymous"} · {e.ip}
+                          </div>
+                        </td>
+                        <td className="max-w-72">
+                          <div className="truncate">{e.summary || e.operation || e.path}</div>
+                          <div className="truncate font-mono text-xs text-faint">
+                            {e.method} {e.path}
+                          </div>
+                        </td>
+                        <td className="hidden max-w-40 truncate md:table-cell">{e.target || <span className="text-faint">—</span>}</td>
+                        <td className="whitespace-nowrap">
+                          <Tooltip content={`HTTP ${e.status}`}>
+                            <Badge tone={statusTone(e.status)}>{statusText(e.status)}</Badge>
+                          </Tooltip>
+                        </td>
+                        <td className="hidden whitespace-nowrap font-mono tabular sm:table-cell">{formatDuration(e.duration_ms)}</td>
+                      </tr>
+                      {isOpen ? (
+                        <tr className="bg-raised/35 hover:bg-raised/35">
+                          <td colSpan={7} className="bg-raised/35 px-4 py-3">
+                            <TimingBreakdown entry={e} modelEngineMap={modelEngineMap} localNode={sysQ.data?.node} />
+                          </td>
+                        </tr>
+                      ) : null}
+                    </Fragment>
+                  );
+                })}
               </tbody>
             </Table>
             {all.length >= limit && limit < 1000 ? (

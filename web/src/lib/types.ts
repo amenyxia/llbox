@@ -181,6 +181,12 @@ export type Model = {
   updated_at: string;
   /** Listings only: files still have to be downloaded. */
   needs_download?: boolean;
+  /** Last measured GPU VRAM footprint in bytes, when observed. */
+  measured_vram_bytes?: number;
+  /** Last measured system RAM (RSS) footprint in bytes, when observed. */
+  measured_rss_bytes?: number;
+  /** Context size active when memory was measured. */
+  measured_ctx_size?: string;
 };
 
 export type Effective = { key: string; value: string; source: string; overridden?: string[] };

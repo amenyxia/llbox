@@ -21,6 +21,7 @@ import { Empty, Progress, Skeleton, Stat as StatBox } from "@/components/ui/misc
 import { RestoreNotice } from "@/components/restore-notice";
 import { PanelView, type PanelDef } from "@/pages/engines/panels";
 import { InstallStatus, instanceTone, mountUrl, useGateway, useRoutes, useServiceActions } from "@/pages/engines/shared";
+import { ClusterStrip } from "./cluster-strip";
 import { TelemetryStrip } from "./telemetry-strip";
 
 function resourceLabel(name: string, hw?: Hardware): string {
@@ -541,8 +542,11 @@ export function HomePage() {
 
   return (
     <div className="space-y-8">
-      {/* Compact node status header */}
-      <div className="flex flex-wrap items-end justify-between gap-3">
+      <div>
+        <ClusterStrip localLoadedCount={canModels ? live.length : undefined} />
+
+        {/* Compact node status header */}
+        <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-[22px] leading-tight font-semibold tracking-[-0.025em]">
             {sys.data?.node ?? "Overview"}
@@ -576,12 +580,15 @@ export function HomePage() {
             ) : null}
           </div>
         ) : null}
+        </div>
       </div>
 
       <RestoreNotice />
 
       {/* Hero: live hardware telemetry strip */}
-      {canSystem && tel.data ? <TelemetryStrip tel={tel.data} hw={hw.data} /> : null}
+      {canSystem && tel.data ? (
+        <TelemetryStrip tel={tel.data} hw={hw.data} loaded={sched.data?.loaded} instances={live} />
+      ) : null}
 
       {loading ? (
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-2">

@@ -4,8 +4,9 @@ import { Boxes, Check, ChevronDown, Download, FileDown, FileUp, FolderOpen, Laye
 import { apiUrl } from "@/lib/api";
 import { usePref } from "@/lib/prefs";
 import { useCan } from "@/lib/auth";
-import { useInstalls, useInstances, useModels } from "@/lib/queries";
+import { useHardware, useInstalls, useInstances, useModels, useTelemetry } from "@/lib/queries";
 import type { Install, Model } from "@/lib/types";
+import { cn, formatBytes } from "@/lib/utils";
 import { Badge, StatusDot } from "@/components/ui/badge";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -31,7 +32,33 @@ const GROUP_OPTIONS = [
   { value: "none", label: "Flat" },
 ] as const;
 
-function ModelRow({ m, showInstall, onTest }: { m: Model; showInstall: boolean; onTest: (m: Model) => void }) {
+type MeasuredModel = Model & {
+  measured_vram_bytes?: number;
+  measured_rss_bytes?: number;
+  measured_ctx_size?: string;
+};
+
+function formatMeasuredMemory(m: MeasuredModel): string | null {
+  const vramBytes = typeof m.measured_vram_bytes === "number" && Number.isFinite(m.measured_vram_bytes) && m.measured_vram_bytes > 0 ? m.measured_vram_bytes : 0;
+  const rssBytes = typeof m.measured_rss_bytes === "number" && Number.isFinite(m.measured_rss_bytes) && m.measured_rss_bytes > 0 ? m.measured_rss_bytes : 0;
+  if (vramBytes <= 0 && rssBytes <= 0) return null;
+  const parts: string[] = [];
+  if (vramBytes > 0) parts.push(`${formatBytes(vramBytes)} VRAM`);
+  if (rssBytes > 0) parts.push(`${formatBytes(rssBytes)} RAM`);
+  return parts.join(" · ");
+}
+
+function ModelRow({
+  m,
+  showInstall,
+  totalGpuVram,
+  onTest,
+}: {
+  m: Model;
+  showInstall: boolean;
+  totalGpuVram: number | null;
+  onTest: (m: Model) => void;
+}) {
   const { data: instances } = useInstances();
   const { data: installs } = useInstalls();
   const canLoad = useCan("models.load");
@@ -40,6 +67,13 @@ function ModelRow({ m, showInstall, onTest }: { m: Model; showInstall: boolean; 
   const nFiles = m.files.length;
   const vision = m.files.some((f) => f.role === "mmproj");
   const active = run.state !== "stopped";
+  const mm = m as MeasuredModel;
+  const measuredLabel = formatMeasuredMemory(mm);
+  const vramBytes = typeof mm.measured_vram_bytes === "number" && mm.measured_vram_bytes > 0 ? mm.measured_vram_bytes : 0;
+  const exceedsVram = totalGpuVram != null && vramBytes > 0 && vramBytes > totalGpuVram;
+  const measuredTooltip = measuredLabel
+    ? `${mm.measured_ctx_size ? `Measured on last load (ctx ${mm.measured_ctx_size})` : "Measured on last load"}${exceedsVram ? " — exceeds total GPU VRAM" : ""}`
+    : undefined;
   const dotTone =
     run.state === "loaded"
       ? "ok"
@@ -53,7 +87,7 @@ function ModelRow({ m, showInstall, onTest }: { m: Model; showInstall: boolean; 
 
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line px-4 py-3 transition-colors first:border-t-0 hover:bg-raised/35">
-      <StatusDot tone={dotTone} pulse={run.state === "loading"} />
+      <StatusDot tone={dotTone} />
       <div className="min-w-0 flex-1 basis-56">
         <div className="flex items-baseline gap-2">
           <Link to="/models/$id" params={{ id: m.id }} className="truncate font-medium hover:text-accent">
@@ -75,6 +109,13 @@ function ModelRow({ m, showInstall, onTest }: { m: Model; showInstall: boolean; 
         </div>
       </div>
       <div className="flex items-center gap-1.5">
+        {measuredLabel ? (
+          <Tooltip content={measuredTooltip}>
+            <span className={cn("font-mono text-xs tabular", exceedsVram ? "text-warn" : "text-muted")}>
+              {measuredLabel}
+            </span>
+          </Tooltip>
+        ) : null}
         {active ? <StateBadge state={run.state} /> : null}
         {canLoad && !noEngine ? (
           <Tooltip content="Quick prompt test">
@@ -158,6 +199,9 @@ export function ModelsPage() {
   const activeIni = useActiveLibraryIni();
   const activatePreset = useActivateLibraryIni();
   const canEdit = useCan("models.edit");
+  const canSystem = useCan("system.read");
+  const hw = useHardware(canSystem);
+  const tel = useTelemetry(canSystem);
   const [q, setQ] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
   const [saved, setGroup] = usePref<string>("models.group", "family");
@@ -183,6 +227,13 @@ export function ModelsPage() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  const totalGpuVram = useMemo<number | null>(() => {
+    const telTotal = (tel.data?.gpus ?? []).reduce((sum, g) => sum + (g.vram_total_bytes || 0), 0);
+    const hwTotal = (hw.data?.gpus ?? []).reduce((sum, g) => sum + (g.vram || 0), 0);
+    const total = telTotal || hwTotal;
+    return total > 0 ? total : null;
+  }, [tel.data, hw.data]);
 
   const runners = (installs.data ?? []).filter((i) => i.kind === "runner");
   const groups = useMemo(() => {
@@ -322,7 +373,13 @@ export function ModelsPage() {
                     </div>
                   ) : null}
                   {list.map((m) => (
-                    <ModelRow key={m.id} m={m} showInstall={group !== "install" && runners.length > 1} onTest={setTesting} />
+                    <ModelRow
+                      key={m.id}
+                      m={m}
+                      showInstall={group !== "install" && runners.length > 1}
+                      totalGpuVram={totalGpuVram}
+                      onTest={setTesting}
+                    />
                   ))}
                 </Card>
               ))}

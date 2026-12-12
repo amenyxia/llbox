@@ -34,6 +34,7 @@ function lazyDetailRoute(loader: () => Promise<ComponentType<{ id: string }>>) {
   };
 }
 
+const PlaygroundPage = lazyRoute(() => import("@/pages/playground").then((m) => m.PlaygroundPage));
 const ModelsPage = lazyRoute(() => import("@/pages/models").then((m) => m.ModelsPage));
 const ModelDetailPage = lazyDetailRoute(() => import("@/pages/models/detail").then((m) => m.ModelDetailPage));
 const FilesPage = lazyRoute(() => import("@/pages/files").then((m) => m.FilesPage));
@@ -90,6 +91,7 @@ const docsTopic = createRoute({
 
 const tree = root.addChildren([
   r("/", HomePage),
+  r("/playground", PlaygroundPage),
   r("/models", ModelsPage),
   modelDetail,
   r("/files", FilesPage),

@@ -1,4 +1,4 @@
-import { CalendarClock, Coins, Palette, Server, SlidersHorizontal, Store } from "lucide-react";
+import { CalendarClock, Coins, Palette, Server, SlidersHorizontal, Store, Terminal } from "lucide-react";
 import { useCan } from "@/lib/auth";
 import { useFeature } from "@/lib/features";
 import { useTabPref } from "@/lib/tab-pref";
@@ -11,6 +11,7 @@ import { FeaturesPanel } from "./features";
 import { NodePanel } from "./node";
 import { PricingPanel } from "./pricing";
 import { SchedulingPanel } from "./scheduling";
+import { SystemTab } from "./system";
 
 export function SettingsPage() {
   const models = useCan("models.read");
@@ -18,7 +19,7 @@ export function SettingsPage() {
   const costs = useFeature("costs");
   const first = models ? "scheduling" : "node";
   const [tab, setTab] = useTabPref("settings", first, [
-    ...(models ? ["scheduling"] : []), ...(models && costs ? ["pricing"] : []), ...(installs ? ["catalogs"] : []), "node", "features", "appearance",
+    ...(models ? ["scheduling"] : []), ...(models && costs ? ["pricing"] : []), ...(installs ? ["catalogs"] : []), "node", "system", "features", "appearance",
   ]);
   return (
     <div>
@@ -42,6 +43,9 @@ export function SettingsPage() {
           ) : null}
           <TabsTrigger value="node">
             <Server /> This node
+          </TabsTrigger>
+          <TabsTrigger value="system">
+            <Terminal /> System
           </TabsTrigger>
           <TabsTrigger value="features">
             <SlidersHorizontal /> Your features
@@ -69,6 +73,9 @@ export function SettingsPage() {
         ) : null}
         <TabsContent value="node" className="pt-4">
           <NodePanel />
+        </TabsContent>
+        <TabsContent value="system" className="pt-4">
+          <SystemTab />
         </TabsContent>
         <TabsContent value="features" className="pt-4">
           <FeaturesPanel />

@@ -4,7 +4,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import * as Popover from "@radix-ui/react-popover";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
-  Activity, BookOpen, Boxes, Cpu, FolderOpen, Home, KeyRound, LogOut, Menu as MenuIcon, Monitor, Moon, Network,
+  Activity, BookOpen, Boxes, Cpu, FolderOpen, Home, KeyRound, LogOut, Menu as MenuIcon, MessageSquare, Monitor, Moon, Network,
   Search, Settings, Square, Store, Sun, X, ListChecks,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -27,11 +27,17 @@ import { ComputerSwitcher } from "@/components/computer-switcher";
 import { ManagingBanner, SharedNote } from "@/components/remote";
 import { CommandPalette, useCommandPalette } from "./palette";
 import { usePrefsAndResume } from "./resume";
+import { KeyboardShortcuts } from "@/app/shortcuts";
 
 type NavItem = { to: string; label: string; icon: ReactNode; cap?: string; exact?: boolean; feature?: FeatureName; accountOrCap?: string };
 
 export const NAV: { section?: string; items: NavItem[] }[] = [
-  { items: [{ to: "/", label: "Overview", icon: <Home />, exact: true }] },
+  {
+    items: [
+      { to: "/", label: "Overview", icon: <Home />, exact: true },
+      { to: "/playground", label: "Playground", icon: <MessageSquare />, cap: "models.read" },
+    ],
+  },
   {
     section: "Workbench",
     items: [
@@ -429,7 +435,7 @@ function ShellFrame({ node }: { node: string }) {
       </a>
 
       {/* Sidebar (desktop) */}
-      <aside className="sticky top-0 hidden h-dvh w-56 shrink-0 flex-col border-r border-line bg-bg lg:flex">
+      <aside className="sticky top-0 hidden h-dvh w-56 shrink-0 flex-col border-r border-line bg-rail lg:flex">
         <div className="flex h-13 shrink-0 items-center border-b border-line px-3">
           <Brand />
         </div>
@@ -496,6 +502,7 @@ function ShellFrame({ node }: { node: string }) {
         </main>
       </div>
       <CommandPalette state={palette} />
+      <KeyboardShortcuts />
     </div>
   );
 }

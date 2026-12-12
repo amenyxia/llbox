@@ -1,10 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeftRight, Check, ChevronDown, Download, FileUp, Pencil, Share2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, apiUrl, errorMessage, seg } from "@/lib/api";
 import { useCan } from "@/lib/auth";
-import { useInstalls } from "@/lib/queries";
+import { useInstalls, useModels } from "@/lib/queries";
 import { timeAgo } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -21,6 +21,26 @@ export type LibraryIni = { name: string; text?: string; models: string[]; warnin
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,79}$/;
 export const nameOk = (s: string) => NAME.test(s) && s === s.trim();
+
+/** Extract model section names ([model-name]) from a models.ini file, ignoring comments and [DEFAULT]. */
+export function parseIniSections(content: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+    if (!line.startsWith("[")) continue;
+    const end = line.indexOf("]");
+    if (end <= 1) continue;
+    const name = line.slice(1, end).trim();
+    if (!name || name.toUpperCase() === "DEFAULT" || name === "*" || name.startsWith("family.")) continue;
+    if (!seen.has(name)) {
+      seen.add(name);
+      out.push(name);
+    }
+  }
+  return out;
+}
 
 export type ActivateIniResult = {
   active: string;
@@ -76,6 +96,7 @@ export function LibraryCard({ onImport }: { onImport: (f: { name: string; text: 
   const canEdit = useCan("models.edit");
   const qc = useQueryClient();
   const [open, setOpen] = useState<string | null>(null);
+  const [pending, setPending] = useState<{ preset: LibraryIni; installId: string; installName: string } | null>(null);
   const runners = (installs.data ?? []).filter((i) => i.kind === "runner");
   const active = activeQ.data ?? {};
   const activate = useActivateLibraryIni();
@@ -137,7 +158,7 @@ export function LibraryCard({ onImport }: { onImport: (f: { name: string; text: 
                     size="sm"
                     variant="secondary"
                     loading={activatingThis}
-                    onClick={() => activate.mutate({ name: f.name, installId: runners[0].id })}
+                    onClick={() => setPending({ preset: f, installId: runners[0].id, installName: runners[0].name })}
                   >
                     <ArrowLeftRight /> Activate
                   </Button>
@@ -154,7 +175,7 @@ export function LibraryCard({ onImport }: { onImport: (f: { name: string; text: 
                         <MenuItem
                           key={r.id}
                           icon={active[r.id] === f.name ? <Check className="text-ok" /> : undefined}
-                          onSelect={() => activate.mutate({ name: f.name, installId: r.id })}
+                          onSelect={() => setPending({ preset: f, installId: r.id, installName: r.name })}
                         >
                           {r.name}
                         </MenuItem>
@@ -193,7 +214,126 @@ export function LibraryCard({ onImport }: { onImport: (f: { name: string; text: 
         })}
       </Card>
       <Dialog open={!!open} onOpenChange={(o) => !o && setOpen(null)}>{open ? <EditDialog name={open} onClose={() => setOpen(null)} /> : null}</Dialog>
+      <Dialog open={!!pending} onOpenChange={(o) => !o && setPending(null)}>
+        {pending ? (
+          <ActivatePresetDialog
+            preset={pending.preset}
+            installId={pending.installId}
+            installName={pending.installName}
+            activate={activate}
+            onClose={() => setPending(null)}
+          />
+        ) : null}
+      </Dialog>
     </section>
+  );
+}
+
+function ActivatePresetDialog({
+  preset,
+  installId,
+  installName,
+  activate,
+  onClose,
+}: {
+  preset: LibraryIni;
+  installId: string;
+  installName: string;
+  activate: ReturnType<typeof useActivateLibraryIni>;
+  onClose: () => void;
+}) {
+  const models = useModels();
+  const iniQ = useQuery({
+    queryKey: ["library", "ini", preset.name],
+    queryFn: () => api.get<LibraryIni>(`/library/ini/${seg(preset.name)}`),
+    staleTime: 30_000,
+  });
+
+  const sections = useMemo(() => {
+    if (iniQ.data?.text != null) return parseIniSections(iniQ.data.text);
+    return preset.models;
+  }, [iniQ.data?.text, preset.models]);
+
+  const diff = useMemo(() => {
+    const engineModels = (models.data ?? []).filter((m) => m.install_id === installId);
+    const existingIds = new Set(engineModels.map((m) => m.id));
+    const sectionSet = new Set(sections);
+    const added = sections.filter((id) => !existingIds.has(id));
+    const updated = sections.filter((id) => existingIds.has(id));
+    const unchanged = engineModels.filter((m) => !sectionSet.has(m.id)).map((m) => m.id);
+    return { added, updated, unchanged };
+  }, [models.data, installId, sections]);
+
+  const warnings = iniQ.data?.warnings ?? preset.warnings ?? [];
+
+  return (
+    <DialogContent
+      title={`Activate "${preset.name}"`}
+      description={`Preview changes to configured models on ${installName} before applying.`}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={activate.isPending}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            loading={activate.isPending}
+            disabled={iniQ.isLoading || models.isLoading}
+            onClick={() => activate.mutate({ name: preset.name, installId }, { onSuccess: onClose })}
+          >
+            <ArrowLeftRight /> Activate preset
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        {iniQ.isLoading || models.isLoading ? (
+          <Skeleton className="h-32" />
+        ) : iniQ.isError ? (
+          <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] text-bad">{errorMessage(iniQ.error)}</p>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-4 border-b border-line pb-2.5 font-mono text-xs tabular">
+              <span className="text-ok">+ {diff.added.length} added</span>
+              <span className="text-accent">~ {diff.updated.length} updated</span>
+              <span className="text-muted">= {diff.unchanged.length} unchanged</span>
+            </div>
+            <div className="max-h-60 divide-y divide-line overflow-y-auto rounded-[3px] border border-line font-mono text-xs">
+              {diff.added.map((id) => (
+                <div key={`+${id}`} className="flex items-center gap-2 px-3 py-1.5 text-ok">
+                  <span className="w-3 shrink-0">+</span>
+                  <span className="min-w-0 flex-1 truncate">{id}</span>
+                  <span className="text-[11px]">new</span>
+                </div>
+              ))}
+              {diff.updated.map((id) => (
+                <div key={`~${id}`} className="flex items-center gap-2 px-3 py-1.5 text-accent">
+                  <span className="w-3 shrink-0">~</span>
+                  <span className="min-w-0 flex-1 truncate">{id}</span>
+                  <span className="text-[11px]">update</span>
+                </div>
+              ))}
+              {diff.unchanged.length > 0 ? (
+                <div className="flex items-center gap-2 px-3 py-1.5 text-muted">
+                  <span className="w-3 shrink-0">=</span>
+                  <span className="min-w-0 flex-1 truncate tabular">
+                    {diff.unchanged.length} existing model{diff.unchanged.length === 1 ? "" : "s"} unchanged
+                  </span>
+                </div>
+              ) : null}
+              {diff.added.length === 0 && diff.updated.length === 0 && diff.unchanged.length === 0 ? (
+                <div className="px-3 py-2 text-muted">No model sections found in this preset.</div>
+              ) : null}
+            </div>
+            {warnings.length > 0 ? (
+              <div className="rounded-[3px] bg-warn-soft px-3 py-2 text-xs text-warn">
+                {warnings.join(" · ")}
+              </div>
+            ) : null}
+          </>
+        )}
+      </div>
+    </DialogContent>
   );
 }
 
