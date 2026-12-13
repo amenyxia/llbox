@@ -20,6 +20,7 @@ import {
   emptyVisualPolicy,
   parsePolicyYaml,
   serializePolicyYaml,
+  type PolicyGroup,
   type TargetOption,
   type VisualPolicy,
 } from "./scheduling-policy";
@@ -144,19 +145,21 @@ function DryRun() {
 
 export function SchedulingPanel() {
   const can = useCan("settings.manage");
+  const canInstalls = useCan("installs.read");
   const qc = useQueryClient();
   const q = useQuery({
     queryKey: ["scheduler", "policy"],
     queryFn: () => api.get<{ yaml: string }>("/scheduler/policy"),
   });
   const modelsQ = useModels();
-  const installsQ = useInstalls();
+  const installsQ = useInstalls(canInstalls);
 
   const [text, setText] = useState("");
   const [baseYaml, setBaseYaml] = useState<string | null>(null);
   const [mode, setMode] = useState<EditorMode>("visual");
   const [modeTouched, setModeTouched] = useState(false);
   const [subView, setSubView] = useState<VisualSubView>("board");
+  const [draftGroups, setDraftGroups] = useState<PolicyGroup[]>([]);
   const [showYamlPreview, setShowYamlPreview] = useState(false);
   const [examplesOpen, setExamplesOpen] = useState(false);
   const [err, setErr] = useState("");
@@ -328,6 +331,8 @@ export function SchedulingPanel() {
                     targetOptions={targetOptions}
                     canEdit={visualEditable}
                     suggestionsId={suggestionsId}
+                    draftGroups={draftGroups}
+                    onDraftGroupsChange={setDraftGroups}
                     onCommit={commitPolicy}
                   />
                   <SchedulingRulesSection
@@ -416,6 +421,7 @@ export function SchedulingPanel() {
                 disabled={!dirty}
                 onClick={() => {
                   setText(q.data?.yaml ?? "");
+                  setDraftGroups([]);
                   setErr("");
                 }}
               >

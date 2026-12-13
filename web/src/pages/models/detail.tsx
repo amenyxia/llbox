@@ -113,6 +113,7 @@ function FilesTab({ model, check }: { model: Model; check?: ModelCheck }) {
             {JSON.stringify(f) === JSON.stringify(model.files[i]) ? <FileStatus check={check} path={f.path} /> : null}
             <div className="w-44">
               <Select
+                aria-label={`Role for ${f.path || `file ${i + 1}`}`}
                 value={f.role}
                 disabled={!canEdit}
                 onChange={(v) => setFiles((fs) => fs.map((x, j) => (j === i ? { ...x, role: v as FileRole } : x)))}
@@ -179,7 +180,7 @@ function DetailsTab({ model }: { model: Model }) {
           <Textarea id="md-notes" value={notes} onChange={(e) => setNotes(e.target.value)} rows={4} disabled={!canEdit} />
         </Field>
         <dl className="grid gap-x-6 gap-y-1 text-xs text-muted sm:grid-cols-2">
-          <div>Model id: <span className="font-mono text-fg">{model.id}</span></div>
+          <div>Model ID: <span className="font-mono text-fg">{model.id}</span></div>
           <div>Engine: <span className="text-fg">{model.install_id}</span></div>
           <div>Created: {formatDate(model.created_at)}</div>
           <div>Updated: {formatDate(model.updated_at)}</div>
@@ -199,11 +200,13 @@ function DetailsTab({ model }: { model: Model }) {
 export function ModelDetailPage({ id }: { id: string }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
+  const canRead = useCan("models.read");
+  const canInstalls = useCan("installs.read");
   const canEdit = useCan("models.edit");
   const canLoad = useCan("models.load");
-  const run = useModelRun(id);
-  const installs = useInstalls();
-  const m = useQuery({ queryKey: ["models", "one", id], queryFn: () => api.get<Model>(`/models/${seg(id)}`), retry: false });
+  const run = useModelRun(id, canRead);
+  const installs = useInstalls(canInstalls);
+  const m = useQuery({ queryKey: ["models", "one", id], enabled: canRead, queryFn: () => api.get<Model>(`/models/${seg(id)}`), retry: false });
   const downloads = useModelDownloads(m.data);
   const check = useModelCheck(id, downloads.length > 0);
   // Refresh the file states once downloads finish.
@@ -256,6 +259,22 @@ export function ModelDetailPage({ id }: { id: string }) {
     onError: (e) => toast.error("Couldn't reload", { description: errorMessage(e) }),
   });
 
+  if (!canRead) {
+    return (
+      <Card>
+        <Empty
+          title="Permission required"
+          action={
+            <Link to="/models" className="text-[13px] font-medium text-accent hover:underline">
+              Back to models
+            </Link>
+          }
+        >
+          You don&apos;t have permission to view models.
+        </Empty>
+      </Card>
+    );
+  }
   if (m.isLoading) return <Skeleton className="h-64" />;
   if (m.isError || !m.data) {
     const notFound = m.error instanceof ApiError && m.error.status === 404;

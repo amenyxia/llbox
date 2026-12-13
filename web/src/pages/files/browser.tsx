@@ -809,11 +809,12 @@ export function FileBrowser({
     });
   }, [rawEntries, unusedOnly, needle, sort]);
 
+  const canAddModel = useCan("models.edit") && useCan("installs.read");
   const selectedEntries = useMemo(() => entries.filter((e) => selected.has(e.path)), [entries, selected]);
   const selectedBytes = useMemo(() => selectedEntries.reduce((sum, e) => sum + e.size, 0), [selectedEntries]);
   const selectedFiles = useMemo(() => selectedEntries.filter((e) => !e.dir), [selectedEntries]);
   const selectedDirs = useMemo(() => selectedEntries.filter((e) => e.dir), [selectedEntries]);
-  const canBulkAddModel = selectedDirs.length === 0 && selectedFiles.some((e) => MODEL_WEIGHT_RE.test(e.name));
+  const canBulkAddModel = canAddModel && selectedDirs.length === 0 && selectedFiles.some((e) => MODEL_WEIGHT_RE.test(e.name));
   const allSelected = entries.length > 0 && selectedEntries.length === entries.length;
   const someSelected = selectedEntries.length > 0 && !allSelected;
 
@@ -1205,14 +1206,16 @@ export function FileBrowser({
                               Edit
                             </MenuItem>
                           ) : null}
-                          {!e.dir && MODEL_WEIGHT_RE.test(e.name) ? (
-                            <MenuItem icon={<Plus />} onSelect={() => onAddModel(buildModelInitialFromLocalPaths([e.path]))}>
-                              Add as model…
-                            </MenuItem>
-                          ) : e.dir && e.size > 0 ? (
-                            <MenuItem icon={<Plus />} disabled={inspectingFolder === e.path} onSelect={() => handleAddFolderModel(e)}>
-                              {inspectingFolder === e.path ? "Scanning folder…" : "Add as model…"}
-                            </MenuItem>
+                          {canAddModel ? (
+                            !e.dir && MODEL_WEIGHT_RE.test(e.name) ? (
+                              <MenuItem icon={<Plus />} onSelect={() => onAddModel(buildModelInitialFromLocalPaths([e.path]))}>
+                                Add as model…
+                              </MenuItem>
+                            ) : e.dir && e.size > 0 ? (
+                              <MenuItem icon={<Plus />} disabled={inspectingFolder === e.path} onSelect={() => handleAddFolderModel(e)}>
+                                {inspectingFolder === e.path ? "Scanning folder…" : "Add as model…"}
+                              </MenuItem>
+                            ) : null
                           ) : null}
                           <MenuItem icon={<Pencil />} onSelect={() => setRename(e)}>
                             Rename or move…

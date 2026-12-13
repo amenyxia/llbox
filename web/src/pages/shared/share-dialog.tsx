@@ -63,7 +63,8 @@ function ShareDialog({
 function Body({ kind, installId, modelId }: { kind: ShareKind; installId?: string; modelId?: string }) {
   const canLink = useCan("shares.create");
   const canModels = useCan("models.read");
-  const installs = useInstalls().data;
+  const canInstalls = useCan("installs.read");
+  const installs = useInstalls(canInstalls).data;
   const runner = installs?.find((i) => i.id === installId)?.kind === "runner";
   const isModel = kind === "model";
   const [withModels, setWithModels] = useState(kind === "bundle");

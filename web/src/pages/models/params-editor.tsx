@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronDown, ChevronRight, CircleHelp, Copy, RotateCcw, Search } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, CircleHelp, Copy, RotateCcw, Search, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
 import { usePref } from "@/lib/prefs";
@@ -240,6 +240,7 @@ function ProfilePicker({ installId }: { installId: string }) {
       </span>
       <div className="w-44">
         <Select
+          aria-label="Profile"
           value={active.data || NONE}
           onChange={(v) => set.mutate(v === NONE ? "" : v)}
           disabled={!canEdit || set.isPending || list.length === 0}
@@ -457,7 +458,23 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
             {rawOn ? <SegmentedControl label="Settings detail" value={view} onChange={setView} options={DETAIL_MODES} /> : null}
             <div className="relative w-full max-w-xs">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-faint" />
-              <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search all settings…" aria-label="Search settings" className="pl-8" />
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search all settings…"
+                aria-label="Search settings"
+                className={cn("pl-8", search && "pr-8")}
+              />
+              {search ? (
+                <button
+                  type="button"
+                  aria-label="Clear filter"
+                  onClick={() => setSearch("")}
+                  className="absolute top-1/2 right-2 -translate-y-1/2 rounded-[2px] p-0.5 text-muted transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
+                >
+                  <X className="size-3.5" />
+                </button>
+              ) : null}
             </div>
             <button
               type="button"

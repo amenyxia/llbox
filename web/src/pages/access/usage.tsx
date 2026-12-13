@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { BarChart3, Download } from "lucide-react";
 import { api, errorMessage } from "@/lib/api";
+import { useCan } from "@/lib/auth";
 import { usePref } from "@/lib/prefs";
 import { formatNumber } from "@/lib/utils";
 import type { ApiKey } from "@/lib/types";
@@ -36,7 +37,12 @@ export function UsagePanel() {
     queryFn: () => api.get<{ rows: UsageRow[]; computers: UsageComputer[]; now: number }>("/usage", { from, to }),
     refetchInterval: 15_000,
   });
-  const keys = useQuery({ queryKey: ["keys", true], queryFn: async () => (await api.get<{ keys: ApiKey[] }>("/keys", { all: 1 })).keys });
+  const canManageKeys = useCan("keys.manage");
+  const keys = useQuery({
+    enabled: canManageKeys,
+    queryKey: ["keys", true],
+    queryFn: async () => (await api.get<{ keys: ApiKey[] }>("/keys", { all: 1 })).keys,
+  });
   const keyMap = useMemo(() => new Map((keys.data ?? []).map((k) => [k.id, k])), [keys.data]);
   const names = useMemo(() => new Map((keys.data ?? []).map((k) => [k.id, k.name])), [keys.data]);
   const rows = q.data?.rows ?? [];

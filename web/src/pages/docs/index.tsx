@@ -56,7 +56,7 @@ function DocsSearchInput({
     <div className={cn("relative", className)}>
       <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-faint" />
       <input
-        type="search"
+        type="text"
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder="Search docs…"
@@ -161,6 +161,9 @@ export function DocsPage({ topic }: { topic?: string }) {
     () => TOPICS.flatMap((t) => t.subdocs.map((s) => ({ topic: t, subdoc: s }))),
     [],
   );
+  const activeFilteredEntry = filteredEntries.find((e) => e.topic.id === activeId);
+  const mobileSubdocs = hasQuery ? (activeFilteredEntry?.subdocs ?? []) : current.subdocs;
+  const showMobileSubdocs = hasQuery ? mobileSubdocs.length > 0 : current.subdocs.length > 1;
   const flatIndex = flatSubdocs.findIndex((item) => item.topic.id === current.id && item.subdoc.id === activeSubId);
   const prevEntry = flatIndex > 0 ? flatSubdocs[flatIndex - 1] : null;
   const nextEntry = flatIndex >= 0 && flatIndex < flatSubdocs.length - 1 ? flatSubdocs[flatIndex + 1] : null;
@@ -202,8 +205,13 @@ export function DocsPage({ topic }: { topic?: string }) {
                   key={t.id}
                   to="/docs/$topic"
                   params={{ topic: t.id }}
-                  onClick={() => {
-                    if (hasQuery && subdocs[0]) {
+                  search={hasQuery && subdocs[0] ? ({ sub: subdocs[0].id } as never) : undefined}
+                  onClick={(e) => {
+                    if (t.id === activeId) {
+                      e.preventDefault();
+                      const target = hasQuery && subdocs[0] ? subdocs[0].id : t.subdocs[0]?.id;
+                      if (target) selectSubdoc(target);
+                    } else if (hasQuery && subdocs[0]) {
                       pendingSubRef.current = { topicId: t.id, subId: subdocs[0].id };
                     }
                   }}
@@ -227,9 +235,9 @@ export function DocsPage({ topic }: { topic?: string }) {
           )}
         </div>
 
-        {current.subdocs.length > 1 ? (
+        {showMobileSubdocs ? (
           <div className="mt-2 flex gap-2 overflow-x-auto pb-1" role="navigation" aria-label="Topic sections">
-            {current.subdocs.map((s) => {
+            {mobileSubdocs.map((s) => {
               const subOn = s.id === activeSubId;
               return (
                 <button
@@ -266,6 +274,7 @@ export function DocsPage({ topic }: { topic?: string }) {
                       <Link
                         to="/docs/$topic"
                         params={{ topic: t.id }}
+                        search={hasQuery && subdocs[0] ? ({ sub: subdocs[0].id } as never) : undefined}
                         aria-current={on && !hasMultipleSubdocs ? "page" : undefined}
                         onClick={(e) => {
                           if (t.id === activeId) {
@@ -317,6 +326,7 @@ export function DocsPage({ topic }: { topic?: string }) {
                                 key={s.id}
                                 to="/docs/$topic"
                                 params={{ topic: t.id }}
+                                search={{ sub: s.id } as never}
                                 onClick={() => {
                                   pendingSubRef.current = { topicId: t.id, subId: s.id };
                                 }}
@@ -388,6 +398,7 @@ export function DocsPage({ topic }: { topic?: string }) {
                 <Link
                   to="/docs/$topic"
                   params={{ topic: prevEntry.topic.id }}
+                  search={{ sub: prevEntry.subdoc.id } as never}
                   onClick={() => {
                     pendingSubRef.current = { topicId: prevEntry.topic.id, subId: prevEntry.subdoc.id };
                   }}
@@ -414,6 +425,7 @@ export function DocsPage({ topic }: { topic?: string }) {
                 <Link
                   to="/docs/$topic"
                   params={{ topic: nextEntry.topic.id }}
+                  search={{ sub: nextEntry.subdoc.id } as never}
                   onClick={() => {
                     pendingSubRef.current = { topicId: nextEntry.topic.id, subId: nextEntry.subdoc.id };
                   }}

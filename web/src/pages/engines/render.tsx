@@ -18,7 +18,7 @@ function inline(text: string): ReactNode[] {
     const i = m.index ?? 0;
     if (i > last) out.push(text.slice(last, i));
     const t = m[0];
-    if (m[1]) out.push(<code key={k++} className="rounded bg-raised px-1 py-0.5 font-mono text-[0.9em]">{t.slice(1, -1)}</code>);
+    if (m[1]) out.push(<code key={k++} className="rounded-[2px] bg-raised px-1 py-0.5 font-mono text-[0.9em]">{t.slice(1, -1)}</code>);
     else if (m[2]) out.push(<strong key={k++}>{t.slice(2, -2)}</strong>);
     else if (m[3]) out.push(<em key={k++}>{t.slice(1, -1)}</em>);
     else {

@@ -38,7 +38,7 @@ export function FilesPage() {
           />
         </TabsContent>
       </Tabs>
-      <AddModelDialog open={!!adding} onOpenChange={(o) => !o && setAdding(null)} initial={adding ?? undefined} />
+      {adding ? <AddModelDialog open onOpenChange={(o) => !o && setAdding(null)} initial={adding} /> : null}
     </div>
   );
 }

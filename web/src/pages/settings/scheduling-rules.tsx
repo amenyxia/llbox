@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ArrowRight, ChevronDown, ChevronRight, Plus, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -125,6 +125,71 @@ function GroupSelect({
   );
 }
 
+function NumericInput({
+  value,
+  min,
+  ariaLabel,
+  disabled,
+  className,
+  onCommit,
+}: {
+  value: number;
+  min?: number;
+  ariaLabel: string;
+  disabled: boolean;
+  className?: string;
+  onCommit: (next: number) => void;
+}) {
+  const [draft, setDraft] = useState(String(value));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    setDraft(String(value));
+  }, [value]);
+
+  const parse = (raw: string): number | null => {
+    const trimmed = raw.trim();
+    if (!/^-?\d+$/.test(trimmed)) return null;
+    const n = Number.parseInt(trimmed, 10);
+    if (!Number.isFinite(n)) return null;
+    if (min !== undefined && n < min) return null;
+    return n;
+  };
+
+  return (
+    <Input
+      type="text"
+      inputMode="numeric"
+      aria-label={ariaLabel}
+      disabled={disabled}
+      value={focused ? draft : String(value)}
+      onFocus={() => {
+        setDraft(String(value));
+        setFocused(true);
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        const parsed = parse(raw);
+        if (parsed !== null && parsed !== value) {
+          onCommit(parsed);
+        }
+      }}
+      onBlur={() => {
+        setFocused(false);
+        const parsed = parse(draft);
+        if (parsed !== null) {
+          if (parsed !== value) onCommit(parsed);
+          setDraft(String(parsed));
+        } else {
+          setDraft(String(value));
+        }
+      }}
+      className={className}
+    />
+  );
+}
+
 function RuleRow({
   rule,
   index,
@@ -149,19 +214,12 @@ function RuleRow({
       <div className="flex flex-wrap items-center gap-2 rounded-[3px] border border-line bg-surface px-3 py-2 text-[13px]">
         <span className="font-medium text-muted">Limit:</span>
         <span>Max</span>
-        <Input
-          type="number"
+        <NumericInput
           min={1}
-          aria-label={`Max loaded limit for rule ${index + 1}`}
+          ariaLabel={`Max loaded limit for rule ${index + 1}`}
           disabled={!canEdit}
-          value={String(rule.maxLoaded)}
-          onChange={(e) => {
-            const parsed = Number.parseInt(e.target.value, 10);
-            onChange({
-              ...rule,
-              maxLoaded: Number.isFinite(parsed) && parsed >= 1 ? parsed : 1,
-            });
-          }}
+          value={rule.maxLoaded}
+          onCommit={(maxLoaded) => onChange({ ...rule, maxLoaded })}
           className="h-7 w-16 px-2 font-mono text-[12px]"
         />
         <span>loaded</span>
@@ -730,20 +788,16 @@ export function SchedulingRulesSection({
                       );
                     })}
                   </div>
-                  <Input
-                    type="number"
-                    aria-label={`Priority value ${idx + 1}`}
+                  <NumericInput
+                    ariaLabel={`Priority value ${idx + 1}`}
                     disabled={!canEdit}
-                    value={String(item.priority)}
-                    onChange={(e) => {
-                      const parsedNum = Number.parseInt(e.target.value, 10);
+                    value={item.priority}
+                    onCommit={(priority) =>
                       onCommit((prev) => ({
                         ...prev,
-                        priority: prev.priority.map((p, i) =>
-                          i === idx ? { ...p, priority: Number.isFinite(parsedNum) ? parsedNum : 0 } : p,
-                        ),
-                      }));
-                    }}
+                        priority: prev.priority.map((p, i) => (i === idx ? { ...p, priority } : p)),
+                      }))
+                    }
                     className="h-7 w-16 px-2 font-mono text-[12px]"
                   />
                   {canEdit ? (

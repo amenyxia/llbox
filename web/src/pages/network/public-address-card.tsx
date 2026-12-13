@@ -30,8 +30,13 @@ function warning(v: string): string | null {
 /** The internet-facing address of the whole group, used for share links. */
 export function PublicAddressCard() {
   const qc = useQueryClient();
+  const canRead = useCan("system.read");
   const canEdit = useCan("settings.manage");
-  const q = useQuery({ queryKey: ["public-url"], queryFn: () => api.get<PublicURL>("/network/public-url") });
+  const q = useQuery({
+    enabled: canRead,
+    queryKey: ["public-url"],
+    queryFn: () => api.get<PublicURL>("/network/public-url"),
+  });
   const [value, setValue] = useState("");
   const [base, setBase] = useState<string | null>(null);
   useEffect(() => {
@@ -50,6 +55,7 @@ export function PublicAddressCard() {
       qc.setQueryData(["public-url"], r);
     },
   });
+  if (!canRead) return null;
   const warn = warning(value);
   const changed = q.data ? value.trim() !== q.data.public_url : false;
   return (

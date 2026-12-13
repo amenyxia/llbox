@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
@@ -32,8 +32,8 @@ export type InstallLock = {
 };
 
 /** Instances belonging to one install. */
-export function useInstallInstances(install: string) {
-  const q = useInstances();
+export function useInstallInstances(install: string, enabled = true) {
+  const q = useInstances(enabled);
   return { ...q, data: (q.data ?? []).filter((x) => x.install_id === install) };
 }
 
@@ -221,13 +221,4 @@ export function mountUrl(m: MountRoute, gw: { origin: string; baseDomain?: strin
     return `${u.protocol}//${m.name}.${gw.baseDomain}${u.port ? `:${u.port}` : ""}/`;
   }
   return null;
-}
-
-export function Section({ title, children }: { title: ReactNode; children: ReactNode }) {
-  return (
-    <section className="space-y-2.5">
-      <h2 className="text-[12px] font-semibold tracking-wide text-muted uppercase">{title}</h2>
-      {children}
-    </section>
-  );
 }

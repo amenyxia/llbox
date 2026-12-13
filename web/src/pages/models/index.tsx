@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { ArrowLeftRight, Boxes, Check, ChevronDown, Download, FileDown, FileUp, FolderOpen, MessageSquare, Plus, Search, Share2, Square, Upload } from "lucide-react";
+import { ArrowLeftRight, Boxes, Check, ChevronDown, Download, FileDown, FileUp, FolderOpen, MessageSquare, Plus, Search, Share2, Square, Upload, X } from "lucide-react";
 import { apiUrl } from "@/lib/api";
 import { usePref } from "@/lib/prefs";
 import { useCan } from "@/lib/auth";
@@ -107,8 +107,10 @@ function ModelRow({
   totalGpuVram: number | null;
   onTest: (m: Model) => void;
 }) {
-  const { data: instances } = useInstances();
-  const { data: installs } = useInstalls();
+  const canRead = useCan("models.read");
+  const canInstalls = useCan("installs.read");
+  const { data: instances } = useInstances(canRead);
+  const { data: installs } = useInstalls(canInstalls);
   const canLoad = useCan("models.load");
   const run = runOf(instances, m.id);
   const noEngine = !!installs && !installs.some((i) => i.id === m.install_id);
@@ -179,15 +181,17 @@ function ModelRow({
 }
 
 export function ModelsPage() {
-  const models = useModels();
-  const installs = useInstalls();
-  const instances = useInstances();
-  const libraryIni = useLibraryIni();
-  const activeIni = useActiveLibraryIni();
-  const activatePreset = useActivateLibraryIni();
-  const deactivatePreset = useDeactivateLibraryIni();
+  const canRead = useCan("models.read");
+  const canInstalls = useCan("installs.read");
   const canEdit = useCan("models.edit");
   const canSystem = useCan("system.read");
+  const models = useModels(undefined, canRead);
+  const installs = useInstalls(canInstalls);
+  const instances = useInstances(canRead);
+  const libraryIni = useLibraryIni(canRead);
+  const activeIni = useActiveLibraryIni(canRead);
+  const activatePreset = useActivateLibraryIni();
+  const deactivatePreset = useDeactivateLibraryIni();
   const hw = useHardware(canSystem);
   const tel = useTelemetry(canSystem);
   const [viewMode, setViewModeState] = useState<ViewMode>(() => readUrlState().viewMode);
@@ -477,7 +481,7 @@ export function ModelsPage() {
                   ) : null}
                 </MenuContent>
               </Menu>
-              {viewMode === "models" ? (
+              {viewMode === "models" && !(editorSubMode === "layers" && isEditingActivePreset) ? (
                 <Button variant="primary" onClick={handlePrimaryAdd}>
                   <Plus /> {primaryAddLabel}
                 </Button>
@@ -649,7 +653,16 @@ export function ModelsPage() {
                         <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2">
                           <Kbd>/</Kbd>
                         </span>
-                      ) : null}
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label="Clear filter"
+                          onClick={() => setQ("")}
+                          className="absolute top-1/2 right-2 -translate-y-1/2 rounded-[2px] p-0.5 text-muted transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
+                        >
+                          <X className="size-3.5" />
+                        </button>
+                      )}
                     </div>
                     <SegmentedControl label="Group models" value={group} onChange={setGroup} options={GROUP_OPTIONS} />
                     <div className="w-44">
@@ -752,8 +765,8 @@ export function ModelsPage() {
         </>
       )}
 
-      <AddModelDialog open={adding} onOpenChange={setAdding} activeByInstall={activeIni.data} />
-      <ImportDialog open={importing} onOpenChange={(o) => { setImporting(o); if (!o) setFromLibrary(null); }} initial={fromLibrary} />
+      {adding ? <AddModelDialog open={adding} onOpenChange={setAdding} activeByInstall={activeIni.data} /> : null}
+      {importing ? <ImportDialog open={importing} onOpenChange={(o) => { setImporting(o); if (!o) setFromLibrary(null); }} initial={fromLibrary} /> : null}
       <SaveExportDialog install={saving} open={!!saving} onOpenChange={(o) => !o && setSaving(null)} />
       <ImportFlow open={importingShared} onOpenChange={setImportingShared} />
 

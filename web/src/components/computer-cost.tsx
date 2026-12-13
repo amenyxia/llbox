@@ -10,7 +10,8 @@ import { HourlyCostEditor } from "./hourly-cost";
 export function ComputerCostRow({ id, name }: { id: string; name: string }) {
   const on = useFeature("costs");
   const can = useCan("settings.manage");
-  const pricing = usePricing(on);
+  const canModels = useCan("models.read");
+  const pricing = usePricing(on && canModels);
   const [open, setOpen] = useState(false);
   if (!on || !pricing.data) return null;
   const h = pricing.data.computers[id]?.hourly;

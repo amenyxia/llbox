@@ -87,6 +87,43 @@ export function parseSectionEntries(text: string): IniEntry[] {
   return entries;
 }
 
+/** Count non-empty, non-comment, non-[header] lines that lack a valid `key = value` pair and will be ignored. */
+export function countIgnoredRawLines(text: string): number {
+  let ignored = 0;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) continue;
+    if (parseSectionHeaderName(trimmed)) continue;
+    if (!parseEntryLine(trimmed)) ignored += 1;
+  }
+  return ignored;
+}
+
+/** Validate a new section name against the active section filter and existing section names. */
+export function validateSectionName(
+  rawName: string,
+  sectionFilter: SectionFilter,
+  existingNames: string[],
+): string | undefined {
+  const trimmed = rawName.trim();
+  if (rawName.length > 0 && !trimmed) return "Enter a section name.";
+  if (!trimmed) return undefined;
+  if (trimmed.includes("[") || trimmed.includes("]")) return "Section names cannot include [ or ].";
+  if (existingNames.some((n) => n === trimmed)) return "A section with this name already exists.";
+
+  const kind = classifySectionKind(trimmed);
+  if (sectionFilter === "models" && (kind === "global" || kind === "layer")) {
+    return "Global (*, DEFAULT) and tag.* sections belong in Layers.";
+  }
+  if (sectionFilter === "layers") {
+    const validTag = trimmed.startsWith("tag.") && trimmed.slice(4).trim().length > 0;
+    if (kind !== "global" && !validTag) {
+      return "Layer names must be *, DEFAULT, or tag.<name>.";
+    }
+  }
+  return undefined;
+}
+
 /** Serialize section entries as normalized `key = value` lines joined by `\n`. */
 export function serializeSectionEntries(entries: IniEntry[]): string {
   const lines: string[] = [];
@@ -180,48 +217,42 @@ function SectionListRow({
   const count = section.entries.length;
 
   return (
-    <div
-      role="button"
-      tabIndex={0}
-      onClick={onSelect}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          onSelect();
-        }
-      }}
-      className={cn(
-        "flex w-full cursor-pointer items-center gap-2.5 border-t border-line px-4 py-2.5 text-left transition-colors select-none first:border-t-0",
-        "hover:bg-raised/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30",
-      )}
-    >
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
-        <span className="truncate font-mono text-[13px] font-medium text-fg">{section.name}</span>
-        {section.kind === "global" ? <Badge tone="accent">global</Badge> : null}
-        {section.kind === "layer" ? <Badge tone="neutral">layer</Badge> : null}
-        {basename ? (
-          <span className="truncate font-mono text-xs text-muted" title={basename}>
-            {basename}
-          </span>
-        ) : null}
-      </div>
-      <Badge tone="neutral" className="tabular">
-        {count} {count === 1 ? "param" : "params"}
-      </Badge>
+    <div className="flex w-full items-center gap-1.5 border-t border-line transition-colors first:border-t-0 hover:bg-raised/45">
+      <button
+        type="button"
+        onClick={onSelect}
+        className={cn(
+          "flex min-w-0 flex-1 items-center gap-2.5 py-2.5 pl-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/30",
+          canEdit ? "pr-2" : "pr-4",
+        )}
+      >
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
+          <span className="truncate font-mono text-[13px] font-medium text-fg">{section.name}</span>
+          {section.kind === "global" ? <Badge tone="accent">global</Badge> : null}
+          {section.kind === "layer" ? <Badge tone="neutral">layer</Badge> : null}
+          {basename ? (
+            <span className="truncate font-mono text-xs text-muted" title={basename}>
+              {basename}
+            </span>
+          ) : null}
+        </div>
+        <Badge tone="neutral" className="tabular">
+          {count} {count === 1 ? "param" : "params"}
+        </Badge>
+        <ChevronRight className="size-4 shrink-0 text-muted" />
+      </button>
       {canEdit ? (
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          aria-label={`Delete section ${section.name}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            onDeleteSection();
-          }}
-        >
-          <Trash2 />
-        </Button>
+        <div className="pr-3">
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            aria-label={`Delete section ${section.name}`}
+            onClick={onDeleteSection}
+          >
+            <Trash2 />
+          </Button>
+        </div>
       ) : null}
-      <ChevronRight className="size-4 shrink-0 text-muted" />
     </div>
   );
 }
@@ -255,6 +286,7 @@ function SectionDetailView({
 }) {
   const basename = section.kind === "model" ? modelFileBasename(section.entries) : null;
   const count = section.entries.length;
+  const ignoredLineCount = useMemo(() => countIgnoredRawLines(rawText), [rawText]);
   const backLabel =
     sectionFilter === "layers"
       ? "Back to layers"
@@ -379,6 +411,12 @@ function SectionDetailView({
             placeholder={"ctx-size = 8192\nn-gpu-layers = 99"}
             className="min-h-36 w-full resize-y rounded-[3px] border border-line bg-surface px-3 py-2 font-mono text-xs leading-relaxed text-fg focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
           />
+          {ignoredLineCount > 0 ? (
+            <p className="mt-2 text-xs text-warn">
+              {ignoredLineCount} {ignoredLineCount === 1 ? "line doesn’t" : "lines don’t"} contain a valid{" "}
+              <code className="font-mono">key = value</code> pair and will be ignored.
+            </p>
+          ) : null}
         </div>
       </Card>
     </div>
@@ -433,17 +471,8 @@ function AddSectionDialog({
   }, [open]);
 
   const trimmed = name.trim();
-  const hasBrackets = trimmed.includes("[") || trimmed.includes("]");
-  const duplicate = existingNames.some((n) => n === trimmed);
-  const error =
-    name.length > 0 && !trimmed
-      ? "Enter a section name."
-      : hasBrackets
-        ? "Section names cannot include [ or ]."
-        : duplicate
-          ? "A section with this name already exists."
-          : undefined;
-  const canSubmit = !!trimmed && !hasBrackets && !duplicate;
+  const error = validateSectionName(name, sectionFilter, existingNames);
+  const canSubmit = !!trimmed && !error;
 
   const submit = () => {
     if (!canSubmit) return;
@@ -526,9 +555,13 @@ export function PresetModelsEditor({
   const [rawText, setRawText] = useState("");
   const [addingSection, setAddingSection] = useState(false);
   const lastPresetRef = useRef(presetName);
-  const lastFilterRef = useRef(sectionFilter);
+  const lastSyncedRef = useRef<{ preset: string; updatedAt: number } | null>(null);
   const lastAddSeqRef = useRef(0);
   const rawFocusedRef = useRef(false);
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
+  const selectedSectionNameRef = useRef(selectedSectionName);
+  selectedSectionNameRef.current = selectedSectionName;
 
   useEffect(() => {
     if (addRequestSeq > 0 && addRequestSeq !== lastAddSeqRef.current) {
@@ -538,29 +571,38 @@ export function PresetModelsEditor({
   }, [addRequestSeq]);
 
   useEffect(() => {
+    setSearch("");
+    setSelectedSectionName(null);
+    setRawText("");
+    rawFocusedRef.current = false;
+  }, [sectionFilter]);
+
+  useEffect(() => {
     const switchedPreset = lastPresetRef.current !== presetName;
     if (switchedPreset) {
       lastPresetRef.current = presetName;
+      lastSyncedRef.current = null;
       setDoc({ preamble: [], sections: [] });
+      dirtyRef.current = false;
       setDirty(false);
       setSearch("");
       setSelectedSectionName(null);
       setRawText("");
       rawFocusedRef.current = false;
     }
-    if (lastFilterRef.current !== sectionFilter) {
-      lastFilterRef.current = sectionFilter;
-      setSearch("");
-      setSelectedSectionName(null);
-      setRawText("");
-      rawFocusedRef.current = false;
-    }
-    if (iniQuery.data !== undefined && (switchedPreset || !dirty)) {
+    if (iniQuery.data === undefined) return;
+    const alreadySynced =
+      lastSyncedRef.current?.preset === presetName &&
+      lastSyncedRef.current?.updatedAt === iniQuery.dataUpdatedAt;
+    if (switchedPreset || (!alreadySynced && !dirtyRef.current)) {
+      lastSyncedRef.current = { preset: presetName, updatedAt: iniQuery.dataUpdatedAt };
       const nextDoc = parseIniDocument(iniQuery.data.text ?? "");
       setDoc(nextDoc);
+      dirtyRef.current = false;
       setDirty(false);
-      if (!switchedPreset && selectedSectionName !== null) {
-        const nextSec = nextDoc.sections.find((s) => s.name === selectedSectionName);
+      const currentSelected = selectedSectionNameRef.current;
+      if (!switchedPreset && currentSelected !== null) {
+        const nextSec = nextDoc.sections.find((s) => s.name === currentSelected);
         if (!nextSec) {
           setSelectedSectionName(null);
           setRawText("");
@@ -569,11 +611,19 @@ export function PresetModelsEditor({
         }
       }
     }
-  }, [presetName, sectionFilter, iniQuery.data, iniQuery.dataUpdatedAt, dirty, selectedSectionName]);
+  }, [presetName, iniQuery.data, iniQuery.dataUpdatedAt]);
 
   const save = useMutation({
-    mutationFn: () => api.put(`/library/ini/${seg(presetName)}`, { text: serializeIniDocument(doc) }),
-    onSuccess: () => {
+    mutationFn: async () => {
+      const savedText = serializeIniDocument(doc);
+      await api.put(`/library/ini/${seg(presetName)}`, { text: savedText });
+      return savedText;
+    },
+    onSuccess: (savedText) => {
+      qc.setQueryData<LibraryIni>(["library", "ini", presetName], (prev) =>
+        prev ? { ...prev, text: savedText } : prev,
+      );
+      dirtyRef.current = false;
       setDirty(false);
       void qc.invalidateQueries({ queryKey: ["library"] });
       toast.success(`Saved preset "${presetName}"`);

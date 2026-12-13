@@ -218,8 +218,8 @@ function CreateAccount({ roles, onDone }: { roles: Role[]; onDone: () => void })
         <Field label="Password" htmlFor="a-pass" help="At least 10 characters; a short phrase of random words is good.">
           <Input id="a-pass" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" />
         </Field>
-        <Field label="Role" help="What they're allowed to do. See the roles below.">
-          <Select value={role} onChange={setRole} options={roleOptions(roles)} />
+        <Field label="Role" htmlFor="a-role" help="What they're allowed to do. See the roles below.">
+          <Select id="a-role" aria-label="Role" value={role} onChange={setRole} options={roleOptions(roles)} />
         </Field>
         <FeaturesChoiceField value={choice} onChange={setChoice} />
       </div>
@@ -254,8 +254,8 @@ function ChangeRole({ acc, roles, onDone }: { acc: Account; roles: Role[]; onDon
         </>
       }
     >
-      <Field label="Role">
-        <Select value={role} onChange={setRole} options={roleOptions(roles)} />
+      <Field label="Role" htmlFor="cr-role">
+        <Select id="cr-role" aria-label="Role" value={role} onChange={setRole} options={roleOptions(roles)} />
       </Field>
     </DialogContent>
   );

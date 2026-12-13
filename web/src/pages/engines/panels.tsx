@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Copy, ExternalLink, Maximize2, Minimize2, Play, Puzzle, Search } from "lucide-react";
+import { Check, Copy, ExternalLink, Maximize2, Minimize2, Play, Puzzle, Search, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage, getTarget, seg } from "@/lib/api";
 import { useCan } from "@/lib/auth";
@@ -147,8 +147,10 @@ function Note({ children }: { children: ReactNode }) {
 // ---- tps ----
 
 function TpsWidget({ install }: { install: string }) {
-  const models = useModels(install).data ?? [];
+  const canModels = useCan("models.read");
+  const models = useModels(install, canModels).data ?? [];
   const m = useQuery({
+    enabled: canModels,
     queryKey: ["metrics"],
     queryFn: async () => (await api.get<{ targets: Stat[] }>("/metrics")).targets,
     refetchInterval: 5000,
@@ -165,6 +167,7 @@ function TpsWidget({ install }: { install: string }) {
     ],
     [rows],
   );
+  if (!canModels) return <Note>You don&apos;t have permission to view model speed metrics.</Note>;
   if (m.isPending) return <Skeleton className="h-24" />;
   if (!top) return <Note>No speed numbers yet. Send a prompt to one of this engine's models and they will show up here.</Note>;
   return (
@@ -195,8 +198,12 @@ function TpsWidget({ install }: { install: string }) {
 // ---- prompt tester ----
 
 function TesterWidget({ install }: { install: string }) {
-  const models = useModels(install);
-  const instances = useInstances();
+  const canModels = useCan("models.read");
+  const canLoad = useCan("models.load");
+  const models = useModels(install, canModels && canLoad);
+  const instances = useInstances(canModels && canLoad);
+  if (!canLoad) return <Note>You don&apos;t have permission to test prompts on this engine.</Note>;
+  if (!canModels) return <Note>You don&apos;t have permission to view models on this engine.</Note>;
   if (models.isPending) return <Skeleton className="h-28" />;
   const ids = (models.data ?? []).map((m) => m.id);
   // Start on a model that is actually loaded, so "Send" works straight away.
@@ -213,10 +220,11 @@ function TesterWidget({ install }: { install: string }) {
 // ---- models ----
 
 function ModelsWidget({ install }: { install: string }) {
+  const canModels = useCan("models.read");
   const canLoad = useCan("models.load");
-  const models = useModels(install);
-  const inst = useInstances();
-  const sched = useScheduler();
+  const models = useModels(install, canModels);
+  const inst = useInstances(canModels);
+  const sched = useScheduler(canModels);
   const qc = useQueryClient();
   const load = useMutation({
     mutationFn: (id: string) => api.post(`/models/${seg(id)}/start`),
@@ -231,6 +239,7 @@ function ModelsWidget({ install }: { install: string }) {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["instances"] }),
     onError: (e) => toast.error(errorMessage(e)),
   });
+  if (!canModels) return <Note>You don&apos;t have permission to view models on this engine.</Note>;
   if (models.isPending) return <Skeleton className="h-20" />;
   if (!models.data?.length)
     return (
@@ -278,10 +287,12 @@ function ModelsWidget({ install }: { install: string }) {
 // ---- logs ----
 
 export function LogsWidget({ install, instance, compact }: { install: string; instance?: string; compact?: boolean }) {
-  const inst = useInstances();
+  const canModels = useCan("models.read");
+  const inst = useInstances(canModels);
   const mine = (inst.data ?? []).filter((i) => i.install_id === install);
   const live = mine.filter(isLive);
   const target = instance ?? live[0]?.id ?? mine[0]?.id;
+  if (!canModels) return <Note>You don&apos;t have permission to view running instances.</Note>;
   if (inst.isPending) return <Skeleton className="h-24" />;
   if (!target) return <Note>Nothing is running yet, so there are no logs. Start the engine or load a model to see what it says.</Note>;
   return <LogView instanceId={target} running={mine.some((i) => i.id === target && isLive(i))} compact={compact} />;
@@ -355,7 +366,17 @@ export function LogView({ instanceId, running, compact }: { instanceId: string; 
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative min-w-40 flex-1">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-faint" />
-            <Input aria-label="Filter log lines" placeholder="Filter lines…" value={filter} onChange={(e) => setFilter(e.target.value)} className="pl-8" />
+            <Input aria-label="Filter log lines" placeholder="Filter lines…" value={filter} onChange={(e) => setFilter(e.target.value)} className="pr-8 pl-8" />
+            {filter ? (
+              <button
+                type="button"
+                aria-label="Clear log filter"
+                onClick={() => setFilter("")}
+                className="absolute top-1/2 right-2 -translate-y-1/2 rounded-[2px] p-0.5 text-muted hover:text-fg"
+              >
+                <X className="size-3.5" />
+              </button>
+            ) : null}
           </div>
           <SegmentedControl value={level} onChange={setLevel} options={LOG_LEVEL_OPTIONS} label="Filter by log level" />
           <Select aria-label="Log line count" value={lineCount} onChange={setLineCount} options={LOG_COUNT_OPTIONS} className="w-28" />
@@ -387,10 +408,13 @@ export function LogView({ instanceId, running, compact }: { instanceId: string; 
 
 function GpuWidget() {
   const canSystem = useCan("system.read");
+  const canModels = useCan("models.read");
   const hw = useHardware(canSystem);
   const tel = useTelemetry(canSystem, 3_000);
-  const sched = useScheduler();
-  if (sched.isPending && tel.isPending) return <Skeleton className="h-20" />;
+  const sched = useScheduler(canModels);
+  const waitingTel = canSystem && tel.isPending;
+  const waitingSched = canModels && sched.isPending;
+  if ((waitingTel && (waitingSched || !canModels)) || (waitingSched && !canSystem)) return <Skeleton className="h-20" />;
   const gpus = tel.data?.gpus ?? [];
   const mem = tel.data?.memory;
   if (gpus.length > 0 || (mem && mem.total_bytes > 0)) {
@@ -484,7 +508,8 @@ function ValueWidget({ install, panel, instance }: { install: string; panel: Pan
   const unit = str(cfg.unit);
   const min = typeof cfg.min === "number" ? cfg.min : 0;
   const max = typeof cfg.max === "number" ? cfg.max : 100;
-  const inst = useInstances();
+  const canModels = useCan("models.read");
+  const inst = useInstances(canModels);
   const hasLive = inst.data?.some((x) => (instance ? x.id === instance : x.install_id === install) && isLive(x));
   const q = useQuery({
     queryKey: ["panel-value", install, panel.id, instance ?? "", Boolean(hasLive)],
@@ -611,8 +636,9 @@ function FormWidget({ install, instance, action, render }: { install: string; in
 const EmbedCardContext = createContext<{ expanded: boolean; inCard: boolean } | null>(null);
 
 function useEmbedTarget(install: string, instance?: string, fallbackUrl?: string) {
-  const inst = useInstances();
-  const routes = useRoutes();
+  const canModels = useCan("models.read");
+  const inst = useInstances(canModels);
+  const routes = useRoutes(canModels);
   const gw = useGateway();
   const hasLive = inst.data?.some((x) => (instance ? x.id === instance : x.install_id === install) && isLive(x)) ?? false;
   const serviceMountUrl =
@@ -622,8 +648,8 @@ function useEmbedTarget(install: string, instance?: string, fallbackUrl?: string
       .find(Boolean) ?? null;
   const href = serviceMountUrl ?? (fallbackUrl ? safeHref(fallbackUrl) : null);
   return {
-    instPending: inst.isPending,
-    routesPending: routes.isPending,
+    instPending: canModels && inst.isPending,
+    routesPending: canModels && routes.isPending,
     hasLive,
     href,
   };

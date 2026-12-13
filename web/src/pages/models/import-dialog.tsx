@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { FileUp } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
+import { useCan } from "@/lib/auth";
 import { useInstalls } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { nameOk, useLibraryIni } from "./library";
@@ -53,7 +54,9 @@ export function ImportDialog({
   onOpenChange: (o: boolean) => void;
   initial?: { name: string; text: string } | null;
 }) {
-  const installs = useInstalls();
+  const canRead = useCan("models.read");
+  const canInstalls = useCan("installs.read");
+  const installs = useInstalls(open && canInstalls);
   const runners = useMemo(() => (installs.data ?? []).filter((i) => i.kind === "runner"), [installs.data]);
   const qc = useQueryClient();
   const [install, setInstall] = useState("");
@@ -64,7 +67,7 @@ export function ImportDialog({
   const [libName, setLibName] = useState("models");
   const [nameTouched, setNameTouched] = useState(false);
   const [result, setResult] = useState<ImportResult | null>(null);
-  const library = useLibraryIni();
+  const library = useLibraryIni(open && canRead);
   const taken = (library.data ?? []).some((f) => f.name === libName);
   const fileRef = useRef<HTMLInputElement>(null);
   const installId = install || (runners.length === 1 ? runners[0].id : "");
@@ -121,8 +124,8 @@ export function ImportDialog({
         }
       >
         <div className="space-y-4">
-          <Field label="Engine" help="The imported models will run on this engine.">
-            <Select value={installId} onChange={setInstall} options={runners.map((r) => ({ value: r.id, label: r.name }))} placeholder="Choose an engine…" />
+          <Field label="Engine" htmlFor="import-ini-engine" help="The imported models will run on this engine.">
+            <Select id="import-ini-engine" aria-label="Engine" value={installId} onChange={setInstall} options={runners.map((r) => ({ value: r.id, label: r.name }))} placeholder="Choose an engine…" />
           </Field>
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">

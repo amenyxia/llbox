@@ -4,6 +4,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { FolderSearch, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage } from "@/lib/api";
+import { useCan } from "@/lib/auth";
 import { useInstalls } from "@/lib/queries";
 import type { Model } from "@/lib/types";
 import { Button } from "@/components/ui/button";
@@ -46,7 +47,8 @@ export function AddModelDialog({
   initial?: AddModelInitial;
   activeByInstall?: Record<string, string>;
 }) {
-  const installs = useInstalls();
+  const canInstalls = useCan("installs.read");
+  const installs = useInstalls(open && canInstalls);
   const runners = useMemo(() => (installs.data ?? []).filter((i) => i.kind === "runner"), [installs.data]);
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -170,6 +172,7 @@ export function AddModelDialog({
                 </span>
                 <div className="w-44">
                   <Select
+                    aria-label={`Role for ${f.path}`}
                     value={f.role}
                     onChange={(v) => setFiles((fs) => fs.map((x, j) => (j === i ? { ...x, role: v as FileRole } : x)))}
                     options={roleOptions.map((r) => ({ value: r.value, label: r.label, hint: r.hint }))}

@@ -31,8 +31,9 @@ type ConfigFilePayload = { content?: string; text?: string };
 const LazyCodeEditor = lazy(() => import("@/components/code-editor").then((m) => ({ default: m.CodeEditor })));
 
 export function EngineDetailPage({ id }: { id: string }) {
+  const canModels = useCan("models.read");
   const q = useInstall(id);
-  const inst = useInstallInstances(id);
+  const inst = useInstallInstances(id, canModels);
   const canManage = useCan("installs.manage");
   const canLoad = useCan("models.load");
   const canShare = useCan("installs.read");
@@ -162,8 +163,9 @@ function BackLink() {
 
 function Body({ id, kind }: { id: string; kind: Install["kind"] }) {
   const [tab, setTab] = useState("overview");
+  const canModels = useCan("models.read");
   const canEditModels = useCan("models.edit");
-  const showParams = kind !== "service";
+  const showParams = kind !== "service" && canModels;
   const configsQ = useQuery({
     queryKey: ["install", id, "configs"],
     queryFn: async () => (await api.get<{ configs?: ConfigFileMeta[] }>(`/installs/${seg(id)}/configs`)).configs ?? [],
@@ -207,8 +209,9 @@ function Overview({ id }: { id: string }) {
     queryKey: ["install", id, "panels"],
     queryFn: async () => (await api.get<{ panels: PanelRow[] }>(`/installs/${seg(id)}/panels`)).panels,
   });
-  const inst = useInstallInstances(id);
-  const mounts = (useRoutes().data?.mounts ?? []).filter((m) => m.install === id);
+  const canModels = useCan("models.read");
+  const inst = useInstallInstances(id, canModels);
+  const mounts = (useRoutes(canModels).data?.mounts ?? []).filter((m) => m.install === id);
   const gw = useGateway();
   const customize = useFeature("customize");
   const [editing, setEditing] = useState(false);
@@ -396,7 +399,8 @@ function ActionsTab({ id }: { id: string }) {
 function ConfigsTab({ id, configs }: { id: string; configs: ConfigFileMeta[] }) {
   const canManage = useCan("installs.manage");
   const canLoad = useCan("models.load");
-  const inst = useInstallInstances(id);
+  const canModels = useCan("models.read");
+  const inst = useInstallInstances(id, canModels);
   const live = inst.data.filter(isLive);
   const qc = useQueryClient();
   const [selectedIdx, setSelectedIdx] = useState<number>(() => configs[0]?.index ?? 0);
@@ -575,7 +579,8 @@ function ConfigsTab({ id, configs }: { id: string; configs: ConfigFileMeta[] }) 
 // ---- logs ----
 
 function LogsTab({ id }: { id: string }) {
-  const inst = useInstallInstances(id);
+  const canModels = useCan("models.read");
+  const inst = useInstallInstances(id, canModels);
   const [pick, setPick] = useState("");
   const all = inst.data;
   const chosen = all.find((x) => x.id === pick) ?? all.find(isLive) ?? all[0];

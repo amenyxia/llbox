@@ -24,9 +24,10 @@ const FILTER_OPTIONS: { value: EngineFilter; label: string }[] = [
 ];
 
 export function EnginesPage() {
+  const canModels = useCan("models.read");
   const installs = useInstalls();
-  const instances = useInstances();
-  const routes = useRoutes();
+  const instances = useInstances(canModels);
+  const routes = useRoutes(canModels);
   const canManage = useCan("installs.manage");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<EngineFilter>("all");

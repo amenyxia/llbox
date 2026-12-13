@@ -273,15 +273,15 @@ function Editor({
     >
       <div className="space-y-4">
         {!editing ? (
-          <Field label="Start from" help="Copy an existing recipe or start from a blank scaffold.">
-            <Select value={start} onChange={(v) => { setReady(false); setStart(v); }} options={starterOptions} />
+          <Field label="Start from" htmlFor="recipe-start" help="Copy an existing recipe or start from a blank scaffold.">
+            <Select id="recipe-start" aria-label="Start from" value={start} onChange={(v) => { setReady(false); setStart(v); }} options={starterOptions} />
           </Field>
         ) : null}
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Name" htmlFor="recipe-name" help="What people see in the catalog.">
             <Input id="recipe-name" value={yamlField(text, "name")} onChange={(e) => setText(setYamlField(text, "name", e.target.value))} disabled={!ready} />
           </Field>
-          <Field label="Id" htmlFor="recipe-id" error={idProblem} help={editing ? "A recipe keeps its id." : "A short name without spaces. It can't be changed later."}>
+          <Field label="ID" htmlFor="recipe-id" error={idProblem} help={editing ? "A recipe keeps its id." : "A short name without spaces. It can't be changed later."}>
             <Input
               id="recipe-id"
               className="font-mono"

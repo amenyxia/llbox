@@ -127,7 +127,7 @@ function PresetIniEditor({
         <>
           Shared library preset <code className="text-fg">{presetName}</code>.{" "}
           {isActive
-            ? "Currently active — use Save & Apply to keep the live engine in sync."
+            ? "Currently active — use Save & apply to keep the live engine in sync."
             : "Saved in the shared library across your computers."}
         </>
       }
@@ -158,7 +158,7 @@ function PresetIniEditor({
                 disabled={unavailable || broken || !text.trim() || save.isPending}
                 onClick={() => saveAndApply.mutate()}
               >
-                Save &amp; Apply
+                Save &amp; apply
               </Button>
             ) : null}
           </div>
@@ -171,7 +171,8 @@ function PresetIniEditor({
 function LiveIniEditor() {
   const qc = useQueryClient();
   const canEdit = useCan("models.edit");
-  const installs = useInstalls();
+  const canInstalls = useCan("installs.read");
+  const installs = useInstalls(canInstalls);
   const runners = useMemo(() => (installs.data ?? []).filter((i) => i.kind === "runner"), [installs.data]);
 
   const [installId, setInstallId] = useState("");

@@ -365,8 +365,18 @@ export function EngineParamsTab({ installId, canEdit }: { installId: string; can
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search flags, labels, groups…"
                 aria-label="Search parameter schema"
-                className="pl-8"
+                className="pr-8 pl-8"
               />
+              {search ? (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => setSearch("")}
+                  className="absolute top-1/2 right-2 -translate-y-1/2 rounded-[2px] p-0.5 text-muted hover:text-fg"
+                >
+                  <X className="size-3.5" />
+                </button>
+              ) : null}
             </div>
             <SegmentedControl value={filter} onChange={setFilter} options={FILTER_OPTIONS} label="Filter parameters" />
             <span className="ml-auto text-xs text-muted tabular">
@@ -639,7 +649,7 @@ function EngineDefaultsCard({ installId, canEdit, knownKeys }: { installId: stri
             <code className="rounded-[2px] border border-line bg-raised px-1.5 py-0.5 font-mono text-[11px] font-normal text-muted">[*]</code>
           </span>
         }
-        description="Default flags inherited by every model on this engine unless overridden by a family, profile, or model."
+        description="Default flags inherited by every model on this engine unless overridden by a tag, profile, or model."
         actions={
           canEdit ? (
             <div className="flex flex-wrap items-center gap-1.5">
@@ -750,6 +760,7 @@ function InlineParamEditor({
   const [help, setHelp] = useState(row.help ?? "");
 
   const numeric = type === "int" || type === "float";
+  const idBase = `edit-param-${row.key}`;
   const groupListId = `param-groups-${row.key}`;
 
   const submit = (e: React.FormEvent) => {
@@ -789,47 +800,47 @@ function InlineParamEditor({
   return (
     <form onSubmit={submit} className="mt-3 rounded-[3px] border border-line bg-bg p-3 space-y-3">
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        <Field label="Label">
-          <Input value={label} onChange={(e) => setLabel(e.target.value)} className="h-8" />
+        <Field label="Label" htmlFor={`${idBase}-label`}>
+          <Input id={`${idBase}-label`} value={label} onChange={(e) => setLabel(e.target.value)} className="h-8" />
         </Field>
-        <Field label="Group">
-          <Input value={group} list={groupListId} onChange={(e) => setGroup(e.target.value)} className="h-8" />
+        <Field label="Group" htmlFor={`${idBase}-group`}>
+          <Input id={`${idBase}-group`} value={group} list={groupListId} onChange={(e) => setGroup(e.target.value)} className="h-8" />
           <datalist id={groupListId}>
             {existingGroups.map((g) => (
               <option key={g} value={g} />
             ))}
           </datalist>
         </Field>
-        <Field label="Type">
-          <Select value={type} onChange={(v) => setType(v as ParamType)} options={PARAM_TYPE_OPTIONS} className="h-8" />
+        <Field label="Type" htmlFor={`${idBase}-type`}>
+          <Select id={`${idBase}-type`} aria-label="Type" value={type} onChange={(v) => setType(v as ParamType)} options={PARAM_TYPE_OPTIONS} className="h-8" />
         </Field>
-        <Field label="Default">
-          <Input value={defaultVal} onChange={(e) => setDefaultVal(e.target.value)} className="h-8 font-mono text-[12px]" />
+        <Field label="Default" htmlFor={`${idBase}-default`}>
+          <Input id={`${idBase}-default`} value={defaultVal} onChange={(e) => setDefaultVal(e.target.value)} className="h-8 font-mono text-[12px]" />
         </Field>
-        <Field label="Unit">
-          <Input value={unit} onChange={(e) => setUnit(e.target.value)} placeholder="e.g. tokens, MB, ms" className="h-8" />
+        <Field label="Unit" htmlFor={`${idBase}-unit`}>
+          <Input id={`${idBase}-unit`} value={unit} onChange={(e) => setUnit(e.target.value)} placeholder="e.g. tokens, MB, ms" className="h-8" />
         </Field>
         {type === "choice" ? (
-          <Field label="Options (comma-separated)">
-            <Input value={optionsStr} onChange={(e) => setOptionsStr(e.target.value)} placeholder="auto, f16, q8_0, q4_0" className="h-8 font-mono text-[12px]" />
+          <Field label="Options (comma-separated)" htmlFor={`${idBase}-options`}>
+            <Input id={`${idBase}-options`} value={optionsStr} onChange={(e) => setOptionsStr(e.target.value)} placeholder="auto, f16, q8_0, q4_0" className="h-8 font-mono text-[12px]" />
           </Field>
         ) : null}
         {numeric ? (
           <>
-            <Field label="Min">
-              <Input type="number" step="any" value={minStr} onChange={(e) => setMinStr(e.target.value)} className="h-8 tabular" />
+            <Field label="Min" htmlFor={`${idBase}-min`}>
+              <Input id={`${idBase}-min`} type="number" step="any" value={minStr} onChange={(e) => setMinStr(e.target.value)} className="h-8 tabular" />
             </Field>
-            <Field label="Max">
-              <Input type="number" step="any" value={maxStr} onChange={(e) => setMaxStr(e.target.value)} className="h-8 tabular" />
+            <Field label="Max" htmlFor={`${idBase}-max`}>
+              <Input id={`${idBase}-max`} type="number" step="any" value={maxStr} onChange={(e) => setMaxStr(e.target.value)} className="h-8 tabular" />
             </Field>
-            <Field label="Step">
-              <Input type="number" step="any" value={stepStr} onChange={(e) => setStepStr(e.target.value)} className="h-8 tabular" />
+            <Field label="Step" htmlFor={`${idBase}-step`}>
+              <Input id={`${idBase}-step`} type="number" step="any" value={stepStr} onChange={(e) => setStepStr(e.target.value)} className="h-8 tabular" />
             </Field>
           </>
         ) : null}
       </div>
-      <Field label="Help text">
-        <Textarea value={help} onChange={(e) => setHelp(e.target.value)} rows={2} className="min-h-14 text-[13px]" />
+      <Field label="Help text" htmlFor={`${idBase}-help`}>
+        <Textarea id={`${idBase}-help`} value={help} onChange={(e) => setHelp(e.target.value)} rows={2} className="min-h-14 text-[13px]" />
       </Field>
       <div className="flex justify-end gap-2">
         <Button size="sm" variant="ghost" onClick={onCancel}>
@@ -907,8 +918,9 @@ function AddCustomParamForm({
         </Button>
       </div>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        <Field label="Flag key" error={error}>
+        <Field label="Flag key" htmlFor="add-param-key" error={error}>
           <Input
+            id="add-param-key"
             value={key}
             onChange={(e) => {
               setKey(e.target.value);
@@ -918,26 +930,26 @@ function AddCustomParamForm({
             className="h-8 font-mono text-[12px]"
           />
         </Field>
-        <Field label="Label">
-          <Input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="e.g. KV cache type (K)" className="h-8" />
+        <Field label="Label" htmlFor="add-param-label">
+          <Input id="add-param-label" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="e.g. KV cache type (K)" className="h-8" />
         </Field>
-        <Field label="Type">
-          <Select value={type} onChange={(v) => setType(v as ParamType)} options={PARAM_TYPE_OPTIONS} className="h-8" />
+        <Field label="Type" htmlFor="add-param-type">
+          <Select id="add-param-type" aria-label="Type" value={type} onChange={(v) => setType(v as ParamType)} options={PARAM_TYPE_OPTIONS} className="h-8" />
         </Field>
-        <Field label="Group">
-          <Input value={group} list="add-param-groups" onChange={(e) => setGroup(e.target.value)} className="h-8" />
+        <Field label="Group" htmlFor="add-param-group">
+          <Input id="add-param-group" value={group} list="add-param-groups" onChange={(e) => setGroup(e.target.value)} className="h-8" />
           <datalist id="add-param-groups">
             {existingGroups.map((g) => (
               <option key={g} value={g} />
             ))}
           </datalist>
         </Field>
-        <Field label="Default">
-          <Input value={defaultVal} onChange={(e) => setDefaultVal(e.target.value)} className="h-8 font-mono text-[12px]" />
+        <Field label="Default" htmlFor="add-param-default">
+          <Input id="add-param-default" value={defaultVal} onChange={(e) => setDefaultVal(e.target.value)} className="h-8 font-mono text-[12px]" />
         </Field>
         {type === "choice" ? (
-          <Field label="Options (comma-separated)">
-            <Input value={optionsStr} onChange={(e) => setOptionsStr(e.target.value)} placeholder="f16, q8_0, q4_0" className="h-8 font-mono text-[12px]" />
+          <Field label="Options (comma-separated)" htmlFor="add-param-options">
+            <Input id="add-param-options" value={optionsStr} onChange={(e) => setOptionsStr(e.target.value)} placeholder="f16, q8_0, q4_0" className="h-8 font-mono text-[12px]" />
           </Field>
         ) : (
           <div className="flex items-end pb-1">

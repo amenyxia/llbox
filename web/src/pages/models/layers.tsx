@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Copy, Layers as LayersIcon, Plus, RotateCcw, Search, Trash2 } from "lucide-react";
+import { Check, Copy, Layers as LayersIcon, Plus, RotateCcw, Search, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
 import { useCan } from "@/lib/auth";
@@ -168,8 +168,10 @@ function ScopeItem({
 export function LayersEditor() {
   const qc = useQueryClient();
   const canEdit = useCan("models.edit");
-  const installs = useInstalls();
-  const models = useModels();
+  const canRead = useCan("models.read");
+  const canInstalls = useCan("installs.read");
+  const installs = useInstalls(canInstalls);
+  const models = useModels(undefined, canRead);
   const runners = useMemo(() => (installs.data ?? []).filter((i) => i.kind === "runner"), [installs.data]);
 
   const [installId, setInstallId] = useState("");
@@ -177,6 +179,7 @@ export function LayersEditor() {
 
   const layersQuery = useQuery({
     queryKey: ["param-layers", "list"],
+    enabled: canRead,
     queryFn: () => api.get<{ layers: Layer[] }>("/param-layers/list"),
   });
 
@@ -235,7 +238,7 @@ export function LayersEditor() {
   // Fetch the active scope directly too (returns { scope, params }).
   const activeLayerQuery = useQuery({
     queryKey: ["param-layers", "one", activeScope],
-    enabled: !!activeScope,
+    enabled: canRead && !!activeScope,
     queryFn: () => api.get<{ scope: string; params: Params }>("/param-layers", { scope: activeScope }),
   });
 
@@ -247,7 +250,7 @@ export function LayersEditor() {
 
   const catalogQuery = useQuery({
     queryKey: ["models", "catalog", catalogInstall],
-    enabled: !!catalogInstall,
+    enabled: canRead && !!catalogInstall,
     queryFn: () => api.get<ParamCatalog>(`/installs/${seg(catalogInstall)}/params`),
     staleTime: 60_000,
   });
@@ -405,6 +408,17 @@ export function LayersEditor() {
       <div className="grid gap-4 md:grid-cols-[17rem_minmax(0,1fr)]">
         <Skeleton className="h-80" />
         <Skeleton className="h-96" />
+      </div>
+    );
+  }
+
+  if (layersQuery.isError) {
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-[3px] border border-line bg-bad-soft px-4 py-3 text-[13px] text-bad">
+        <span>Couldn&rsquo;t load parameter layers: {errorMessage(layersQuery.error)}</span>
+        <Button size="sm" variant="outline" onClick={() => void layersQuery.refetch()}>
+          Retry
+        </Button>
       </div>
     );
   }
@@ -569,6 +583,15 @@ export function LayersEditor() {
               <div className="p-4">
                 <Skeleton className="h-48" />
               </div>
+            ) : activeLayerQuery.isError ? (
+              <div className="p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-[3px] border border-line bg-bad-soft px-4 py-3 text-[13px] text-bad">
+                  <span>Couldn&rsquo;t load layer parameters: {errorMessage(activeLayerQuery.error)}</span>
+                  <Button size="sm" variant="outline" onClick={() => void activeLayerQuery.refetch()}>
+                    Retry
+                  </Button>
+                </div>
+              </div>
             ) : mode === "raw" ? (
               <div className="space-y-3 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -602,8 +625,18 @@ export function LayersEditor() {
                       onChange={(e) => setSearch(e.target.value)}
                       placeholder="Search engine parameters…"
                       aria-label="Search layer parameters"
-                      className="pl-8"
+                      className={cn("pl-8", search && "pr-8")}
                     />
+                    {search ? (
+                      <button
+                        type="button"
+                        aria-label="Clear filter"
+                        onClick={() => setSearch("")}
+                        className="absolute top-1/2 right-2 -translate-y-1/2 rounded-[2px] p-0.5 text-muted transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
+                      >
+                        <X className="size-3.5" />
+                      </button>
+                    ) : null}
                   </div>
                   <button
                     type="button"
@@ -773,7 +806,7 @@ export function LayersEditor() {
                     variant="primary"
                     size="sm"
                     loading={saveMutation.isPending}
-                    disabled={(!dirty && isStored) || errors.length > 0 || (Object.keys(draft).length === 0 && !isStored)}
+                    disabled={activeLayerQuery.isError || (!dirty && isStored) || errors.length > 0 || (Object.keys(draft).length === 0 && !isStored)}
                     onClick={() => saveMutation.mutate()}
                   >
                     Save layer

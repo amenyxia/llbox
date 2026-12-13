@@ -16,14 +16,17 @@ export function sourceDir(source?: string): string {
 
 /** Running downloads for a model's files. */
 export function useModelDownloads(model: Model | undefined) {
+  const canInstalls = useCan("installs.read");
   const dirs = new Set((model?.files ?? []).map((f) => sourceDir(f.source)).filter(Boolean));
-  const tasks = useTasks({ kind: "download", status: "running" }, dirs.size > 0);
+  const tasks = useTasks({ kind: "download", status: "running" }, dirs.size > 0 && canInstalls);
   return (tasks.data ?? []).filter((t) => dirs.has(t.target));
 }
 
 export function useModelCheck(id: string, downloading: boolean) {
+  const canRead = useCan("models.read");
   return useQuery({
     queryKey: ["models", "check", id],
+    enabled: canRead,
     queryFn: () => api.get<ModelCheck>(`/models/${seg(id)}/check`),
     refetchInterval: downloading ? 3000 : false,
   });
@@ -93,8 +96,8 @@ export function ProblemList({ problems }: { problems: Problem[] }) {
         <li key={i} className="flex items-start gap-2 text-[13px]">
           {icon[p.level]}
           <span className="min-w-0">
-            {p.setting ? <code className="mr-1.5 rounded bg-raised px-1 font-mono text-[12px]">{p.setting}</code> : null}
-            {p.file ? <code className="mr-1.5 rounded bg-raised px-1 font-mono text-[12px] break-all">{p.file}</code> : null}
+            {p.setting ? <code className="mr-1.5 rounded-[2px] bg-raised px-1 font-mono text-[12px]">{p.setting}</code> : null}
+            {p.file ? <code className="mr-1.5 rounded-[2px] bg-raised px-1 font-mono text-[12px] break-all">{p.file}</code> : null}
             {p.message}
           </span>
         </li>

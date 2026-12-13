@@ -46,7 +46,8 @@ export function ImportFlow({ open, onOpenChange, engineId, initialInput }: { ope
 function Body({ engineId, initialInput, onClose, onInstall }: { engineId?: string; initialInput?: string; onClose: () => void; onInstall: (r: RecipeRef) => void }) {
   const [input, setInput] = useState(initialInput ?? "");
   const fileRef = useRef<HTMLInputElement>(null);
-  const installs = useInstalls().data;
+  const canInstalls = useCan("installs.read");
+  const installs = useInstalls(canInstalls).data;
   const engines = useMemo(() => (installs ?? []).filter((i) => i.kind === "runner" && i.status === "ready"), [installs]);
   const [engine, setEngine] = useState(engineId ?? "");
   const [fromFile, setFromFile] = useState(false);

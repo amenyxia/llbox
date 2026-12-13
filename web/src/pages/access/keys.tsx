@@ -323,7 +323,8 @@ export function KeysPanel() {
 }
 
 function SecretBody({ apiKey, secret }: { apiKey: ApiKey; secret: string }) {
-  const sys = useSystem();
+  const canSystem = useCan("system.read");
+  const sys = useSystem(canSystem);
   const [done, setDone] = useState<string>("");
   const base = gatewayBase(sys.data?.listen.gateway);
   const model = apiKey.grants.models.find((m) => !m.startsWith("re:") && !/[*?[]/.test(m)) ?? "MODEL_NAME";

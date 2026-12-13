@@ -44,8 +44,8 @@ export function StateBadge({ state }: { state: RunState }) {
   );
 }
 
-export function useModelRun(modelId: string): ModelRun {
-  const { data } = useInstances();
+export function useModelRun(modelId: string, enabled = true): ModelRun {
+  const { data } = useInstances(enabled);
   return runOf(data, modelId);
 }
 

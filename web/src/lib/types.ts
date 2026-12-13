@@ -287,17 +287,3 @@ export type ActionInput = {
   options: { value: string; label: string }[];
   required: boolean;
 };
-
-export type ActionDef = {
-  name: string;
-  label: string;
-  help?: string;
-  type: "button" | "toggle" | string;
-  confirm?: string;
-  output: string;
-  hidden?: boolean;
-  tone?: "ok" | "bad" | "warn" | "accent" | "neutral";
-  inputs: ActionInput[];
-  state?: boolean;
-  state_error?: string;
-};

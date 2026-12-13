@@ -13,10 +13,12 @@ import { PublicAddressCard } from "./public-address-card";
 import type { MeshStatus } from "./types";
 
 export function NetworkPage() {
+  const canSystem = useCan("system.read");
   const canManage = useCan("mesh.manage");
   const [linking, setLinking] = useState(false);
   const [showRemoved, setShowRemoved] = useState(false);
   const q = useQuery({
+    enabled: canSystem,
     queryKey: ["mesh"],
     queryFn: () => api.get<MeshStatus>("/mesh"),
     refetchInterval: 5000,
@@ -38,7 +40,9 @@ export function NetworkPage() {
           ) : undefined
         }
       />
-      {q.isPending ? (
+      {!canSystem ? (
+        <p className="rounded-[3px] bg-raised px-3 py-2 text-[13px] text-muted">You don&apos;t have permission to view network status.</p>
+      ) : q.isPending ? (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <Skeleton className="h-48" />
           <Skeleton className="h-48" />

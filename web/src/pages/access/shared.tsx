@@ -45,7 +45,7 @@ export function PatternInput({
           {value.map((v) => (
             <span key={v} className="inline-flex h-6 max-w-full items-center gap-1 rounded-[2px] bg-accent-soft pr-1 pl-2 text-[12.5px] text-accent">
               <span className="truncate">{v === "*" ? "Everything (*)" : v}</span>
-              <button type="button" aria-label={`Remove ${v}`} className="grid size-4 place-items-center rounded hover:bg-accent/15" onClick={() => onChange(value.filter((x) => x !== v))}>
+              <button type="button" aria-label={`Remove ${v}`} className="grid size-4 place-items-center rounded-[2px] hover:bg-accent/15" onClick={() => onChange(value.filter((x) => x !== v))}>
                 <X className="size-3" />
               </button>
             </span>

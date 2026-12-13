@@ -29,8 +29,14 @@ const KIND_OPTIONS = [
 type KindFilter = (typeof KIND_OPTIONS)[number]["value"];
 
 export function CatalogPage() {
-  const q = useQuery({ queryKey: ["recipes"], queryFn: async () => (await api.get<{ recipes: Recipe[] }>("/recipes")).recipes, staleTime: 60_000 });
-  const installs = useInstalls().data ?? [];
+  const canInstalls = useCan("installs.read");
+  const q = useQuery({
+    enabled: canInstalls,
+    queryKey: ["recipes"],
+    queryFn: async () => (await api.get<{ recipes: Recipe[] }>("/recipes")).recipes,
+    staleTime: 60_000,
+  });
+  const installs = useInstalls(canInstalls).data ?? [];
   const canManage = useCan("installs.manage");
   const [target, setTarget] = useState<RecipeRef | null>(null);
   const [importing, setImporting] = useState(false);
@@ -208,7 +214,9 @@ export function CatalogPage() {
           </span>
         </div>
       ) : null}
-      {q.isPending ? (
+      {!canInstalls ? (
+        <Card><Empty icon={<Store />} title="No permission">You don&apos;t have permission to view the catalog.</Empty></Card>
+      ) : q.isPending ? (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {[0, 1, 2].map((k) => <Skeleton key={k} className="h-44" />)}
         </div>

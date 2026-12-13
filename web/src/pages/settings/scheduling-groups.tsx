@@ -1,4 +1,4 @@
-import { useMemo, useState, type DragEvent } from "react";
+import { useMemo, useState, type Dispatch, type DragEvent, type SetStateAction } from "react";
 import { Check, GripVertical, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -21,6 +21,8 @@ export type SchedulingGroupsBoardProps = {
   targetOptions: TargetOption[];
   canEdit: boolean;
   suggestionsId: string;
+  draftGroups: PolicyGroup[];
+  onDraftGroupsChange: Dispatch<SetStateAction<PolicyGroup[]>>;
   onCommit: (updater: (prev: VisualPolicy) => VisualPolicy) => void;
 };
 
@@ -342,9 +344,10 @@ export function SchedulingGroupsBoard({
   targetOptions,
   canEdit,
   suggestionsId,
+  draftGroups,
+  onDraftGroupsChange: setDraftGroups,
   onCommit,
 }: SchedulingGroupsBoardProps) {
-  const [draftGroups, setDraftGroups] = useState<PolicyGroup[]>([]);
   const [dragPayload, setDragPayload] = useState<DragPayload | null>(null);
   const [dragOverGroup, setDragOverGroup] = useState<string | null>(null);
   const [pickerTargetId, setPickerTargetId] = useState<string | null>(null);

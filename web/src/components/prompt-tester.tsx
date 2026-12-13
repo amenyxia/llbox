@@ -29,14 +29,19 @@ export type PromptResult = {
  */
 export function PromptTester({ models, defaultModel, compact }: { models: string[]; defaultModel?: string; compact?: boolean }) {
   const [model, setModel] = useState(defaultModel ?? models[0] ?? "");
+  const prevDefaultModelRef = useRef(defaultModel);
   useEffect(() => {
-    const next = defaultModel ?? models[0] ?? "";
-    if (defaultModel && defaultModel !== model) {
+    const defaultChanged = prevDefaultModelRef.current !== defaultModel;
+    prevDefaultModelRef.current = defaultModel;
+    if (defaultChanged && defaultModel) {
       setModel(defaultModel);
-    } else if (!models.includes(model) && next) {
-      setModel(next);
+      return;
     }
-  }, [defaultModel, models, model]);
+    setModel((curr) => {
+      if (models.includes(curr)) return curr;
+      return defaultModel ?? models[0] ?? "";
+    });
+  }, [defaultModel, models]);
 
   const [prompt, setPrompt] = useState("Write a haiku about a small server humming at night.");
   const [streaming, setStreaming] = useState(false);

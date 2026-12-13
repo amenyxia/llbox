@@ -60,8 +60,9 @@ export type ActivateIniResult = {
   report: { created: string[]; updated: string[]; warnings: string[]; needs_download?: string[] };
 };
 
-export function useLibraryIni() {
+export function useLibraryIni(enabled = true) {
   return useQuery({
+    enabled,
     queryKey: ["library", "ini"],
     queryFn: async () => (await api.get<{ files: LibraryIni[] }>("/library/ini")).files,
     staleTime: 30_000,
@@ -135,9 +136,11 @@ export function LibraryCard({
   onImport: (f: { name: string; text: string }) => void;
   onEdit?: (name: string) => void;
 }) {
-  const q = useLibraryIni();
-  const activeQ = useActiveLibraryIni();
-  const installs = useInstalls();
+  const canRead = useCan("models.read");
+  const q = useLibraryIni(canRead);
+  const activeQ = useActiveLibraryIni(canRead);
+  const canInstalls = useCan("installs.read");
+  const installs = useInstalls(canInstalls);
   const canEdit = useCan("models.edit");
   const qc = useQueryClient();
   const [sortBy, setSortBy] = useState<PresetSort>("engine");
@@ -540,7 +543,8 @@ const STARTER_OPTIONS = [
 
 function NewPresetDialog({ existingNames, onClose }: { existingNames: string[]; onClose: () => void }) {
   const qc = useQueryClient();
-  const installs = useInstalls();
+  const canInstalls = useCan("installs.read");
+  const installs = useInstalls(canInstalls);
   const runners = useMemo(() => (installs.data ?? []).filter((i) => i.kind === "runner"), [installs.data]);
   const [name, setName] = useState("");
   const [source, setSource] = useState<"blank" | "engine">("blank");
@@ -811,7 +815,8 @@ function RenameDialog({
   onClose: () => void;
 }) {
   const qc = useQueryClient();
-  const installs = useInstalls();
+  const canInstalls = useCan("installs.read");
+  const installs = useInstalls(canInstalls);
   const runners = useMemo(() => (installs.data ?? []).filter((i) => i.kind === "runner"), [installs.data]);
   const [name, setName] = useState(sourceName);
   const [runner, setRunner] = useState(sourceRunner ?? "");
@@ -930,7 +935,8 @@ function ActivatePresetDialog({
   activate: ReturnType<typeof useActivateLibraryIni>;
   onClose: () => void;
 }) {
-  const models = useModels();
+  const canRead = useCan("models.read");
+  const models = useModels(undefined, canRead);
   const iniQ = useQuery({
     queryKey: ["library", "ini", preset.name],
     queryFn: () => api.get<LibraryIni>(`/library/ini/${seg(preset.name)}`),

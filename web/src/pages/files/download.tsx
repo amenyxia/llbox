@@ -1139,6 +1139,7 @@ function ActiveDownload({
   onOpenFolder: (p: string) => void;
   onClose: () => void;
 }) {
+  const canAddModel = useCan("models.edit") && useCan("installs.read");
   const t = useTask(job.taskId);
   const done = t.data?.status === "done";
   const running = t.data?.status === "running";
@@ -1186,9 +1187,11 @@ function ActiveDownload({
         {t.data ? <TaskProgress task={t.data} /> : <Skeleton className="h-8" />}
         {done ? (
           <div className="flex flex-wrap gap-2">
-            <Button variant="primary" onClick={() => onAddModel(buildModelInitial(job))}>
-              <Plus /> Add as model
-            </Button>
+            {canAddModel ? (
+              <Button variant="primary" onClick={() => onAddModel(buildModelInitial(job))}>
+                <Plus /> Add as model
+              </Button>
+            ) : null}
             <Button variant="outline" onClick={() => onOpenFolder(job.dest)}>
               <FolderOpen /> Show in files
             </Button>
@@ -1218,7 +1221,9 @@ function RecentDownloads({
   canManage: boolean;
   skip?: string;
 }) {
-  const q = useTasks({ kind: "download", limit: 10 });
+  const canInstalls = useCan("installs.read");
+  const canAddModel = useCan("models.edit") && canInstalls;
+  const q = useTasks({ kind: "download", limit: 10 }, canInstalls);
   const qc = useQueryClient();
   const [loadingTaskId, setLoadingTaskId] = useState<string | null>(null);
   const cancel = useMutation({
@@ -1264,7 +1269,7 @@ function RecentDownloads({
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{t.title}</span>
                     <Badge tone={st.tone}>{st.label}</Badge>
-                  {t.status === "done" && t.target ? (
+                  {canAddModel && t.status === "done" && t.target ? (
                     <Button
                       size="sm"
                       variant="outline"
