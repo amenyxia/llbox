@@ -395,8 +395,9 @@ func newPeerSpy(t *testing.T, respond func(w http.ResponseWriter)) *peerSpy {
 	s := &peerSpy{got: make(chan *http.Request, 4)}
 	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		r.Body = io.NopCloser(bytes.NewReader(b))
-		s.got <- r
+		r2 := r.Clone(context.Background())
+		r2.Body = io.NopCloser(bytes.NewReader(b))
+		s.got <- r2
 		respond(w)
 	}))
 	t.Cleanup(s.srv.Close)

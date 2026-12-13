@@ -40,9 +40,17 @@ func TestMeshRelayEndToEnd(t *testing.T) {
 	if status != 200 && status != 201 {
 		t.Fatalf("create key: %d %s", status, body)
 	}
-	var kr struct{ Secret string }
+	var kr struct {
+		Secret string
+		Key    struct{ ID string }
+	}
 	json.Unmarshal(body, &kr)
 	bearer := map[string]string{"Authorization": "Bearer " + kr.Secret}
+	eventually(t, "API key to replicate to alpha and gamma", func() bool {
+		_, errA := a.n.auth.GetKey(ctx, kr.Key.ID)
+		_, errC := c.n.auth.GetKey(ctx, kr.Key.ID)
+		return errA == nil && errC == nil
+	})
 
 	// A and C learn of each other through B, and neither can use the other's address.
 	idOf := func(n *meshNode, name string) string {

@@ -459,19 +459,19 @@ func TestReplaceRestoresAMember(t *testing.T) {
 	rep := res.Restore
 
 	// Name, prefix and role at the member; the old identity is gone.
-	var found, oldRevoked bool
-	ps, _ := a.n.mesh.Peers(ctx)
-	for _, p := range ps {
-		switch p.ID {
-		case bid:
-			oldRevoked = p.RevokedAt != nil
-		case c.n.mesh.ID.ID:
-			found = p.Name == "beta" && p.Role == mesh.RoleMember && p.RevokedAt == nil
+	eventually(t, "member list to reflect replacement", func() bool {
+		var found, oldRevoked bool
+		ps, _ := a.n.mesh.Peers(ctx)
+		for _, p := range ps {
+			switch p.ID {
+			case bid:
+				oldRevoked = p.RevokedAt != nil
+			case c.n.mesh.ID.ID:
+				found = p.Name == "beta" && p.Role == mesh.RoleMember && p.RevokedAt == nil
+			}
 		}
-	}
-	if !found || !oldRevoked {
-		t.Fatalf("member list: %+v", ps)
-	}
+		return found && oldRevoked
+	})
 	eventually(t, "the new computer to carry the old prefix", func() bool { return c.n.mesh.Prefix(ctx) == bprefix })
 
 	// What was restored.
