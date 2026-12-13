@@ -127,12 +127,12 @@ type importedModel struct {
 }
 
 // ImportINI reads a models.ini into installID's layers and models. [*] is the
-// install layer, [family.X] a family layer, any other section a model whose
-// ID is the section name (invalid IDs are skipped with a warning). Keys are
-// canonicalised through cat (nil = identity); values stay verbatim. With
-// replace=false, existing models are left alone and existing layer keys keep
-// their values; with replace=true they are overwritten (layers are replaced
-// wholesale). The import is atomic.
+// install layer, [family.X] a family layer, [tag.X] a tag layer, any other
+// section a model whose ID is the section name (invalid IDs are skipped with a
+// warning). Keys are canonicalised through cat (nil = identity); values stay
+// verbatim. With replace=false, existing models are left alone and existing
+// layer keys keep their values; with replace=true they are overwritten (layers
+// are replaced wholesale). The import is atomic.
 // Paths converts file paths between the stored form (relative to the models
 // folder) and absolute paths, for INI import and export. Nil = no conversion.
 type Paths struct {
@@ -226,6 +226,8 @@ func (s *Store) ImportINI(ctx context.Context, installID string, data []byte, ca
 	var install map[string]string
 	families := map[string]map[string]string{}
 	var famOrder []string
+	tags := map[string]map[string]string{}
+	var tagOrder []string
 	var mods []*importedModel
 	for _, sec := range secs {
 		kvs := settings(sec, cat, &warns)
@@ -241,6 +243,14 @@ func (s *Store) ImportINI(ctx context.Context, installID string, data []byte, ca
 			}
 			families[fam] = kvs
 			famOrder = append(famOrder, fam)
+		case strings.HasPrefix(sec.name, "tag."):
+			tag := strings.TrimPrefix(sec.name, "tag.")
+			if tag == "" || strings.ContainsAny(tag, "/\r\n") {
+				warns = append(warns, fmt.Sprintf("line %d: invalid tag name in [%s] skipped", sec.line, sec.name))
+				continue
+			}
+			tags[tag] = kvs
+			tagOrder = append(tagOrder, tag)
 		default:
 			if !ValidID(sec.name) {
 				warns = append(warns, fmt.Sprintf("line %d: invalid model id [%s] skipped", sec.line, sec.name))
@@ -299,6 +309,11 @@ func (s *Store) ImportINI(ctx context.Context, installID string, data []byte, ca
 		}
 		for _, fam := range famOrder {
 			if err := put(FamilyScope(installID, fam), families[fam]); err != nil {
+				return err
+			}
+		}
+		for _, tag := range tagOrder {
+			if err := put(TagScope(installID, tag), tags[tag]); err != nil {
 				return err
 			}
 		}
@@ -406,11 +421,11 @@ func writeParams(b *bytes.Buffer, p map[string]string) {
 }
 
 // ExportINI renders installID's layers and models as a models.ini: [*] from
-// the install layer, [family.X] sections, then one section per model with
-// model/mmproj/model-draft lines for its files followed by params. Ordering
-// is deterministic and the output round-trips through ImportINI. Files with
-// role "other" and additional files of a role already written have no INI
-// form and are omitted.
+// the install layer, [family.X] sections, [tag.X] sections, then one section
+// per model with model/mmproj/model-draft lines for its files followed by
+// params. Ordering is deterministic and the output round-trips through
+// ImportINI. Files with role "other" and additional files of a role already
+// written have no INI form and are omitted.
 //
 // With paths set, relative paths are written as absolute ones (for running
 // llama-server directly); otherwise the file stays portable.
@@ -430,31 +445,18 @@ func (s *Store) ExportINI(ctx context.Context, installID string, paths *Paths) (
 		section("*")
 		writeParams(&b, paths.absoluteParams(inst))
 	}
-	prefix := "family:" + installID + "/"
-	rows, err := s.db.QueryContext(ctx, `SELECT scope FROM param_layers WHERE substr(scope, 1, ?) = ? ORDER BY scope`, len(prefix), prefix)
-	if err != nil {
-		return nil, err
-	}
-	var scopes []string
-	for rows.Next() {
-		var sc string
-		if err := rows.Scan(&sc); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		scopes = append(scopes, sc)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	for _, sc := range scopes {
-		p, err := getLayer(ctx, s.db, sc)
+	for _, kind := range []struct{ scopePrefix, iniPrefix string }{
+		{FamilyScope(installID, ""), "family."},
+		{TagScope(installID, ""), "tag."},
+	} {
+		layers, err := s.ListLayers(ctx, kind.scopePrefix)
 		if err != nil {
 			return nil, err
 		}
-		section("family." + strings.TrimPrefix(sc, prefix))
-		writeParams(&b, paths.absoluteParams(p))
+		for _, l := range layers {
+			section(kind.iniPrefix + strings.TrimPrefix(l.Scope, kind.scopePrefix))
+			writeParams(&b, paths.absoluteParams(l.Params))
+		}
 	}
 	ms, err := s.List(ctx, installID)
 	if err != nil {
@@ -484,14 +486,14 @@ func (s *Store) ExportINI(ctx context.Context, installID string, paths *Paths) (
 }
 
 // CheckINI reads a models.ini without importing it: the ids of the models it
-// describes (the "[*]" and "[family.x]" sections aren't models) and anything
-// in it that would be skipped.
+// describes (the "[*]", "[family.x]" and "[tag.x]" sections aren't models) and
+// anything in it that would be skipped.
 func CheckINI(data []byte) (ids []string, warnings []string) {
 	secs, warns := parseINI(data)
 	ids = []string{}
 	for _, sec := range secs {
 		switch {
-		case sec.name == "*" || strings.HasPrefix(sec.name, "family."):
+		case sec.name == "*" || strings.HasPrefix(sec.name, "family.") || strings.HasPrefix(sec.name, "tag."):
 		case ValidID(sec.name):
 			ids = append(ids, sec.name)
 		default:
@@ -531,6 +533,10 @@ func CheckINIProblems(data []byte) (ids []string, probs []problem.Problem) {
 		case strings.HasPrefix(sec.name, "family."):
 			if fam := strings.TrimPrefix(sec.name, "family."); fam == "" || strings.ContainsAny(fam, "/\r\n") {
 				probs = append(probs, problem.Warn(sec.line, 1, fmt.Sprintf("[%s] isn't a usable family name, so it's skipped", sec.name)))
+			}
+		case strings.HasPrefix(sec.name, "tag."):
+			if tag := strings.TrimPrefix(sec.name, "tag."); tag == "" || strings.ContainsAny(tag, "/\r\n") {
+				probs = append(probs, problem.Warn(sec.line, 1, fmt.Sprintf("[%s] isn't a usable tag name, so it's skipped", sec.name)))
 			}
 		case ValidID(sec.name):
 			ids = append(ids, sec.name)

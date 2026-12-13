@@ -38,7 +38,9 @@ func (a *API) modelRoutes() {
 	}
 
 	a.handle("GET /api/v2/param-layers", "layers.get", auth.ModelsRead, a.getLayer)
+	a.handle("GET /api/v2/param-layers/list", "layers.list", auth.ModelsRead, a.listLayers)
 	a.handle("PUT /api/v2/param-layers", "layers.put", auth.ModelsEdit, a.putLayer)
+	a.handle("DELETE /api/v2/param-layers", "layers.delete", auth.ModelsEdit, a.deleteLayer)
 	a.handle("GET /api/v2/profiles", "profiles.list", auth.ModelsRead, a.listProfiles)
 
 	a.handle("GET /api/v2/installs/{id}/params", "installs.params", auth.ModelsRead, a.installParams)
@@ -313,6 +315,15 @@ func (a *API) getLayer(w http.ResponseWriter, r *http.Request, _ *auth.Principal
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"scope": r.URL.Query().Get("scope"), "params": p})
 }
 
+func (a *API) listLayers(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	layers, err := a.d.Models.ListLayers(r.Context(), r.URL.Query().Get("prefix"))
+	if err != nil {
+		a.writeModelsErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"layers": layers})
+}
+
 func (a *API) putLayer(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
 	var in struct {
 		Params map[string]string `json:"params"`
@@ -329,6 +340,8 @@ func (a *API) putLayer(w http.ResponseWriter, r *http.Request, _ *auth.Principal
 		installID = strings.TrimPrefix(scope, "install:")
 	case strings.HasPrefix(scope, "family:"):
 		installID, _, _ = strings.Cut(strings.TrimPrefix(scope, "family:"), "/")
+	case strings.HasPrefix(scope, "tag:"):
+		installID, _, _ = strings.Cut(strings.TrimPrefix(scope, "tag:"), "/")
 	}
 	if installID != "" {
 		if err := a.requireInstall(ctx, installID); err != nil {
@@ -347,6 +360,16 @@ func (a *API) putLayer(w http.ResponseWriter, r *http.Request, _ *auth.Principal
 		return
 	}
 	httpx.SetOp(r, "layers.put", scope)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *API) deleteLayer(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	scope := r.URL.Query().Get("scope")
+	if err := a.d.Models.DeleteLayer(r.Context(), scope); err != nil {
+		a.writeModelsErr(w, err)
+		return
+	}
+	httpx.SetOp(r, "layers.delete", scope)
 	w.WriteHeader(http.StatusNoContent)
 }
 

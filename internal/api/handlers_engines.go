@@ -24,6 +24,7 @@ import (
 	"github.com/amenyxia/llbox/internal/library"
 	"github.com/amenyxia/llbox/internal/loader"
 	"github.com/amenyxia/llbox/internal/models"
+	"github.com/amenyxia/llbox/internal/params"
 	"github.com/amenyxia/llbox/internal/recipe"
 	"github.com/amenyxia/llbox/internal/tasks"
 )
@@ -50,6 +51,8 @@ func (a *API) engineRoutes() {
 	a.handle("GET /api/v2/installs/{id}/configs", "installs.configs", auth.InstallsRead, a.listInstallConfigs)
 	a.handle("GET /api/v2/installs/{id}/configs/{idx}", "installs.config.read", auth.InstallsRead, a.readInstallConfig)
 	a.handle("PUT /api/v2/installs/{id}/configs/{idx}", "installs.config.write", auth.InstallsManage, a.writeInstallConfig)
+	a.handle("GET /api/v2/installs/{id}/params/custom", "installs.params_custom_get", auth.ModelsRead, a.getCustomParams)
+	a.handle("PUT /api/v2/installs/{id}/params/custom", "installs.params_custom_set", auth.ModelsEdit, a.putCustomParams)
 	a.handle("POST /api/v2/installs/{id}/start", "instances.start", auth.ModelsLoad, a.startInstance)
 
 	a.handle("GET /api/v2/instances", "instances.list", auth.ModelsRead, a.listInstances)
@@ -505,6 +508,9 @@ func (a *API) deleteInstall(w http.ResponseWriter, r *http.Request, _ *auth.Prin
 	if a.d.SetApproval != nil {
 		note("its permission to use sudo", a.d.SetApproval(ctx, id, false))
 	}
+	if a.d.SetCustomParams != nil {
+		note("its custom parameter schema", a.d.SetCustomParams(ctx, id, nil))
+	}
 	if a.d.Tasks != nil {
 		_, err := a.d.Tasks.DeleteFinished(ctx, id, "install", "update", "action")
 		note("its install history", err)
@@ -875,6 +881,74 @@ func (a *API) listTasks(w http.ResponseWriter, r *http.Request, _ *auth.Principa
 		list = []tasks.Task{}
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"tasks": list})
+}
+
+// ---- custom parameter schema -----------------------------------------------
+
+func (a *API) getCustomParams(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	ctx := r.Context()
+	id := r.PathValue("id")
+	if _, err := a.d.Installer.Get(ctx, id); err != nil {
+		a.writeEngineErr(w, err)
+		return
+	}
+	var overrides []params.CustomParam
+	if a.d.CustomParams != nil {
+		var err error
+		overrides, err = a.d.CustomParams(ctx, id)
+		if err != nil {
+			a.internal(w, err)
+			return
+		}
+	}
+	if overrides == nil {
+		overrides = []params.CustomParam{}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"overrides": overrides})
+}
+
+func (a *API) putCustomParams(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	ctx := r.Context()
+	id := r.PathValue("id")
+	if _, err := a.d.Installer.Get(ctx, id); err != nil {
+		a.writeEngineErr(w, err)
+		return
+	}
+	var in struct {
+		Overrides []params.CustomParam `json:"overrides"`
+	}
+	if httpx.DecodeJSON(w, r, &in, maxBody) != nil {
+		return
+	}
+	if in.Overrides == nil {
+		in.Overrides = []params.CustomParam{}
+	}
+	for i := range in.Overrides {
+		in.Overrides[i].Key = strings.TrimSpace(in.Overrides[i].Key)
+		if in.Overrides[i].Key == "" {
+			httpx.WriteError(w, http.StatusBadRequest, "invalid", "each override must have a non-empty key")
+			return
+		}
+		if in.Overrides[i].Type != "" {
+			switch in.Overrides[i].Type {
+			case params.TypeInt, params.TypeFloat, params.TypeBool, params.TypeString, params.TypePath, params.TypeChoice:
+			default:
+				httpx.WriteError(w, http.StatusBadRequest, "invalid", fmt.Sprintf("unknown type %q for key %q", in.Overrides[i].Type, in.Overrides[i].Key))
+				return
+			}
+		}
+	}
+	if a.d.SetCustomParams == nil {
+		httpx.WriteError(w, http.StatusNotImplemented, "unsupported", "custom parameter overrides are not available on this node")
+		return
+	}
+	if err := a.d.SetCustomParams(ctx, id, in.Overrides); err != nil {
+		a.internal(w, err)
+		return
+	}
+	httpx.SetOp(r, "installs.params_custom", id)
+	httpx.SetSummary(r, "updated custom parameter schema for "+id)
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"overrides": in.Overrides})
 }
 
 func (a *API) getTask(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {

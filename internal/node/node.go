@@ -415,6 +415,8 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 		FileRefs:           modelFileRefs{n.models, n.files},
 		Models:             n.models,
 		Params:             n.paramsCatalog,
+		CustomParams:       n.CustomParams,
+		SetCustomParams:    n.SetCustomParams,
 		Secrets:            n.secrets,
 		HF:                 n.hfClient,
 		Sched:              n.sched,

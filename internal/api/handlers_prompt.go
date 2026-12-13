@@ -80,8 +80,35 @@ func buildPromptMessages(system, prompt string, messages []promptMessage) []prom
 	return out
 }
 
+type promptSampling struct {
+	MaxTokens   int
+	Temperature *float64
+	TopP        *float64
+	MinP        *float64
+	Seed        *int64
+	Stop        []string
+}
+
+func (s promptSampling) applyTo(body map[string]any) {
+	if s.Temperature != nil {
+		body["temperature"] = *s.Temperature
+	}
+	if s.TopP != nil {
+		body["top_p"] = *s.TopP
+	}
+	if s.MinP != nil {
+		body["min_p"] = *s.MinP
+	}
+	if s.Seed != nil {
+		body["seed"] = *s.Seed
+	}
+	if len(s.Stop) > 0 {
+		body["stop"] = s.Stop
+	}
+}
+
 // runPrompt loads a model and sends one chat request straight to it.
-func (a *API) runPrompt(ctx context.Context, modelID string, msgs []promptMessage, maxTokens int, temperature *float64) (*promptResult, error) {
+func (a *API) runPrompt(ctx context.Context, modelID string, msgs []promptMessage, sampling promptSampling) (*promptResult, error) {
 	job, err := a.d.Loader.PrepareModel(ctx, modelID, loader.Options{Download: true})
 	if err != nil {
 		return nil, err
@@ -95,10 +122,8 @@ func (a *API) runPrompt(ctx context.Context, modelID string, msgs []promptMessag
 	if !plan.Loaded {
 		res.LoadMS, res.Plan = time.Since(t0).Milliseconds(), plan.Summary
 	}
-	body := map[string]any{"model": modelID, "messages": msgs, "max_tokens": maxTokens, "stream": false}
-	if temperature != nil {
-		body["temperature"] = *temperature
-	}
+	body := map[string]any{"model": modelID, "messages": msgs, "max_tokens": sampling.MaxTokens, "stream": false}
+	sampling.applyTo(body)
 	b, _ := json.Marshal(body)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(x.Port)+"/v1/chat/completions", bytes.NewReader(b))
 	if err != nil {
@@ -157,6 +182,10 @@ func (a *API) promptModel(w http.ResponseWriter, r *http.Request, p *auth.Princi
 		Messages    []promptMessage `json:"messages"`
 		MaxTokens   int             `json:"max_tokens"`
 		Temperature *float64        `json:"temperature"`
+		TopP        *float64        `json:"top_p,omitempty"`
+		MinP        *float64        `json:"min_p,omitempty"`
+		Seed        *int64          `json:"seed,omitempty"`
+		Stop        []string        `json:"stop,omitempty"`
 		Benchmark   bool            `json:"benchmark"` // use the fixed benchmark prompt
 		Stream      bool            `json:"stream"`    // stream tokens over SSE
 	}
@@ -177,8 +206,8 @@ func (a *API) promptModel(w http.ResponseWriter, r *http.Request, p *auth.Princi
 	if in.MaxTokens <= 0 {
 		in.MaxTokens = 256
 	}
-	if in.MaxTokens > 4096 {
-		in.MaxTokens = 4096
+	if in.MaxTokens > 32768 {
+		in.MaxTokens = 32768
 	}
 	var adm *usage.Admission
 	if p != nil && p.Kind == "key" && a.d.Meter != nil {
@@ -231,15 +260,23 @@ func (a *API) promptModel(w http.ResponseWriter, r *http.Request, p *auth.Princi
 			adm.Done(usage.Units{usage.UnitRequests: 1}, 0)
 		}
 	}()
+	sampling := promptSampling{
+		MaxTokens:   in.MaxTokens,
+		Temperature: in.Temperature,
+		TopP:        in.TopP,
+		MinP:        in.MinP,
+		Seed:        in.Seed,
+		Stop:        in.Stop,
+	}
 	msgs := buildPromptMessages(in.System, in.Prompt, in.Messages)
 	ctx, cancel := context.WithTimeout(r.Context(), loadTimeout)
 	defer cancel()
 	if in.Stream {
-		a.streamPrompt(ctx, w, modelID, msgs, in.MaxTokens, in.Temperature, finishUsage)
+		a.streamPrompt(ctx, w, modelID, msgs, sampling, finishUsage)
 		return
 	}
 	extendWrite(w, loadTimeout)
-	res, err := a.runPrompt(ctx, modelID, msgs, in.MaxTokens, in.Temperature)
+	res, err := a.runPrompt(ctx, modelID, msgs, sampling)
 	if err != nil {
 		a.writePromptErr(w, err)
 		return
@@ -265,7 +302,7 @@ func writeSSE(w http.ResponseWriter, fl http.Flusher, event string, payload any)
 	}
 }
 
-func (a *API) streamPrompt(ctx context.Context, w http.ResponseWriter, modelID string, msgs []promptMessage, maxTokens int, temperature *float64, finishUsage func(in, out int64)) {
+func (a *API) streamPrompt(ctx context.Context, w http.ResponseWriter, modelID string, msgs []promptMessage, sampling promptSampling, finishUsage func(in, out int64)) {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -294,13 +331,11 @@ func (a *API) streamPrompt(ctx context.Context, w http.ResponseWriter, modelID s
 	body := map[string]any{
 		"model":          modelID,
 		"messages":       msgs,
-		"max_tokens":     maxTokens,
+		"max_tokens":     sampling.MaxTokens,
 		"stream":         true,
 		"stream_options": map[string]any{"include_usage": true},
 	}
-	if temperature != nil {
-		body["temperature"] = *temperature
-	}
+	sampling.applyTo(body)
 	b, _ := json.Marshal(body)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(x.Port)+"/v1/chat/completions", bytes.NewReader(b))
 	if err != nil {

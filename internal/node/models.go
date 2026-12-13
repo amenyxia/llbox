@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -54,10 +55,67 @@ func (n *Node) paramsCatalog(ctx context.Context, installID string) (*params.Cat
 	// installed or updated) that the curated list doesn't cover come after
 	// it as advanced ones, so a new upstream flag still shows up.
 	found := n.installer.DiscoveredParams(ctx, installID)
+	var cat *params.Catalog
 	if len(found) == 0 {
-		return curated, nil
+		cat = curated
+	} else {
+		cat = params.Merge(curated, found)
 	}
-	return params.Merge(curated, found), nil
+	custom, err := n.CustomParams(ctx, installID)
+	if err != nil {
+		return nil, err
+	}
+	if len(custom) == 0 {
+		return cat, nil
+	}
+	return params.ApplyCustom(cat, custom), nil
+}
+
+const paramSchemaPrefix = "param_schema:"
+
+// CustomParams reads the per-install custom parameter schema overrides from
+// SQLite settings under "param_schema:<installID>".
+func (n *Node) CustomParams(ctx context.Context, installID string) ([]params.CustomParam, error) {
+	if n == nil || n.db == nil || installID == "" {
+		return nil, nil
+	}
+	raw, err := n.db.Setting(ctx, paramSchemaPrefix+installID)
+	if err != nil {
+		return nil, err
+	}
+	if raw == "" {
+		return nil, nil
+	}
+	var out []params.CustomParam
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// SetCustomParams persists per-install custom parameter schema overrides in
+// SQLite settings under "param_schema:<installID>". An empty slice deletes
+// the stored setting.
+func (n *Node) SetCustomParams(ctx context.Context, installID string, overrides []params.CustomParam) error {
+	if n == nil || n.db == nil {
+		return nil
+	}
+	if installID == "" {
+		return errors.New("install id is required")
+	}
+	if len(overrides) == 0 {
+		return n.db.SetSetting(ctx, paramSchemaPrefix+installID, "")
+	}
+	for _, o := range overrides {
+		if strings.TrimSpace(o.Key) == "" {
+			return errors.New("custom param key is required")
+		}
+	}
+	raw, err := json.Marshal(overrides)
+	if err != nil {
+		return err
+	}
+	return n.db.SetSetting(ctx, paramSchemaPrefix+installID, string(raw))
 }
 
 // hfToken reads the Hugging Face token for metadata requests.

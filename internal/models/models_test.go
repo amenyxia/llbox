@@ -129,19 +129,57 @@ func TestDefaultFamily(t *testing.T) {
 func TestLayersAndProfiles(t *testing.T) {
 	ctx := context.Background()
 	s := newStore(t)
-	for _, sc := range []string{"", "bogus", "install:", "family:x", "profile:"} {
+	for _, sc := range []string{"", "bogus", "install:", "family:x", "family:x/", "family:/x", "tag:", "tag:x", "tag:x/", "tag:/x", "profile:"} {
 		if err := s.SetLayer(ctx, sc, map[string]string{"a": "1"}); err == nil {
 			t.Errorf("scope %q accepted", sc)
 		}
+		if err := s.DeleteLayer(ctx, sc); err == nil {
+			t.Errorf("DeleteLayer(%q) accepted", sc)
+		}
+	}
+	if layers, err := s.ListLayers(ctx, ""); err != nil || len(layers) != 0 || layers == nil {
+		t.Fatalf("empty ListLayers = %v, %v", layers, err)
 	}
 	if p, err := s.GetLayer(ctx, "install:x"); err != nil || len(p) != 0 || p == nil {
 		t.Fatalf("unset layer = %v, %v", p, err)
 	}
+	if p, err := s.GetLayer(ctx, TagScope("x", "vision")); err != nil || len(p) != 0 || p == nil {
+		t.Fatalf("unset tag layer = %v, %v", p, err)
+	}
 	s.SetLayer(ctx, "profile:fast", map[string]string{"a": "1"})
 	s.SetLayer(ctx, "profile:big", map[string]string{"a": "2"})
 	s.SetLayer(ctx, "install:x", map[string]string{"a": "2"})
+	s.SetLayer(ctx, TagScope("x_1", "vision"), map[string]string{"c": "3"})
+	s.SetLayer(ctx, TagScope("xX1", "vision"), map[string]string{"c": "4"})
+	s.SetLayer(ctx, TagScope("x_1", "alpha"), map[string]string{"c": "5"})
 	if ps, _ := s.Profiles(ctx); !reflect.DeepEqual(ps, []string{"big", "fast"}) {
 		t.Fatalf("profiles = %v", ps)
+	}
+	// ListLayers with prefix should match exact prefix (not treat "_" as wildcard) and order by scope.
+	tagLayers, err := s.ListLayers(ctx, TagScope("x_1", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTagLayers := []Layer{
+		{Scope: "tag:x_1/alpha", Params: map[string]string{"c": "5"}},
+		{Scope: "tag:x_1/vision", Params: map[string]string{"c": "3"}},
+	}
+	if !reflect.DeepEqual(tagLayers, wantTagLayers) {
+		t.Fatalf("ListLayers(tag:x_1/) = %+v, want %+v", tagLayers, wantTagLayers)
+	}
+	allLayers, err := s.ListLayers(ctx, "")
+	if err != nil || len(allLayers) != 6 {
+		t.Fatalf("ListLayers(\"\") = %+v, %v", allLayers, err)
+	}
+	if err := s.DeleteLayer(ctx, TagScope("x_1", "alpha")); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := s.GetLayer(ctx, TagScope("x_1", "alpha")); err != nil || len(p) != 0 {
+		t.Fatalf("deleted tag layer still present: %v, %v", p, err)
+	}
+	// Deleting an already-absent valid scope is a no-op.
+	if err := s.DeleteLayer(ctx, TagScope("x_1", "alpha")); err != nil {
+		t.Fatalf("idempotent DeleteLayer err = %v", err)
 	}
 	s.SetLayer(ctx, "profile:big", nil)
 	if ps, _ := s.Profiles(ctx); !reflect.DeepEqual(ps, []string{"fast"}) {
@@ -521,5 +559,154 @@ temp = 0.6
 	}
 	if !strings.Contains(string(exported), "env.CUDA_VISIBLE_DEVICES = 0,1") {
 		t.Fatalf("exported missing env var:\n%s", exported)
+	}
+}
+
+func TestResolveTagPrecedence(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	m, err := s.Create(ctx, Model{
+		ID:        "Qwen-Tagged",
+		InstallID: "ll",
+		Tags:      []string{"vision", "reasoning"},
+		Params:    map[string]string{"model-only": "1", "temp": "0.9", "c": "16384"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetLayer(ctx, InstallScope("ll"), map[string]string{"temp": "0.1", "top-p": "0.5", "threads": "4", "c": "2048"})
+	s.SetLayer(ctx, FamilyScope("ll", "Qwen"), map[string]string{"temp": "0.2", "top-p": "0.6", "top-k": "20"})
+	s.SetLayer(ctx, TagScope("ll", "vision"), map[string]string{"temp": "0.3", "top-p": "0.7", "image-max-tokens": "1120"})
+	s.SetLayer(ctx, TagScope("ll", "reasoning"), map[string]string{"temp": "0.4", "image-max-tokens": "2048"})
+	s.SetLayer(ctx, TagScope("ll", "unused"), map[string]string{"threads": "99"})
+	s.SetLayer(ctx, ProfileScope("fast"), map[string]string{"c": "32768", "batch-size": "512"})
+	s.SetActiveProfile(ctx, "ll", "fast")
+
+	eff, err := s.Resolve(ctx, m, testAliases, "", map[string]string{"batch-size": "1024"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byKey := map[string]Effective{}
+	for _, e := range eff {
+		byKey[e.Key] = e
+	}
+	// install < family < tag:vision < tag:reasoning < model < profile:fast < request
+	if e := byKey["threads"]; e.Value != "4" || e.Source != "install" || len(e.Overridden) != 0 {
+		t.Fatalf("threads = %+v", e)
+	}
+	if e := byKey["top-k"]; e.Value != "20" || e.Source != "family" || len(e.Overridden) != 0 {
+		t.Fatalf("top-k = %+v", e)
+	}
+	if e := byKey["top-p"]; e.Value != "0.7" || e.Source != "tag:vision" || !reflect.DeepEqual(e.Overridden, []string{"install", "family"}) {
+		t.Fatalf("top-p = %+v", e)
+	}
+	if e := byKey["image-max-tokens"]; e.Value != "2048" || e.Source != "tag:reasoning" || !reflect.DeepEqual(e.Overridden, []string{"tag:vision"}) {
+		t.Fatalf("image-max-tokens = %+v", e)
+	}
+	if e := byKey["temp"]; e.Value != "0.9" || e.Source != "model" || !reflect.DeepEqual(e.Overridden, []string{"install", "family", "tag:vision", "tag:reasoning"}) {
+		t.Fatalf("temp = %+v", e)
+	}
+	if e := byKey["ctx-size"]; e.Value != "32768" || e.Source != "profile:fast" || !reflect.DeepEqual(e.Overridden, []string{"install", "model"}) {
+		t.Fatalf("ctx-size = %+v", e)
+	}
+	if e := byKey["batch-size"]; e.Value != "1024" || e.Source != "request" || !reflect.DeepEqual(e.Overridden, []string{"profile:fast"}) {
+		t.Fatalf("batch-size = %+v", e)
+	}
+}
+
+func TestTagINIImportExport(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	ini := `[*]
+flash-attn = true
+
+[family.Qwen]
+top-p = 0.95
+
+[tag.zeta]
+c = 4096
+keep = yes
+
+[tag.alpha]
+temp = 0.3
+
+[tag.]
+bad = 1
+
+[Qwen-1]
+model = qwen.gguf
+`
+	ids, probs := CheckINIProblems([]byte(ini))
+	if !reflect.DeepEqual(ids, []string{"Qwen-1"}) {
+		t.Fatalf("CheckINIProblems ids = %v", ids)
+	}
+	if len(probs) != 1 || !strings.Contains(probs[0].Message, "[tag.]") {
+		t.Fatalf("CheckINIProblems probs = %+v", probs)
+	}
+	checkIDs, checkWarns := CheckINI([]byte("[tag.alpha]\ntemp = 0.3\n[Qwen-1]\nmodel = qwen.gguf\n"))
+	if !reflect.DeepEqual(checkIDs, []string{"Qwen-1"}) || len(checkWarns) != 0 {
+		t.Fatalf("CheckINI = %v, %v", checkIDs, checkWarns)
+	}
+
+	res, err := s.ImportINI(ctx, "ll", []byte(ini), testAliases, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Created) != 1 || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "invalid tag name") {
+		t.Fatalf("ImportINI res = %+v", res)
+	}
+	gotZeta, err := s.GetLayer(ctx, TagScope("ll", "zeta"))
+	if err != nil || gotZeta["ctx-size"] != "4096" || gotZeta["keep"] != "yes" {
+		t.Fatalf("zeta layer = %v, %v", gotZeta, err)
+	}
+	gotAlpha, err := s.GetLayer(ctx, TagScope("ll", "alpha"))
+	if err != nil || gotAlpha["temp"] != "0.3" {
+		t.Fatalf("alpha layer = %v, %v", gotAlpha, err)
+	}
+
+	// Merge when replace=false keeps existing tag keys and adds new ones; replace=true replaces wholesale.
+	_, err = s.ImportINI(ctx, "ll", []byte("[tag.zeta]\nc = 8192\nextra = 1\n"), testAliases, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotZeta, _ = s.GetLayer(ctx, TagScope("ll", "zeta"))
+	if gotZeta["ctx-size"] != "4096" || gotZeta["extra"] != "1" {
+		t.Fatalf("merged zeta = %v", gotZeta)
+	}
+	_, err = s.ImportINI(ctx, "ll", []byte("[tag.zeta]\nc = 8192\n"), testAliases, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotZeta, _ = s.GetLayer(ctx, TagScope("ll", "zeta"))
+	if !reflect.DeepEqual(gotZeta, map[string]string{"ctx-size": "8192"}) {
+		t.Fatalf("replaced zeta = %v", gotZeta)
+	}
+
+	exported, err := s.ExportINI(ctx, "ll", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(exported)
+	iStar := strings.Index(text, "[*]")
+	iFam := strings.Index(text, "[family.Qwen]")
+	iTagA := strings.Index(text, "[tag.alpha]")
+	iTagZ := strings.Index(text, "[tag.zeta]")
+	iModel := strings.Index(text, "[Qwen-1]")
+	if !(0 == iStar && iStar < iFam && iFam < iTagA && iTagA < iTagZ && iTagZ < iModel) {
+		t.Fatalf("section order wrong:\n%s", text)
+	}
+
+	// Round-trip into a fresh store.
+	s2 := newStore(t)
+	res2, err := s2.ImportINI(ctx, "ll", exported, nil, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res2.Warnings) != 0 || !reflect.DeepEqual(res2.Created, []string{"Qwen-1"}) {
+		t.Fatalf("round-trip res = %+v", res2)
+	}
+	exported2, _ := s2.ExportINI(ctx, "ll", nil)
+	if string(exported2) != text {
+		t.Fatalf("round-trip mismatch:\n--- 1\n%s\n--- 2\n%s", text, exported2)
 	}
 }

@@ -78,7 +78,7 @@ type cpuJiffies struct {
 	total uint64
 }
 
-const telemetryHistoryCap = 300 // ~15 minutes at 3s sampling
+const telemetryHistoryCap = 100 // ~5 minutes at 3s sampling
 
 // TelemetrySampler samples live host telemetry with a short TTL cache so
 // dashboard polling never hammers nvidia-smi or /proc.

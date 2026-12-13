@@ -1,5 +1,5 @@
 // Package models stores structured model definitions, layered parameter sets
-// (install, family, model, profile) and active profiles, and converts them
+// (install, family, tag, model, profile) and active profiles, and converts them
 // to and from llama.cpp style models.ini files (DESIGN.md section 4).
 package models
 
@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/amenyxia/llbox/internal/store"
 )
@@ -367,7 +368,7 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 }
 
 // RemoveInstall cleans up after an install that is being removed: its
-// settings layers (install and family), its active profile and its models go
+// settings layers (install, family and tag), its active profile and its models go
 // with it when deleteModels is set; otherwise the models are kept, and so
 // are the layers and profile they inherit from, so putting the engine back
 // restores them. It returns how many models were deleted.
@@ -389,7 +390,9 @@ func (s *Store) RemoveInstall(ctx context.Context, installID string, deleteModel
 		}
 		// Prefix tests by substring, not LIKE: ids may contain "_", which LIKE reads as a wildcard.
 		fam := FamilyScope(installID, "")
-		_, err = q.ExecContext(ctx, `DELETE FROM param_layers WHERE scope = ? OR substr(scope, 1, ?) = ?`, InstallScope(installID), len(fam), fam)
+		tag := TagScope(installID, "")
+		_, err = q.ExecContext(ctx, `DELETE FROM param_layers WHERE scope = ? OR substr(scope, 1, ?) = ? OR substr(scope, 1, ?) = ?`,
+			InstallScope(installID), utf8.RuneCountInString(fam), fam, utf8.RuneCountInString(tag), tag)
 		return err
 	})
 	return n, err
@@ -399,9 +402,9 @@ func (s *Store) RemoveInstall(ctx context.Context, installID string, deleteModel
 
 // Layer is a named set of parameters at one scope.
 type Layer struct {
-	Scope  string
-	Name   string
-	Params map[string]string
+	Scope  string            `json:"scope"`
+	Name   string            `json:"name,omitempty"`
+	Params map[string]string `json:"params"`
 }
 
 // InstallScope names the node-global layer of one install.
@@ -410,19 +413,25 @@ func InstallScope(installID string) string { return "install:" + installID }
 // FamilyScope names the family layer of one install.
 func FamilyScope(installID, family string) string { return "family:" + installID + "/" + family }
 
+// TagScope names a tag layer of one install.
+func TagScope(installID, tag string) string { return "tag:" + installID + "/" + tag }
+
 // ProfileScope names a profile layer.
 func ProfileScope(name string) string { return "profile:" + name }
 
 func validScope(scope string) error {
-	for _, p := range []string{"install:", "family:", "profile:"} {
+	for _, p := range []string{"install:", "family:", "tag:", "profile:"} {
 		if strings.HasPrefix(scope, p) && len(scope) > len(p) {
-			if p == "family:" && !strings.Contains(scope, "/") {
-				break
+			if p == "family:" || p == "tag:" {
+				a, b, ok := strings.Cut(strings.TrimPrefix(scope, p), "/")
+				if !ok || a == "" || b == "" {
+					break
+				}
 			}
 			return nil
 		}
 	}
-	return &ValidationError{"scope", fmt.Sprintf("invalid scope %q (want install:<id>, family:<install>/<family> or profile:<name>)", scope)}
+	return &ValidationError{"scope", fmt.Sprintf("invalid scope %q (want install:<id>, family:<install>/<family>, tag:<install>/<tag> or profile:<name>)", scope)}
 }
 
 func getLayer(ctx context.Context, q execer, scope string) (map[string]string, error) {
@@ -469,6 +478,44 @@ func (s *Store) SetLayer(ctx context.Context, scope string, p map[string]string)
 		return err
 	}
 	return setLayer(ctx, s.db, scope, p)
+}
+
+// ListLayers returns all stored parameter layers ordered by scope. When
+// prefix is non-empty, only layers whose scope starts with prefix are returned.
+func (s *Store) ListLayers(ctx context.Context, prefix string) ([]Layer, error) {
+	query := `SELECT scope, params FROM param_layers`
+	var args []any
+	if prefix != "" {
+		query += ` WHERE substr(scope, 1, ?) = ?`
+		args = append(args, utf8.RuneCountInString(prefix), prefix)
+	}
+	rows, err := s.db.QueryContext(ctx, query+` ORDER BY scope`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Layer{}
+	for rows.Next() {
+		var sc, js string
+		if err := rows.Scan(&sc, &js); err != nil {
+			return nil, err
+		}
+		p := map[string]string{}
+		if err := json.Unmarshal([]byte(js), &p); err != nil {
+			return nil, fmt.Errorf("layer %s: corrupt stored JSON: %w", sc, err)
+		}
+		out = append(out, Layer{Scope: sc, Params: p})
+	}
+	return out, rows.Err()
+}
+
+// DeleteLayer validates scope and deletes its layer from param_layers.
+func (s *Store) DeleteLayer(ctx context.Context, scope string) error {
+	if err := validScope(scope); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM param_layers WHERE scope = ?`, scope)
+	return err
 }
 
 // Profiles lists the names of profiles that have a stored layer, sorted.

@@ -78,8 +78,10 @@ type Deps struct {
 	ClearModelMemory    func(ctx context.Context) error
 	// Params returns an install's parameter catalog (nil when its recipe
 	// has none).
-	Params  func(ctx context.Context, installID string) (*params.Catalog, error)
-	Secrets *secrets.Store
+	Params          func(ctx context.Context, installID string) (*params.Catalog, error)
+	CustomParams    func(ctx context.Context, installID string) ([]params.CustomParam, error)
+	SetCustomParams func(ctx context.Context, installID string, overrides []params.CustomParam) error
+	Secrets         *secrets.Store
 	HF      *hf.Client
 
 	// Phase 4: scheduling. Optional; without it starts go straight to the engine.
