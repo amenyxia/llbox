@@ -18,8 +18,8 @@ export function ComputerCostRow({ id, name }: { id: string; name: string }) {
   const rate = busyRate(h);
   return (
     <div className="mt-3 border-t border-line pt-3 text-[13px]">
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex w-full items-center gap-2 text-left">
-        <ChevronDown className={cn("size-4 text-muted transition-transform", !open && "-rotate-90")} />
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex w-full flex-wrap items-center gap-2 text-left">
+        <ChevronDown className={cn("size-4 shrink-0 text-muted transition-transform", !open && "-rotate-90")} />
         <span className="font-medium">Hourly cost</span>
         <span className="text-muted">{rate > 0 ? `≈ ${money(rate, pricing.data.currency)} per hour of work` : "not set"}</span>
       </button>

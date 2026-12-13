@@ -228,7 +228,7 @@ function LiveIniEditor() {
       <IniEditorShell
         headerLeft={
           <>
-            <div className="w-56">
+            <div className="w-full sm:w-56">
               <Select
                 aria-label="Engine"
                 value={effectiveInstall}
@@ -371,7 +371,7 @@ function IniEditorShell({
   return (
     <Card variant="panel" className="overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-raised/45 px-4 py-3">
-        <div className="flex flex-wrap items-center gap-3">{headerLeft}</div>
+        <div className="flex w-full flex-wrap items-center gap-3 sm:w-auto">{headerLeft}</div>
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" variant="outline" loading={isFetching} onClick={onRefresh}>
             <RefreshCw /> Refresh

@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent } from "react";
+import { useEffect, useState, type PointerEvent } from "react";
 import { ChevronDown, ChevronUp, Flame, Zap } from "lucide-react";
 import { getTarget } from "@/lib/api";
 import type { GPUTelemetry, Hardware, Instance, Loaded, ProcSample, Telemetry, TelemetryPoint } from "@/lib/types";
@@ -179,7 +179,7 @@ function Sparkline({
     return { x, y };
   });
 
-  const handleMouseMove = (e: MouseEvent<SVGSVGElement>) => {
+  const updateFromPointer = (e: PointerEvent<SVGSVGElement>) => {
     if (points.length === 0) return;
     const rect = e.currentTarget.getBoundingClientRect();
     if (rect.width <= 0) return;
@@ -201,9 +201,14 @@ function Sparkline({
       viewBox={`0 0 ${w} ${h}`}
       preserveAspectRatio="none"
       aria-hidden="true"
-      onMouseMove={handleMouseMove}
-      onMouseLeave={() => onHoverChange(null)}
-      className={cn("h-9 w-full cursor-crosshair overflow-visible", colorClass)}
+      onPointerDown={updateFromPointer}
+      onPointerMove={updateFromPointer}
+      onPointerUp={(e) => {
+        if (e.pointerType !== "mouse") onHoverChange(null);
+      }}
+      onPointerCancel={() => onHoverChange(null)}
+      onPointerLeave={() => onHoverChange(null)}
+      className={cn("h-9 w-full cursor-crosshair touch-pan-y overflow-visible", colorClass)}
     >
       <line
         x1={0}
@@ -524,7 +529,7 @@ export function TelemetryStrip({
               type="button"
               onClick={() => setShowProcs((v) => !v)}
               aria-expanded={showProcs}
-              className="inline-flex items-center gap-1 rounded-[3px] px-1.5 py-0.5 text-[12px] font-medium text-muted transition-colors hover:bg-raised hover:text-fg"
+              className="inline-flex min-h-8 items-center gap-1 rounded-[3px] px-2 py-1 text-[12px] font-medium text-muted transition-colors hover:bg-raised hover:text-fg"
             >
               Top processes
               {showProcs ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}

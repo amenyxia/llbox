@@ -184,7 +184,14 @@ function EngineRow({ install, instances, mounts }: { install: Install; instances
               {install.name}
             </Link>
             <InstallStatus status={install.status} />
-            {install.update_available ? <Badge tone="accent">{install.update_from === "library" ? "Your recipe was edited" : install.update_from === "catalog" ? "Newer recipe in the catalog" : "Update available"}{install.latest_version ? ` (v${install.latest_version})` : ""}</Badge> : null}
+            {install.update_available ? (
+              <Badge tone="accent" className="max-w-full">
+                <span className="truncate">
+                  {install.update_from === "library" ? "Your recipe was edited" : install.update_from === "catalog" ? "Newer recipe in the catalog" : "Update available"}
+                  {install.latest_version ? ` (v${install.latest_version})` : ""}
+                </span>
+              </Badge>
+            ) : null}
           </div>
           <p className="mt-0.5 text-[13px] text-muted">
             {install.recipe_id} · v{install.recipe_version}

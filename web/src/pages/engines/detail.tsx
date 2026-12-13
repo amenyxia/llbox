@@ -67,7 +67,14 @@ export function EngineDetailPage({ id }: { id: string }) {
             <h1 className="text-xl font-semibold tracking-tight">{i.name}</h1>
             <InstallStatus status={i.status} />
             <Badge>{i.kind === "service" ? "Service" : "Runner"}</Badge>
-            {i.update_available ? <Badge tone="accent">{i.update_from === "library" ? "Your recipe was edited" : i.update_from === "catalog" ? "Newer recipe in the catalog" : "Update available"}{i.latest_version ? ` (v${i.latest_version})` : ""}</Badge> : null}
+            {i.update_available ? (
+              <Badge tone="accent" className="max-w-full">
+                <span className="truncate">
+                  {i.update_from === "library" ? "Your recipe was edited" : i.update_from === "catalog" ? "Newer recipe in the catalog" : "Update available"}
+                  {i.latest_version ? ` (v${i.latest_version})` : ""}
+                </span>
+              </Badge>
+            ) : null}
           </div>
           <p className="mt-1 text-[13px] text-muted">
             {i.recipe_id} · version {i.recipe_version} · installed {timeAgo(i.created_at)}

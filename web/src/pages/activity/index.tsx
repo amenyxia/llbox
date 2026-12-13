@@ -114,7 +114,7 @@ function SystemLogPanel() {
             : `Latest ${lines} lines from the daemon log.`
         }
         actions={
-          <div className="flex flex-wrap items-center justify-end gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5 sm:justify-end">
             <div className="mr-1 flex items-center gap-2">
               <Switch
                 id="activity-logs-autorefresh"

@@ -205,11 +205,11 @@ function ComputerSection({ computer, all, pricing, estimates, can }: { computer:
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-[13px] font-medium">Model prices</div>
             {can && others.length ? (
-              <div className="flex items-center gap-2">
-                <Copy className="size-4 text-muted" />
+              <div className="flex w-full items-center gap-2 sm:w-auto">
+                <Copy className="size-4 shrink-0 text-muted" />
                 <Select
                   aria-label={`Copy prices to ${computer.name} from another computer`}
-                  className="h-8 w-56"
+                  className="h-8 w-full sm:w-56"
                   value=""
                   placeholder="Copy prices from…"
                   onChange={copyFrom}
@@ -222,8 +222,15 @@ function ComputerSection({ computer, all, pricing, estimates, can }: { computer:
             const e = estFor(r.pattern);
             return (
               <div key={i} className="space-y-3 rounded-[3px] border border-line p-3">
-                <div className="flex items-center gap-2">
-                  <Input aria-label="Model pattern" disabled={!can} value={r.pattern} onChange={(ev) => upd(i, (x) => ({ ...x, pattern: ev.target.value }))} placeholder="Model name or pattern, e.g. qwen* or *" />
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    aria-label="Model pattern"
+                    disabled={!can}
+                    value={r.pattern}
+                    onChange={(ev) => upd(i, (x) => ({ ...x, pattern: ev.target.value }))}
+                    placeholder="Model name or pattern, e.g. qwen* or *"
+                    className="min-w-0 flex-1 basis-44"
+                  />
                   {can ? (
                     <>
                       <Button size="sm" variant="outline" disabled={!e || e.per_million_out === undefined && e.per_million_in === undefined} title={e ? undefined : "Type an exact model name that has run on this computer to get an estimate"} onClick={() => e && useEstimate(i, e)}>

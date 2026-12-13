@@ -82,7 +82,7 @@ export function ClusterStrip({ localLoadedCount }: { localLoadedCount?: number }
           {onlineCount}/{nodes.length} online
         </span>
       </div>
-      <div className="flex flex-wrap items-stretch gap-1.5">
+      <div className="flex flex-nowrap items-stretch gap-1.5 overflow-x-auto sm:flex-wrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {nodes.map((node) => {
           const active = activeTarget === node.target;
           return (
@@ -98,7 +98,7 @@ export function ClusterStrip({ localLoadedCount }: { localLoadedCount?: number }
                   : `${node.name} is offline`
               }
               className={cn(
-                "flex min-w-0 items-center gap-2 rounded-t-[3px] border-b-2 px-3 py-2 text-left transition-colors",
+                "flex min-w-0 shrink-0 items-center gap-2 whitespace-nowrap rounded-t-[3px] border-b-2 px-3 py-2 text-left transition-colors",
                 active
                   ? "border-accent bg-raised/60 text-fg"
                   : node.online

@@ -60,7 +60,7 @@ export const NAV: { section?: string; items: NavItem[] }[] = [
 
 const navItemClass = (active: boolean) =>
   cn(
-    "flex h-8 items-center gap-2.5 rounded-r-[3px] rounded-l-none border-l-2 px-2.5 text-[13.5px] font-medium transition-colors [&_svg]:size-4",
+    "flex h-10 lg:h-8 items-center gap-2.5 rounded-r-[3px] rounded-l-none border-l-2 px-2.5 text-[13.5px] font-medium transition-colors [&_svg]:size-4",
     active
       ? "border-accent bg-raised/70 text-fg"
       : "border-transparent text-muted hover:bg-raised/50 hover:text-fg",
@@ -137,7 +137,7 @@ function SidebarFooter({ onNavigate }: { onNavigate?: () => void }) {
   const docsActive = path === "/docs" || path.startsWith("/docs/");
 
   return (
-    <div className="flex flex-col gap-2.5 border-t border-line px-3 py-3">
+    <div className="flex flex-col gap-2.5 border-t border-line px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
       <Link
         to="/docs/$topic"
         params={{ topic }}
@@ -154,7 +154,7 @@ function SidebarFooter({ onNavigate }: { onNavigate?: () => void }) {
         ) : null}
       </Link>
 
-      <div className="flex items-center justify-between gap-2 px-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
         <div role="group" aria-label="Theme mode" className="inline-flex items-center rounded-[3px] border border-line bg-surface p-0.5">
           {THEME_MODES.map((m) => {
             const on = theme === m.id;
@@ -166,7 +166,7 @@ function SidebarFooter({ onNavigate }: { onNavigate?: () => void }) {
                   aria-label={m.label}
                   aria-pressed={on}
                   className={cn(
-                    "grid size-6 place-items-center rounded-[2px] transition-colors",
+                    "grid size-8 lg:size-6 place-items-center rounded-[2px] transition-colors",
                     on ? "bg-raised text-fg" : "text-muted hover:text-fg",
                   )}
                 >
@@ -177,7 +177,7 @@ function SidebarFooter({ onNavigate }: { onNavigate?: () => void }) {
           })}
         </div>
 
-        <div role="group" aria-label="Accent color" className="flex items-center gap-1.5">
+        <div role="group" aria-label="Accent color" className="flex items-center">
           {ACCENTS.map((a) => {
             const on = accent === a.id;
             return (
@@ -187,12 +187,16 @@ function SidebarFooter({ onNavigate }: { onNavigate?: () => void }) {
                   onClick={() => setAccent(a.id)}
                   aria-label={`Accent: ${a.label}`}
                   aria-pressed={on}
-                  style={{ backgroundColor: a.swatch }}
-                  className={cn(
-                    "size-3.5 rounded-full transition-transform hover:scale-110",
-                    on ? "scale-110 ring-2 ring-fg ring-offset-2 ring-offset-bg" : "opacity-85 hover:opacity-100",
-                  )}
-                />
+                  className="group grid size-7 lg:size-5 place-items-center rounded-full"
+                >
+                  <span
+                    style={{ backgroundColor: a.swatch }}
+                    className={cn(
+                      "size-3.5 rounded-full transition-transform group-hover:scale-110",
+                      on ? "scale-110 ring-2 ring-fg ring-offset-2 ring-offset-bg" : "opacity-85 group-hover:opacity-100",
+                    )}
+                  />
+                </button>
               </Tooltip>
             );
           })}
@@ -246,7 +250,7 @@ function LoadedPill() {
         </button>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content align="end" sideOffset={8} className="z-50 w-80 rounded-[4px] border border-line bg-surface p-2 shadow-pop data-[state=open]:animate-in">
+        <Popover.Content align="end" sideOffset={8} collisionPadding={8} className="z-50 w-[min(20rem,calc(100vw-1rem))] max-h-[min(70dvh,28rem)] overflow-y-auto rounded-[4px] border border-line bg-surface p-2 shadow-pop data-[state=open]:animate-in">
           <div className="mb-1 border-b border-line px-2 pt-1 pb-2 text-xs font-medium text-muted">Running now</div>
           {live.length === 0 ? (
             <p className="px-2 pt-1 pb-2 text-[13px] text-muted">Nothing is loaded. Models load on demand when requested.</p>
@@ -305,7 +309,7 @@ function TaskIndicator() {
         </Button>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content align="end" sideOffset={8} className="z-50 w-80 rounded-[4px] border border-line bg-surface p-2 shadow-pop data-[state=open]:animate-in">
+        <Popover.Content align="end" sideOffset={8} collisionPadding={8} className="z-50 w-[min(20rem,calc(100vw-1rem))] max-h-[min(70dvh,28rem)] overflow-y-auto rounded-[4px] border border-line bg-surface p-2 shadow-pop data-[state=open]:animate-in">
           <div className="mb-1 flex items-center justify-between border-b border-line px-2 pt-1 pb-2">
             <span className="text-xs font-medium text-muted">Background tasks</span>
             <Link to="/activity" onClick={() => setOpen(false)} className="text-xs font-medium text-accent hover:underline">
@@ -449,7 +453,7 @@ function ShellFrame({ node }: { node: string }) {
           <Dialog.Overlay className="fixed inset-0 z-40 bg-black/45 lg:hidden" />
           <Dialog.Content
             aria-label="Navigation menu"
-            className="fixed inset-y-0 left-0 z-50 flex w-72 flex-col border-r border-line bg-bg shadow-pop focus:outline-none data-[state=open]:animate-in lg:hidden"
+            className="fixed inset-y-0 left-0 z-50 flex w-72 max-w-[85vw] flex-col border-r border-line bg-bg shadow-pop focus:outline-none data-[state=open]:animate-in lg:hidden"
           >
             <Dialog.Title className="sr-only">Navigation menu</Dialog.Title>
             <Dialog.Description className="sr-only">Navigate between sections of llbox</Dialog.Description>
@@ -470,7 +474,7 @@ function ShellFrame({ node }: { node: string }) {
       </Dialog.Root>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-13 items-center gap-2 border-b border-line bg-bg px-4">
+        <header className="sticky top-0 z-30 flex h-13 items-center gap-1.5 sm:gap-2 border-b border-line bg-bg px-2.5 sm:px-4">
           <Button variant="ghost" size="icon" className="lg:hidden" onClick={() => setDrawer(true)} aria-label="Open menu">
             <MenuIcon />
           </Button>
@@ -478,23 +482,23 @@ function ShellFrame({ node }: { node: string }) {
             type="button"
             onClick={() => palette.setOpen(true)}
             aria-label="Search or jump to"
-            className="flex h-8 max-sm:shrink-0 items-center gap-2 rounded-[3px] border border-line bg-surface px-2.5 text-[13px] text-muted transition-colors hover:border-line-strong max-sm:w-8 max-sm:justify-center max-sm:px-0 sm:w-full sm:max-w-72"
+            className="flex h-8 max-sm:shrink-0 items-center gap-2 rounded-[3px] border border-line bg-surface px-2.5 text-[13px] text-muted transition-colors hover:border-line-strong max-sm:w-8 max-sm:justify-center max-sm:px-0 sm:min-w-0 sm:flex-1 sm:max-w-72"
           >
             <Search className="size-3.5 shrink-0" />
-            <span className="flex-1 text-left max-sm:hidden">Jump to model, engine, page…</span>
+            <span className="min-w-0 flex-1 truncate text-left max-sm:hidden">Jump to model, engine, page…</span>
             <span className="hidden gap-0.5 sm:flex">
               <Kbd>⌘</Kbd>
               <Kbd>K</Kbd>
             </span>
           </button>
-          <div className="ml-auto flex items-center gap-1.5">
+          <div className="ml-auto flex min-w-0 shrink items-center gap-1 sm:gap-1.5">
             <ComputerSwitcher />
             <LoadedPill />
             <TaskIndicator />
             <AccountMenu />
           </div>
         </header>
-        <main id="main" tabIndex={-1} className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 outline-none sm:px-6 lg:py-7">
+        <main id="main" tabIndex={-1} className="mx-auto w-full max-w-6xl flex-1 px-4 pt-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] outline-none sm:px-6 lg:pt-7">
           <Outlet />
         </main>
       </div>

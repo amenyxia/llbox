@@ -11,6 +11,7 @@ import { isLive, useInstances, useModels } from "@/lib/queries";
 import { cn, copyText, formatDuration, formatNumber } from "@/lib/utils";
 import { StatusDot } from "@/components/ui/badge";
 import { Button, buttonClass } from "@/components/ui/button";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Field, Input, Textarea } from "@/components/ui/input";
 import { Select, type Option } from "@/components/ui/select";
 import type { PromptResult } from "@/components/prompt-tester";
@@ -122,7 +123,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
         <button
           type="button"
           onClick={() => void handleCopy()}
-          className="inline-flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 font-mono text-[11px] text-muted transition-colors hover:bg-raised hover:text-fg"
+          className="inline-flex min-h-8 items-center gap-1 rounded-[2px] px-2 py-1 font-mono text-[11px] text-muted transition-colors hover:bg-raised hover:text-fg sm:min-h-0 sm:px-1.5 sm:py-0.5"
           aria-label="Copy code block"
         >
           {copied ? <Check className="size-3 text-ok" /> : <Copy className="size-3" />}
@@ -163,7 +164,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
       type="button"
       onClick={() => void onCopy()}
       aria-label={label}
-      className="inline-flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 font-mono text-[11px] text-faint transition-colors hover:bg-raised hover:text-fg"
+      className="inline-flex min-h-8 items-center gap-1 rounded-[2px] px-2 py-1 font-mono text-[11px] text-faint transition-colors hover:bg-raised hover:text-fg sm:min-h-0 sm:px-1.5 sm:py-0.5"
     >
       {copied ? <Check className="size-3 text-ok" /> : <Copy className="size-3" />}
       {copied ? "Copied" : "Copy"}
@@ -431,11 +432,25 @@ export function PlaygroundPage() {
   const [minP, setMinP] = useState(initialSaved.minP);
   const [seed, setSeed] = useState(initialSaved.seed);
   const [stop, setStop] = useState(initialSaved.stop);
-  const [showParams, setShowParams] = useState(rawOn);
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 1024 : true,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const update = () => setIsDesktop(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+
+  const [showParams, setShowParams] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 1024 && rawOn : false,
+  );
   const paramsTouchedRef = useRef(false);
   useEffect(() => {
     if (!paramsTouchedRef.current) {
-      setShowParams(rawOn);
+      setShowParams(typeof window !== "undefined" ? window.innerWidth >= 1024 && rawOn : false);
     }
   }, [rawOn]);
 
@@ -720,14 +735,194 @@ export function PlaygroundPage() {
     );
   }
 
+  const paramsFields = (
+    <div className="flex flex-col gap-4">
+      <Field label="System prompt" htmlFor="pg-system">
+        <Textarea
+          id="pg-system"
+          rows={4}
+          value={systemPrompt}
+          onChange={(e) => setSystemPrompt(e.target.value)}
+          placeholder="Optional instructions for the model…"
+          className="text-base sm:text-[13px]"
+        />
+      </Field>
+
+      <Field
+        label="Temperature"
+        htmlFor="pg-temperature"
+        aside={<span className="font-mono text-[11.5px] text-muted tabular">0.0 – 2.0</span>}
+      >
+        <Input
+          id="pg-temperature"
+          type="number"
+          min={0}
+          max={2}
+          step={0.1}
+          value={temperature}
+          onChange={(e) => setTemperature(e.target.value)}
+          onBlur={() => {
+            const n = Number(temperature);
+            setTemperature(Number.isFinite(n) ? clamp(n, 0, 2).toString() : DEFAULT_TEMPERATURE);
+          }}
+          className="font-mono text-base tabular sm:text-[13px]"
+        />
+      </Field>
+
+      <Field
+        label="Max tokens"
+        htmlFor="pg-max-tokens"
+        aside={<span className="font-mono text-[11.5px] text-muted tabular">64 – 32768</span>}
+      >
+        <Input
+          id="pg-max-tokens"
+          type="number"
+          min={64}
+          max={32768}
+          step={64}
+          value={maxTokens}
+          onChange={(e) => setMaxTokens(e.target.value)}
+          onBlur={() => {
+            const n = Number(maxTokens);
+            setMaxTokens(Number.isFinite(n) ? String(Math.round(clamp(n, 64, 32768))) : DEFAULT_MAX_TOKENS);
+          }}
+          className="font-mono text-base tabular sm:text-[13px]"
+        />
+      </Field>
+
+      {rawOn ? (
+        <>
+          <Field
+            label="Top P"
+            htmlFor="pg-top-p"
+            aside={<span className="font-mono text-[11.5px] text-muted tabular">0.0 – 1.0</span>}
+          >
+            <Input
+              id="pg-top-p"
+              type="number"
+              min={0}
+              max={1}
+              step={0.05}
+              value={topP}
+              onChange={(e) => setTopP(e.target.value)}
+              onBlur={() => {
+                if (topP.trim() === "") {
+                  setTopP("");
+                  return;
+                }
+                const n = Number(topP);
+                setTopP(Number.isFinite(n) ? clamp(n, 0, 1).toString() : "");
+              }}
+              placeholder="Default"
+              className="font-mono text-base tabular sm:text-[13px]"
+            />
+          </Field>
+
+          <Field
+            label="Min P"
+            htmlFor="pg-min-p"
+            aside={<span className="font-mono text-[11.5px] text-muted tabular">0.0 – 1.0</span>}
+          >
+            <Input
+              id="pg-min-p"
+              type="number"
+              min={0}
+              max={1}
+              step={0.05}
+              value={minP}
+              onChange={(e) => setMinP(e.target.value)}
+              onBlur={() => {
+                if (minP.trim() === "") {
+                  setMinP("");
+                  return;
+                }
+                const n = Number(minP);
+                setMinP(Number.isFinite(n) ? clamp(n, 0, 1).toString() : "");
+              }}
+              placeholder="Default"
+              className="font-mono text-base tabular sm:text-[13px]"
+            />
+          </Field>
+
+          <Field
+            label="Seed"
+            htmlFor="pg-seed"
+            aside={<span className="font-mono text-[11.5px] text-muted">blank = random</span>}
+          >
+            <Input
+              id="pg-seed"
+              type="number"
+              step={1}
+              value={seed}
+              onChange={(e) => setSeed(e.target.value)}
+              onBlur={() => {
+                if (seed.trim() === "") {
+                  setSeed("");
+                  return;
+                }
+                const n = Number(seed);
+                setSeed(Number.isFinite(n) ? String(Math.trunc(n)) : "");
+              }}
+              placeholder="Random"
+              className="font-mono text-base tabular sm:text-[13px]"
+            />
+          </Field>
+
+          <Field
+            label="Stop sequences"
+            htmlFor="pg-stop"
+            aside={<span className="font-mono text-[11.5px] text-muted">comma-separated</span>}
+          >
+            <Input
+              id="pg-stop"
+              type="text"
+              value={stop}
+              onChange={(e) => setStop(e.target.value)}
+              placeholder="e.g. END, ###"
+              className="font-mono text-base sm:text-[13px]"
+            />
+          </Field>
+        </>
+      ) : null}
+
+      {turns.length === 0 ? (
+        <div className="space-y-2 border-t border-line pt-4">
+          <div className="font-mono text-[11px] font-medium uppercase tracking-wider text-faint">
+            Quick prompts
+          </div>
+          <div className="flex flex-col gap-1.5">
+            {STARTER_PROMPTS.map((preset) => (
+              <button
+                key={preset.label}
+                type="button"
+                disabled={!selected || streaming}
+                onClick={() => {
+                  setInput(preset.prompt);
+                  if (!isDesktop) setShowParams(false);
+                  composerRef.current?.focus();
+                }}
+                className={cn(
+                  buttonClass("outline", "sm"),
+                  "h-auto justify-start px-2.5 py-1.5 text-left text-[12px] font-normal whitespace-normal text-muted hover:text-fg",
+                )}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+
   return (
-    <div className="flex flex-col gap-6 lg:h-[calc(100dvh-7rem)] lg:min-h-[480px] lg:flex-row">
+    <div className="flex h-[calc(100dvh-6.25rem)] min-h-[420px] flex-col gap-6 lg:h-[calc(100dvh-7rem)] lg:min-h-[480px] lg:flex-row">
       {/* Main conversation area */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* Top bar */}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-line pb-3">
-          <div className="flex min-w-0 flex-wrap items-center gap-3">
-            <div className="w-60 sm:w-72">
+          <div className="flex w-full min-w-0 flex-wrap items-center gap-3 sm:w-auto">
+            <div className="w-full sm:w-72">
               <Select
                 aria-label="Model"
                 value={selected?.key}
@@ -875,7 +1070,7 @@ export function PlaygroundPage() {
                           <span className="font-mono text-[11px] font-medium uppercase tracking-wider text-faint">
                             User
                           </span>
-                          <div className="flex items-center gap-1">
+                          <div className="flex shrink-0 items-center gap-1">
                             {!isEditing && canLoad ? (
                               <button
                                 type="button"
@@ -885,7 +1080,7 @@ export function PlaygroundPage() {
                                   setEditingText(turn.content);
                                 }}
                                 aria-label="Edit user message"
-                                className="inline-flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 font-mono text-[11px] text-faint transition-colors hover:bg-raised hover:text-fg disabled:pointer-events-none disabled:opacity-50"
+                                className="inline-flex min-h-8 items-center gap-1 rounded-[2px] px-2 py-1 font-mono text-[11px] text-faint transition-colors hover:bg-raised hover:text-fg disabled:pointer-events-none disabled:opacity-50 sm:min-h-0 sm:px-1.5 sm:py-0.5"
                               >
                                 <Pencil className="size-3" />
                                 Edit
@@ -902,7 +1097,7 @@ export function PlaygroundPage() {
                               value={editingText}
                               onChange={(e) => setEditingText(e.target.value)}
                               autoFocus
-                              className="resize-y text-[13.5px]"
+                              className="resize-y text-base sm:text-[13.5px]"
                               onKeyDown={(e) => {
                                 if (e.key === "Escape") {
                                   e.preventDefault();
@@ -954,14 +1149,14 @@ export function PlaygroundPage() {
                               <span className="truncate font-mono text-[11px] text-faint">{turn.model}</span>
                             ) : null}
                           </div>
-                          <div className="flex items-center gap-1">
+                          <div className="flex shrink-0 items-center gap-1">
                             {!turn.streaming && hasPrecedingUser && canLoad ? (
                               <button
                                 type="button"
                                 disabled={streaming || !selected}
                                 onClick={() => void regenerateTurn(idx)}
                                 aria-label="Regenerate response"
-                                className="inline-flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 font-mono text-[11px] text-faint transition-colors hover:bg-raised hover:text-fg disabled:pointer-events-none disabled:opacity-50"
+                                className="inline-flex min-h-8 items-center gap-1 rounded-[2px] px-2 py-1 font-mono text-[11px] text-faint transition-colors hover:bg-raised hover:text-fg disabled:pointer-events-none disabled:opacity-50 sm:min-h-0 sm:px-1.5 sm:py-0.5"
                               >
                                 <RotateCcw className="size-3" />
                                 Regenerate
@@ -1034,7 +1229,7 @@ export function PlaygroundPage() {
               onChange={(e) => setInput(e.target.value)}
               disabled={!canLoad || choices.length === 0}
               placeholder={selected ? `Message ${selected.label}…` : "Select a model to start…"}
-              className="min-h-16 resize-y text-[13.5px]"
+              className="min-h-16 resize-y text-base sm:text-[13.5px]"
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
@@ -1061,9 +1256,9 @@ export function PlaygroundPage() {
             </div>
           </div>
           <div className="mt-1.5 flex items-center justify-between text-[11.5px] text-faint">
-            <span>Enter to send · Shift+Enter for newline</span>
+            <span className="hidden sm:inline">Enter to send · Shift+Enter for newline</span>
             {turns.length > 0 ? (
-              <span className="font-mono tabular">
+              <span className="ml-auto font-mono tabular sm:ml-0">
                 {Math.ceil(turns.length / 2)} {Math.ceil(turns.length / 2) === 1 ? "turn" : "turns"}
               </span>
             ) : null}
@@ -1071,195 +1266,29 @@ export function PlaygroundPage() {
         </div>
       </div>
 
-      {/* Collapsible Parameters rail */}
-      {showParams ? (
+      {/* Collapsible Parameters rail (desktop) */}
+      {showParams && isDesktop ? (
         <aside
           aria-label="Parameters"
-          className={cn(
-            "flex shrink-0 flex-col gap-4 border-line",
-            "border-t pt-4 lg:w-64 lg:overflow-y-auto lg:border-t-0 lg:border-l lg:pt-0 lg:pr-1 lg:pl-5",
-          )}
+          className="hidden shrink-0 flex-col gap-4 border-line lg:flex lg:w-64 lg:overflow-y-auto lg:border-l lg:pr-1 lg:pl-5"
         >
           <div className="font-mono text-[11px] font-medium uppercase tracking-wider text-faint">
             Parameters
           </div>
-
-          <Field label="System prompt" htmlFor="pg-system">
-            <Textarea
-              id="pg-system"
-              rows={4}
-              value={systemPrompt}
-              onChange={(e) => setSystemPrompt(e.target.value)}
-              placeholder="Optional instructions for the model…"
-              className="text-[13px]"
-            />
-          </Field>
-
-          <Field
-            label="Temperature"
-            htmlFor="pg-temperature"
-            aside={<span className="font-mono text-[11.5px] text-muted tabular">0.0 – 2.0</span>}
-          >
-            <Input
-              id="pg-temperature"
-              type="number"
-              min={0}
-              max={2}
-              step={0.1}
-              value={temperature}
-              onChange={(e) => setTemperature(e.target.value)}
-              onBlur={() => {
-                const n = Number(temperature);
-                setTemperature(Number.isFinite(n) ? clamp(n, 0, 2).toString() : DEFAULT_TEMPERATURE);
-              }}
-              className="font-mono text-[13px] tabular"
-            />
-          </Field>
-
-          <Field
-            label="Max tokens"
-            htmlFor="pg-max-tokens"
-            aside={<span className="font-mono text-[11.5px] text-muted tabular">64 – 32768</span>}
-          >
-            <Input
-              id="pg-max-tokens"
-              type="number"
-              min={64}
-              max={32768}
-              step={64}
-              value={maxTokens}
-              onChange={(e) => setMaxTokens(e.target.value)}
-              onBlur={() => {
-                const n = Number(maxTokens);
-                setMaxTokens(Number.isFinite(n) ? String(Math.round(clamp(n, 64, 32768))) : DEFAULT_MAX_TOKENS);
-              }}
-              className="font-mono text-[13px] tabular"
-            />
-          </Field>
-
-          {rawOn ? (
-            <>
-              <Field
-                label="Top P"
-                htmlFor="pg-top-p"
-                aside={<span className="font-mono text-[11.5px] text-muted tabular">0.0 – 1.0</span>}
-              >
-                <Input
-                  id="pg-top-p"
-                  type="number"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={topP}
-                  onChange={(e) => setTopP(e.target.value)}
-                  onBlur={() => {
-                    if (topP.trim() === "") {
-                      setTopP("");
-                      return;
-                    }
-                    const n = Number(topP);
-                    setTopP(Number.isFinite(n) ? clamp(n, 0, 1).toString() : "");
-                  }}
-                  placeholder="Default"
-                  className="font-mono text-[13px] tabular"
-                />
-              </Field>
-
-              <Field
-                label="Min P"
-                htmlFor="pg-min-p"
-                aside={<span className="font-mono text-[11.5px] text-muted tabular">0.0 – 1.0</span>}
-              >
-                <Input
-                  id="pg-min-p"
-                  type="number"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={minP}
-                  onChange={(e) => setMinP(e.target.value)}
-                  onBlur={() => {
-                    if (minP.trim() === "") {
-                      setMinP("");
-                      return;
-                    }
-                    const n = Number(minP);
-                    setMinP(Number.isFinite(n) ? clamp(n, 0, 1).toString() : "");
-                  }}
-                  placeholder="Default"
-                  className="font-mono text-[13px] tabular"
-                />
-              </Field>
-
-              <Field
-                label="Seed"
-                htmlFor="pg-seed"
-                aside={<span className="font-mono text-[11.5px] text-muted">blank = random</span>}
-              >
-                <Input
-                  id="pg-seed"
-                  type="number"
-                  step={1}
-                  value={seed}
-                  onChange={(e) => setSeed(e.target.value)}
-                  onBlur={() => {
-                    if (seed.trim() === "") {
-                      setSeed("");
-                      return;
-                    }
-                    const n = Number(seed);
-                    setSeed(Number.isFinite(n) ? String(Math.trunc(n)) : "");
-                  }}
-                  placeholder="Random"
-                  className="font-mono text-[13px] tabular"
-                />
-              </Field>
-
-              <Field
-                label="Stop sequences"
-                htmlFor="pg-stop"
-                aside={<span className="font-mono text-[11.5px] text-muted">comma-separated</span>}
-              >
-                <Input
-                  id="pg-stop"
-                  type="text"
-                  value={stop}
-                  onChange={(e) => setStop(e.target.value)}
-                  placeholder="e.g. END, ###"
-                  className="font-mono text-[13px]"
-                />
-              </Field>
-            </>
-          ) : null}
-
-          {turns.length === 0 ? (
-            <div className="space-y-2 border-t border-line pt-4">
-              <div className="font-mono text-[11px] font-medium uppercase tracking-wider text-faint">
-                Quick prompts
-              </div>
-              <div className="flex flex-col gap-1.5">
-                {STARTER_PROMPTS.map((preset) => (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    disabled={!selected || streaming}
-                    onClick={() => {
-                      setInput(preset.prompt);
-                      composerRef.current?.focus();
-                    }}
-                    className={cn(
-                      buttonClass("outline", "sm"),
-                      "h-auto justify-start px-2.5 py-1.5 text-left text-[12px] font-normal whitespace-normal text-muted hover:text-fg",
-                    )}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : null}
+          {paramsFields}
         </aside>
       ) : null}
+
+      {/* Parameters dialog (mobile / < lg) */}
+      <Dialog
+        open={!isDesktop && showParams}
+        onOpenChange={(open) => {
+          paramsTouchedRef.current = true;
+          setShowParams(open);
+        }}
+      >
+        <DialogContent title="Parameters">{paramsFields}</DialogContent>
+      </Dialog>
     </div>
   );
 }

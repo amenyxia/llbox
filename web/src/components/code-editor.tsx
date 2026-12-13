@@ -35,7 +35,7 @@ const theme = EditorView.theme({
   ".cm-gutter-lint": { width: "1.1em" },
   ".cm-tooltip": { backgroundColor: "var(--color-raised)", color: "var(--color-fg)", border: "1px solid var(--color-line)", borderRadius: "8px", overflow: "hidden" },
   ".cm-tooltip-lint": { padding: "0" },
-  ".cm-diagnostic": { padding: "6px 10px", fontFamily: "var(--font-sans)", fontSize: "12.5px", maxWidth: "26rem", whiteSpace: "pre-wrap" },
+  ".cm-diagnostic": { padding: "6px 10px", fontFamily: "var(--font-sans)", fontSize: "12.5px", maxWidth: "min(26rem, calc(100vw - 2rem))", whiteSpace: "pre-wrap" },
   ".cm-diagnostic-error": { borderLeft: "3px solid var(--color-bad)" },
   ".cm-diagnostic-warning": { borderLeft: "3px solid var(--color-warn)" },
 });

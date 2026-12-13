@@ -183,6 +183,8 @@ function TimingBreakdown({
       </div>
 
       <div className="grid grid-cols-2 gap-x-6 gap-y-2 border-t border-line pt-2.5 sm:grid-cols-4">
+        <TimingStat label="HTTP status" value={`${e.status} ${statusText(e.status)}`} />
+        <TimingStat label="Timestamp" value={formatDate(new Date(e.ts).toISOString())} />
         <TimingStat label="TTFT" value={ttftMs != null ? formatDuration(ttftMs) : "—"} />
         <TimingStat label="Total duration" value={formatDuration(totalMs)} />
         <TimingStat label="Generation speed" value={genSpeed != null ? `${formatNumber(genSpeed, 1)} tok/s` : "—"} />
@@ -271,8 +273,8 @@ export function RequestsPanel() {
   return (
     <div className="space-y-3">
       <form className="space-y-2.5" onSubmit={(e) => e.preventDefault()}>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-52 flex-1">
+        <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
+          <div className="relative col-span-2 sm:min-w-52 sm:flex-1">
             <Search className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-faint" />
             <Input aria-label="Search requests" className="pr-8 pl-8" placeholder="Search requests" value={text} onChange={(e) => setText(e.target.value)} />
             {text ? (
@@ -286,7 +288,7 @@ export function RequestsPanel() {
               </button>
             ) : null}
           </div>
-          <div className="w-36">
+          <div className="w-full sm:w-36">
             <Select
               aria-label="Time range"
               value={range}
@@ -299,7 +301,7 @@ export function RequestsPanel() {
               ]}
             />
           </div>
-          <div className="w-36">
+          <div className="w-full sm:w-36">
             <Select
               aria-label="Who"
               value={actor}
@@ -312,7 +314,7 @@ export function RequestsPanel() {
               ]}
             />
           </div>
-          <div className="w-36">
+          <div className="w-full sm:w-36">
             <Select
               aria-label="Port"
               value={port}
@@ -324,10 +326,10 @@ export function RequestsPanel() {
               ]}
             />
           </div>
-          <div className="w-44">
+          <div className="w-full sm:w-44">
             <Select aria-label="Model or target" value={targetFilter} onChange={setTargetFilter} options={targetOptions} />
           </div>
-          <div className="w-36">
+          <div className="w-full sm:w-36">
             <Select aria-label="Sort requests" value={sort} onChange={(v) => setSort(v as SortKey)} options={SORT_OPTIONS} />
           </div>
         </div>
@@ -363,7 +365,7 @@ export function RequestsPanel() {
                 <tr>
                   <th className="w-7" aria-label="Timing breakdown" />
                   <th>When</th>
-                  <th>Who</th>
+                  <th className="hidden sm:table-cell">Who</th>
                   <th>What</th>
                   <th className="hidden md:table-cell">Model / target</th>
                   <th>Result</th>
@@ -395,7 +397,7 @@ export function RequestsPanel() {
                             <span>{timeAgo(new Date(e.ts).toISOString())}</span>
                           </Tooltip>
                         </td>
-                        <td className="max-w-40">
+                        <td className="hidden max-w-40 sm:table-cell">
                           <div className="truncate">{who(e)}</div>
                           <div className="truncate text-xs text-faint">
                             {e.actor_kind === "key" ? "API key" : e.actor_kind === "account" ? "Person" : "Anonymous"} · {e.ip}
@@ -405,6 +407,9 @@ export function RequestsPanel() {
                           <div className="truncate">{e.summary || e.operation || e.path}</div>
                           <div className="truncate font-mono text-xs text-faint">
                             {e.method} {e.path}
+                          </div>
+                          <div className="truncate text-xs text-muted sm:hidden">
+                            {who(e)} · <span className="font-mono tabular">{formatDuration(e.duration_ms)}</span>
                           </div>
                         </td>
                         <td className="hidden max-w-40 truncate md:table-cell">{e.target || <span className="text-faint">—</span>}</td>

@@ -29,7 +29,7 @@ type McpSnippetTab = "http" | "stdio";
 
 const MCP_SNIPPET_TABS: readonly { value: McpSnippetTab; label: string }[] = [
   { value: "http", label: "Streamable HTTP" },
-  { value: "stdio", label: "Claude Desktop / Cursor / Windsurf (stdio)" },
+  { value: "stdio", label: "Desktop / CLI (stdio)" },
 ];
 
 const STATUS_OPTIONS: readonly { value: StatusFilter; label: string }[] = [
@@ -292,7 +292,7 @@ export function KeysPanel() {
                     </td>
                     <td className="whitespace-nowrap text-right">
                       {!k.revoked_at ? (
-                        <>
+                        <div className="inline-flex items-center gap-1">
                           <Button size="sm" variant="ghost" aria-label={`${limitsOn ? "Usage and limits" : "Usage"} for ${k.name}`} onClick={() => setDetail(k)}>
                             <Gauge /> <span className="hidden sm:inline">{limitsOn ? "Usage & limits" : "Usage"}</span>
                           </Button>
@@ -311,7 +311,7 @@ export function KeysPanel() {
                             danger
                             onConfirm={() => revoke.mutateAsync(k.id)}
                           />
-                        </>
+                        </div>
                       ) : null}
                     </td>
                   </tr>
@@ -396,7 +396,7 @@ function SecretBody({ apiKey, secret }: { apiKey: ApiKey; secret: string }) {
       <div className="space-y-4">
         <div className="space-y-1.5">
           <div className="text-[13px] font-medium">Secret key for “{apiKey.name}”</div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <code className="min-w-0 flex-1 rounded-[3px] border border-line bg-raised px-3 py-2 font-mono text-[12.5px] break-all">{secret}</code>
             <Button variant="outline" onClick={() => copy("secret", secret)} aria-label="Copy key">
               {done === "secret" ? <Check /> : <Copy />} {done === "secret" ? "Copied" : "Copy"}
@@ -769,7 +769,7 @@ function KeyDialog({
               >
                 {advancedOpen ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
                 <span>Advanced permissions</span>
-                <span className="ml-auto text-xs font-normal text-faint">Templates, MCP, protocols, IP allowlist</span>
+                <span className="ml-auto hidden text-xs font-normal text-faint sm:inline">Templates, MCP, protocols, IP allowlist</span>
               </button>
               {showAdvanced ? <div className="space-y-5">{advancedFields}</div> : null}
             </div>

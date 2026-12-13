@@ -88,8 +88,8 @@ export function Stat({ label, value, hint, className }: { label: ReactNode; valu
 /** Table styling for plain <table>s. */
 export function Table({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <div className={cn("overflow-x-auto", className)}>
-      <table className="w-full border-collapse text-left text-[13px] [&_td]:border-t [&_td]:border-line [&_td]:px-3 [&_td]:py-2.5 [&_th]:px-3 [&_th]:py-2 [&_th]:text-xs [&_th]:font-medium [&_th]:text-muted [&_tr:hover_td]:bg-raised/50">
+    <div className={cn("w-full max-w-full overflow-x-auto", className)}>
+      <table className="w-full border-collapse text-left text-[13px] [&_td]:border-t [&_td]:border-line [&_td]:px-3 [&_td]:py-2.5 [&_th]:whitespace-nowrap [&_th]:px-3 [&_th]:py-2 [&_th]:text-xs [&_th]:font-medium [&_th]:text-muted [&_tr:hover_td]:bg-raised/50">
         {children}
       </table>
     </div>

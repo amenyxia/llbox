@@ -170,17 +170,19 @@ export function AddModelDialog({
                 <span className="min-w-0 flex-1 basis-48 truncate font-mono text-[12px]" title={f.path}>
                   {f.path}
                 </span>
-                <div className="w-44">
-                  <Select
-                    aria-label={`Role for ${f.path}`}
-                    value={f.role}
-                    onChange={(v) => setFiles((fs) => fs.map((x, j) => (j === i ? { ...x, role: v as FileRole } : x)))}
-                    options={roleOptions.map((r) => ({ value: r.value, label: r.label, hint: r.hint }))}
-                  />
+                <div className="flex w-full items-center gap-2 sm:w-auto">
+                  <div className="min-w-0 flex-1 sm:w-44 sm:flex-none">
+                    <Select
+                      aria-label={`Role for ${f.path}`}
+                      value={f.role}
+                      onChange={(v) => setFiles((fs) => fs.map((x, j) => (j === i ? { ...x, role: v as FileRole } : x)))}
+                      options={roleOptions.map((r) => ({ value: r.value, label: r.label, hint: r.hint }))}
+                    />
+                  </div>
+                  <Button size="icon-sm" variant="ghost" aria-label={`Remove ${f.path}`} onClick={() => setFiles((fs) => fs.filter((_, j) => j !== i))}>
+                    <Trash2 />
+                  </Button>
                 </div>
-                <Button size="icon-sm" variant="ghost" aria-label={`Remove ${f.path}`} onClick={() => setFiles((fs) => fs.filter((_, j) => j !== i))}>
-                  <Trash2 />
-                </Button>
               </div>
             ))}
             {browse ? <FilePicker onPick={addFile} picked={files.map((f) => f.path)} /> : null}

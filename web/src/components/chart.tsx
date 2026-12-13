@@ -45,12 +45,14 @@ export function LineChart({
       [x, ...series.map((s) => s.values)] as uPlot.AlignedData,
       el,
     );
-    const ro = new ResizeObserver(() => plot.setSize({ width: el.clientWidth, height }));
+    const ro = new ResizeObserver(() => {
+      if (el.clientWidth > 0) plot.setSize({ width: el.clientWidth, height });
+    });
     ro.observe(el);
     return () => {
       ro.disconnect();
       plot.destroy();
     };
   }, [x, series, height, yLabel, themeRev]);
-  return <div ref={host} className="w-full [&_.u-legend]:text-xs [&_.u-legend]:text-muted" />;
+  return <div ref={host} className="w-full min-w-0 overflow-hidden [&_.u-legend]:text-xs [&_.u-legend]:text-muted" />;
 }

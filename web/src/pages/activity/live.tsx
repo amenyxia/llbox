@@ -158,7 +158,7 @@ export function LivePanel() {
         <Button size="sm" variant="ghost" onClick={clearAll} disabled={!items.length}>
           <Trash2 /> Clear
         </Button>
-        <label className="ml-auto flex items-center gap-2 text-[13px]">
+        <label className="flex items-center gap-2 text-[13px] sm:ml-auto">
           <Switch checked={logs} onChange={setLogs} label="Include task log lines" /> Include task log lines
         </label>
       </div>
@@ -207,7 +207,7 @@ export function LivePanel() {
                     className="flex w-full items-start gap-2.5 px-4 py-2.5 text-left text-[13px] transition-colors hover:bg-raised/50"
                   >
                     <ChevronRight className={cn("mt-0.5 size-3.5 shrink-0 text-muted transition-transform", isOpen && "rotate-90")} />
-                    <span className="w-16 shrink-0 pt-px text-xs text-faint tabular">{i.at.toLocaleTimeString()}</span>
+                    <span className="shrink-0 whitespace-nowrap pt-px text-xs text-faint tabular">{i.at.toLocaleTimeString()}</span>
                     <Badge tone={tone(i.type)} className="hidden shrink-0 sm:inline-flex">
                       {i.type}
                     </Badge>

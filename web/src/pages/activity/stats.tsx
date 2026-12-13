@@ -166,7 +166,7 @@ function StatsChart({
 
     const plot = new uPlot(
       {
-        width: el.clientWidth || 400,
+        width: Math.max(200, el.clientWidth),
         height,
         legend: { show: true },
         cursor: { drag: { x: false, y: false } },
@@ -177,10 +177,13 @@ function StatsChart({
           },
         },
         axes: [
-          axis,
           {
             ...axis,
-            size: 54,
+            space: 60,
+          },
+          {
+            ...axis,
+            size: el.clientWidth < 400 ? 42 : 54,
             values: (_u, vals) => vals.map((v) => formatCompact(v)),
           },
         ],
@@ -200,7 +203,7 @@ function StatsChart({
     );
 
     const ro = new ResizeObserver(() => {
-      if (el.clientWidth > 0) plot.setSize({ width: el.clientWidth, height });
+      if (el.clientWidth > 0) plot.setSize({ width: Math.max(200, el.clientWidth), height });
     });
     ro.observe(el);
 
@@ -211,7 +214,7 @@ function StatsChart({
   }, [x, series, empty, height, themeRev]);
 
   return (
-    <Card variant="panel" className="p-4">
+    <Card variant="panel" className="min-w-0 p-4">
       <CardHeader title={title} description={description} className="pb-2" />
       <CardBody>
         {empty ? (
@@ -219,7 +222,10 @@ function StatsChart({
             No hourly data in this window.
           </div>
         ) : (
-          <div ref={host} className="w-full [&_.u-legend]:pt-1 [&_.u-legend]:text-xs [&_.u-legend]:text-muted" />
+          <div
+            ref={host}
+            className="w-full min-w-0 overflow-hidden [&_.u-legend]:flex [&_.u-legend]:flex-wrap [&_.u-legend]:justify-start [&_.u-legend]:pt-1 [&_.u-legend]:text-xs [&_.u-legend]:text-muted"
+          />
         )}
       </CardBody>
     </Card>
@@ -231,14 +237,16 @@ function KpiCell({
   value,
   hint,
   tone,
+  className,
 }: {
   label: string;
   value: string;
   hint?: string;
   tone?: "bad";
+  className?: string;
 }) {
   return (
-    <div className="min-w-0 rounded-[3px] border border-line bg-surface px-3.5 py-2.5">
+    <div className={cn("min-w-0 rounded-[3px] border border-line bg-surface px-3.5 py-2.5", className)}>
       <div className="text-xs text-muted">{label}</div>
       <div className={cn("mt-0.5 truncate text-lg font-semibold tracking-[-0.02em] tabular", tone === "bad" && "text-bad")}>
         {value}
@@ -365,7 +373,7 @@ export function StatsPanel() {
         <div className="space-y-4">
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
             {Array.from({ length: 5 }).map((_, i) => (
-              <Skeleton key={i} className="h-[74px]" />
+              <Skeleton key={i} className={cn("h-[74px]", i === 4 && "col-span-2 sm:col-span-1")} />
             ))}
           </div>
           <div className="grid gap-4 lg:grid-cols-2">
@@ -406,6 +414,7 @@ export function StatsPanel() {
               label="Avg speed"
               value={summary.avgGenPerSec != null ? `${formatNumber(summary.avgGenPerSec, 1)} tok/s` : "—"}
               hint="Weighted generation"
+              className="col-span-2 sm:col-span-1"
             />
           </div>
 
@@ -439,13 +448,13 @@ export function StatsPanel() {
               <Table>
                 <thead>
                   <tr>
-                    <th>Model</th>
-                    <th className="text-right">Requests</th>
-                    <th className="text-right">Errors</th>
-                    <th className="text-right">Tokens in</th>
-                    <th className="text-right">Tokens out</th>
-                    <th className="text-right">Avg TTFT</th>
-                    <th className="text-right">Avg speed</th>
+                    <th className="min-w-[140px] max-w-[200px]">Model</th>
+                    <th className="whitespace-nowrap text-right">Requests</th>
+                    <th className="whitespace-nowrap text-right">Errors</th>
+                    <th className="whitespace-nowrap text-right">Tokens in</th>
+                    <th className="whitespace-nowrap text-right">Tokens out</th>
+                    <th className="whitespace-nowrap text-right">Avg TTFT</th>
+                    <th className="whitespace-nowrap text-right">Avg speed</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -455,7 +464,7 @@ export function StatsPanel() {
                     return (
                       <Fragment key={t.target}>
                         <tr>
-                          <td className="font-mono text-[12.5px] font-medium">
+                          <td className="min-w-[140px] max-w-[200px] font-mono text-[12.5px] font-medium">
                             {expandable ? (
                               <button
                                 type="button"
@@ -478,33 +487,33 @@ export function StatsPanel() {
                               <span className="block truncate">{t.target}</span>
                             )}
                           </td>
-                          <td className="text-right font-mono tabular">{formatNumber(t.requests, 0)}</td>
-                          <td className={cn("text-right font-mono tabular", t.errors > 0 && "text-bad")}>
+                          <td className="whitespace-nowrap text-right font-mono tabular">{formatNumber(t.requests, 0)}</td>
+                          <td className={cn("whitespace-nowrap text-right font-mono tabular", t.errors > 0 && "text-bad")}>
                             {formatNumber(t.errors, 0)}
                           </td>
-                          <td className="text-right font-mono tabular">{formatNumber(t.tokens_in, 0)}</td>
-                          <td className="text-right font-mono tabular">{formatNumber(t.tokens_out, 0)}</td>
-                          <td className="text-right font-mono tabular">
+                          <td className="whitespace-nowrap text-right font-mono tabular">{formatNumber(t.tokens_in, 0)}</td>
+                          <td className="whitespace-nowrap text-right font-mono tabular">{formatNumber(t.tokens_out, 0)}</td>
+                          <td className="whitespace-nowrap text-right font-mono tabular">
                             {t.ttft_ms > 0 ? formatDuration(t.ttft_ms) : "—"}
                           </td>
-                          <td className="text-right font-mono tabular">
+                          <td className="whitespace-nowrap text-right font-mono tabular">
                             {t.gen_per_sec > 0 ? `${formatNumber(t.gen_per_sec, 1)} tok/s` : "—"}
                           </td>
                         </tr>
                         {isOpen
                           ? t.computers.map((c) => (
                               <tr key={`${t.target}:${c.computer}`} className="bg-raised/35 text-muted">
-                                <td className="pl-8 text-[12.5px]">{c.name || c.computer}</td>
-                                <td className="text-right font-mono text-xs tabular">{formatNumber(c.requests, 0)}</td>
-                                <td className={cn("text-right font-mono text-xs tabular", c.errors > 0 && "text-bad")}>
+                                <td className="min-w-[140px] max-w-[200px] truncate pl-8 text-[12.5px]">{c.name || c.computer}</td>
+                                <td className="whitespace-nowrap text-right font-mono text-xs tabular">{formatNumber(c.requests, 0)}</td>
+                                <td className={cn("whitespace-nowrap text-right font-mono text-xs tabular", c.errors > 0 && "text-bad")}>
                                   {formatNumber(c.errors, 0)}
                                 </td>
-                                <td className="text-right font-mono text-xs tabular">{formatNumber(c.tokens_in, 0)}</td>
-                                <td className="text-right font-mono text-xs tabular">{formatNumber(c.tokens_out, 0)}</td>
-                                <td className="text-right font-mono text-xs tabular">
+                                <td className="whitespace-nowrap text-right font-mono text-xs tabular">{formatNumber(c.tokens_in, 0)}</td>
+                                <td className="whitespace-nowrap text-right font-mono text-xs tabular">{formatNumber(c.tokens_out, 0)}</td>
+                                <td className="whitespace-nowrap text-right font-mono text-xs tabular">
                                   {c.ttft_ms > 0 ? formatDuration(c.ttft_ms) : "—"}
                                 </td>
-                                <td className="text-right font-mono text-xs tabular">
+                                <td className="whitespace-nowrap text-right font-mono text-xs tabular">
                                   {c.gen_per_sec > 0 ? `${formatNumber(c.gen_per_sec, 1)} tok/s` : "—"}
                                 </td>
                               </tr>

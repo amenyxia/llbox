@@ -204,8 +204,8 @@ export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: 
               <p className="text-xs text-muted">Models available there</p>
               <ul className="space-y-1">
                 {(showAllModels ? models : models.slice(0, 6)).map((m) => (
-                  <li key={`${m.install}/${m.model}`} className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <span className="min-w-0 truncate font-medium">{m.model}</span>
+                  <li key={`${m.install}/${m.model}`} className="flex max-w-full flex-wrap items-center gap-x-2 gap-y-1">
+                    <span className="max-w-full min-w-0 truncate font-medium">{m.model}</span>
                     {online && m.loaded ? (
                       <Tooltip content="Ready in memory, so it answers right away.">
                         <Badge tone="ok">Loaded</Badge>
@@ -360,9 +360,9 @@ function Hardware({ d }: { d: Descriptor }) {
       </span>
       {gpus.length ? (
         gpus.map((g, i) => (
-          <span key={i} className="inline-flex min-w-0 items-center gap-1.5 text-muted">
+          <span key={i} className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-muted">
             <Cpu className="size-4 shrink-0" /> <span className="truncate">{g.name}</span>
-            <span className="text-faint tabular">{formatBytes(g.vram, 0)}</span>
+            <span className="shrink-0 text-faint tabular">{formatBytes(g.vram, 0)}</span>
           </span>
         ))
       ) : (

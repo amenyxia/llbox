@@ -281,12 +281,12 @@ function GroupCard({
                   onDragEnd={onDragMemberEnd}
                   title={matchTitle}
                   className={cn(
-                    "inline-flex items-center gap-1 rounded-[2px] border border-line bg-surface px-2 py-0.5 font-mono text-[12px] text-fg",
+                    "inline-flex max-w-full items-center gap-1 rounded-[2px] border border-line bg-surface px-2 py-0.5 font-mono text-[12px] text-fg",
                     canEdit && "cursor-grab select-none active:cursor-grabbing",
                   )}
                 >
-                  {canEdit ? <GripVertical className="size-3 text-faint" aria-hidden /> : null}
-                  <span>{m}</span>
+                  {canEdit ? <GripVertical className="size-3 shrink-0 text-faint" aria-hidden /> : null}
+                  <span className="min-w-0 truncate">{m}</span>
                   {isGlob ? (
                     <span
                       className={cn(
@@ -662,31 +662,31 @@ export function SchedulingGroupsBoard({
                     setDragOverGroup(null);
                   }}
                   className={cn(
-                    "inline-flex items-center gap-1.5 rounded-[2px] border bg-surface px-2 py-1 text-[12px]",
+                    "inline-flex max-w-full items-center gap-1.5 rounded-[2px] border bg-surface px-2 py-1 text-[12px]",
                     pickerOpen ? "border-accent" : "border-line",
                     canEdit && "cursor-grab select-none hover:border-line-strong active:cursor-grabbing",
                   )}
                 >
-                  {canEdit ? <GripVertical className="size-3 text-faint" aria-hidden /> : null}
+                  {canEdit ? <GripVertical className="size-3 shrink-0 text-faint" aria-hidden /> : null}
                   {canEdit ? (
                     <button
                       type="button"
                       onClick={() => setPickerTargetId((curr) => (curr === item.id ? null : item.id))}
-                      className="inline-flex items-center gap-1.5 text-left font-medium text-fg hover:text-accent"
+                      className="inline-flex min-w-0 items-center gap-1.5 text-left font-medium text-fg hover:text-accent"
                     >
-                      <span>{item.label}</span>
+                      <span className="min-w-0 truncate">{item.label}</span>
                       {item.kind === "service" ? (
-                        <span className="rounded-[2px] bg-raised px-1 text-[10px] font-normal text-muted">
+                        <span className="shrink-0 rounded-[2px] bg-raised px-1 text-[10px] font-normal text-muted">
                           service
                         </span>
                       ) : null}
-                      <Plus className="size-3 text-muted" aria-hidden />
+                      <Plus className="size-3 shrink-0 text-muted" aria-hidden />
                     </button>
                   ) : (
                     <>
-                      <span className="font-medium text-fg">{item.label}</span>
+                      <span className="min-w-0 truncate font-medium text-fg">{item.label}</span>
                       {item.kind === "service" ? (
-                        <span className="rounded-[2px] bg-raised px-1 text-[10px] text-muted">service</span>
+                        <span className="shrink-0 rounded-[2px] bg-raised px-1 text-[10px] text-muted">service</span>
                       ) : null}
                     </>
                   )}

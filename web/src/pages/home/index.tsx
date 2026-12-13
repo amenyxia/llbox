@@ -130,24 +130,26 @@ function RunningCard({ instances }: { instances: Instance[] }) {
         ) : (
           <ul className="divide-y divide-line">
             {instances.map((x) => (
-              <li key={x.id} className="flex items-center gap-3 py-2.5 first:pt-0 last:pb-0">
+              <li key={x.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5 first:pt-0 last:pb-0">
                 <StatusDot tone={x.state === "ready" ? (x.freed ? "warn" : "ok") : "warn"} />
-                <div className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1 basis-40">
                   <div className="truncate text-[13.5px] font-medium">{x.model?.id ?? x.install_id}</div>
-                  <div className="text-xs text-muted">
+                  <div className="truncate text-xs text-muted">
                     {x.kind === "service" ? "Service" : x.install_id} · up {timeAgo(x.started)}
                   </div>
                 </div>
-                {stateBadge(x.state)}
-                {canLoad ? (
-                  <Confirm
-                    trigger={<Button size="sm" variant="outline">Unload</Button>}
-                    title={`Unload ${x.model?.id ?? x.install_id}?`}
-                    description="Stops the instance and frees its memory."
-                    confirmLabel="Unload"
-                    onConfirm={() => stop.mutateAsync(x.id)}
-                  />
-                ) : null}
+                <div className="ml-auto flex shrink-0 items-center gap-2">
+                  {stateBadge(x.state)}
+                  {canLoad ? (
+                    <Confirm
+                      trigger={<Button size="sm" variant="outline">Unload</Button>}
+                      title={`Unload ${x.model?.id ?? x.install_id}?`}
+                      description="Stops the instance and frees its memory."
+                      confirmLabel="Unload"
+                      onConfirm={() => stop.mutateAsync(x.id)}
+                    />
+                  ) : null}
+                </div>
               </li>
             ))}
           </ul>
@@ -276,12 +278,12 @@ function ThroughputRows({ rows }: { rows: ThroughputRow[] }) {
         <li key={t.target} className="py-3 first:pt-0 last:pb-0">
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
             <div className="min-w-0 truncate font-mono text-[12.5px] font-medium">{t.target}</div>
-            <div className="shrink-0 font-mono text-[11.5px] text-muted tabular">
+            <div className="min-w-0 max-w-full truncate font-mono text-[11.5px] text-muted tabular">
               {formatNumber(t.requests, 0)} req{t.errors ? ` · ${formatNumber(t.errors, 0)} err` : ""}
               {t.meta ? ` · ${t.meta}` : ""}
             </div>
           </div>
-          <div className="mt-2 grid grid-cols-3 gap-3">
+          <div className="mt-2 grid grid-cols-3 gap-2 sm:gap-3">
             <StatBox label="Generate" value={t.gen_per_sec ? formatNumber(t.gen_per_sec, 1) : "—"} hint="tok/s" />
             <StatBox label="Prompt" value={t.prompt_per_sec ? formatNumber(t.prompt_per_sec, 0) : "—"} hint="tok/s" />
             <StatBox label="TTFT" value={t.ttft_ms ? formatDuration(t.ttft_ms) : "—"} hint="first token" />
@@ -319,7 +321,7 @@ function GroupSpeedCard() {
         title="Model throughput"
         description="24-hour averages."
         actions={
-          <div className="w-44 sm:w-52">
+          <div className="w-full sm:w-52">
             <Select aria-label="Filter throughput by computer" value={computer} onChange={setComputer} options={options} />
           </div>
         }
@@ -426,8 +428,11 @@ function HardwareCard({ hw }: { hw: Hardware }) {
                 <span className="text-muted">CPU-only (no GPU detected)</span>
               ) : (
                 hw.gpus.map((g) => (
-                  <div key={g.index} className="truncate">
-                    {g.name} <span className="font-mono text-xs text-muted tabular">· {formatBytes(g.vram)}{g.unified ? " shared" : ""}</span>
+                  <div key={g.index} className="break-words">
+                    {g.name}{" "}
+                    <span className="font-mono text-xs whitespace-nowrap text-muted tabular">
+                      · {formatBytes(g.vram)}{g.unified ? " shared" : ""}
+                    </span>
                   </div>
                 ))
               )}
@@ -439,8 +444,9 @@ function HardwareCard({ hw }: { hw: Hardware }) {
           </div>
           <div className="grid grid-cols-[6.5rem_1fr] items-baseline gap-3 py-2.5 first:pt-0 last:pb-0">
             <dt className="text-muted">Processor</dt>
-            <dd className="min-w-0 truncate">
-              {hw.cpu.model} <span className="text-muted">({hw.cpu.threads} threads)</span>
+            <dd className="min-w-0 break-words">
+              {hw.cpu.model}{" "}
+              <span className="whitespace-nowrap text-muted">({hw.cpu.threads} threads)</span>
             </dd>
           </div>
           <div className="grid grid-cols-[6.5rem_1fr] items-baseline gap-3 py-2.5 first:pt-0 last:pb-0">

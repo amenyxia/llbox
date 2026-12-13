@@ -28,7 +28,7 @@ export function useCommandPalette() {
 }
 
 const item =
-  "flex h-9 cursor-default items-center gap-2.5 rounded-[2px] px-2.5 text-[13.5px] text-fg data-[selected=true]:bg-raised [&_svg]:size-4 [&_svg]:text-muted";
+  "flex h-9 cursor-default items-center gap-2.5 rounded-[2px] px-2.5 text-[13.5px] text-fg data-[selected=true]:bg-raised [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted";
 const group = "px-1 [&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-faint [&_[cmdk-group-heading]]:uppercase";
 
 export function CommandPalette({ state }: { state: { open: boolean; setOpen: (v: boolean) => void } }) {
@@ -51,16 +51,16 @@ export function CommandPalette({ state }: { state: { open: boolean; setOpen: (v:
     <D.Root open={state.open} onOpenChange={state.setOpen}>
       <D.Portal>
         <D.Overlay className="fixed inset-0 z-50 bg-black/35" />
-        <D.Content className="fixed top-[12vh] left-1/2 z-50 w-[calc(100vw-2rem)] max-w-xl -translate-x-1/2 overflow-hidden rounded-[4px] border border-line bg-surface shadow-pop animate-in">
+        <D.Content className="fixed top-[max(1rem,8dvh)] left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-xl -translate-x-1/2 flex-col overflow-hidden rounded-[4px] border border-line bg-surface shadow-pop animate-in">
           <D.Title className="sr-only">Command palette</D.Title>
           <D.Description className="sr-only">Search pages, models and engines</D.Description>
-          <Command loop>
+          <Command loop className="flex min-h-0 flex-1 flex-col">
             <Command.Input
               autoFocus
               placeholder="Type a page, model or command…"
-              className="h-12 w-full border-b border-line bg-transparent px-4 text-[15px] outline-none placeholder:text-faint"
+              className="h-12 shrink-0 w-full border-b border-line bg-transparent px-4 text-base sm:text-[15px] outline-none placeholder:text-faint"
             />
-            <Command.List className="max-h-[60vh] overflow-y-auto p-1.5">
+            <Command.List className="min-h-0 flex-1 max-h-[60dvh] overflow-y-auto p-1.5">
               <Command.Empty className="py-8 text-center text-[13px] text-muted">No matches.</Command.Empty>
               <Command.Group heading="Go to" className={group}>
                 {NAV.flatMap((g) => g.items)
@@ -77,7 +77,7 @@ export function CommandPalette({ state }: { state: { open: boolean; setOpen: (v:
                       className={item}
                     >
                       {it.icon}
-                      {it.label}
+                      <span className="min-w-0 flex-1 truncate">{it.label}</span>
                     </Command.Item>
                   ))}
               </Command.Group>
@@ -91,8 +91,8 @@ export function CommandPalette({ state }: { state: { open: boolean; setOpen: (v:
                       className={item}
                     >
                       <Boxes />
-                      <span className="flex-1 truncate">{m.name}</span>
-                      <span className="text-xs text-faint">{m.install_id}</span>
+                      <span className="min-w-0 flex-1 truncate">{m.name}</span>
+                      <span className="shrink-0 max-w-28 truncate text-xs text-faint">{m.install_id}</span>
                     </Command.Item>
                   ))}
                   {can("models.load")
@@ -115,7 +115,7 @@ export function CommandPalette({ state }: { state: { open: boolean; setOpen: (v:
                           className={item}
                         >
                           <Play />
-                          Load {m.name}
+                          <span className="min-w-0 flex-1 truncate">Load {m.name}</span>
                         </Command.Item>
                       ))
                     : null}
@@ -131,7 +131,8 @@ export function CommandPalette({ state }: { state: { open: boolean; setOpen: (v:
                       className={item}
                     >
                       <Cpu />
-                      {i.name} <span className="text-xs text-faint">{i.id}</span>
+                      <span className="min-w-0 flex-1 truncate">{i.name}</span>
+                      <span className="shrink-0 max-w-28 truncate text-xs text-faint">{i.id}</span>
                     </Command.Item>
                   ))}
                 </Command.Group>

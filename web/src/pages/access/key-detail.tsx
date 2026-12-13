@@ -83,7 +83,7 @@ function UsageTab({ id }: { id: string }) {
   const empty = (q.data!.rows.length ?? 0) === 0;
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         {(["day", "month"] as const).map((p) => (
           <div key={p} className="rounded-[3px] border border-line p-3">
             <div className="mb-2 text-[13px] font-medium">{p === "day" ? "Today" : "This month"}</div>
@@ -99,9 +99,9 @@ function UsageTab({ id }: { id: string }) {
         <p className="text-[13px] text-muted">This key hasn't been used in the last 30 days.</p>
       ) : (
         <div className="space-y-2">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="text-[13px] font-medium">Last 30 days</div>
-            <div className="w-56">
+            <div className="w-full sm:w-56">
               <Select value={unit} onChange={setUnit} options={UNITS.filter((u) => u.value !== "cost").map((u) => ({ value: u.value, label: u.label }))} />
             </div>
           </div>

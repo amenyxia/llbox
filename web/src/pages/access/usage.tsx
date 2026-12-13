@@ -91,20 +91,22 @@ export function UsagePanel() {
           </label>
           <Select id="u-unit" value={activeUnit} onChange={setUnit} options={unitOptions} />
         </div>
-        <div>
-          <label htmlFor="u-from" className="mb-1 block text-xs text-muted">
-            From
-          </label>
-          <Input id="u-from" type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} className="w-40" />
+        <div className="grid w-full grid-cols-2 gap-3 sm:flex sm:w-auto">
+          <div>
+            <label htmlFor="u-from" className="mb-1 block text-xs text-muted">
+              From
+            </label>
+            <Input id="u-from" type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} className="w-full sm:w-40" />
+          </div>
+          <div>
+            <label htmlFor="u-to" className="mb-1 block text-xs text-muted">
+              To
+            </label>
+            <Input id="u-to" type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} className="w-full sm:w-40" />
+          </div>
         </div>
-        <div>
-          <label htmlFor="u-to" className="mb-1 block text-xs text-muted">
-            To
-          </label>
-          <Input id="u-to" type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} className="w-40" />
-        </div>
-        <div className="ml-auto flex items-end gap-3">
-          <div className="text-right">
+        <div className="flex w-full items-end justify-between gap-3 sm:ml-auto sm:w-auto sm:justify-end">
+          <div className="sm:text-right">
             <div className="text-xs text-muted">Total · {unitLabel(activeUnit)}</div>
             <div className="text-lg font-semibold tabular">{formatNumber(total, 2)}</div>
           </div>

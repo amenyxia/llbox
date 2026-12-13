@@ -33,7 +33,7 @@ export function SegmentedControl<T extends string>({
             disabled={disabled}
             onClick={() => onChange(o.value)}
             className={cn(
-              "h-7 rounded-[2px] px-2.5 text-[13px] font-medium transition-colors disabled:opacity-50",
+              "min-h-7 py-1 leading-tight rounded-[2px] px-2.5 text-[13px] font-medium transition-colors disabled:opacity-50",
               active ? "bg-raised text-fg" : "text-muted hover:text-fg",
             )}
           >

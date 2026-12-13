@@ -167,7 +167,7 @@ function Row({
   return (
     <div className="grid gap-x-6 gap-y-2 border-t border-line px-4 py-3 first:border-t-0 md:grid-cols-[minmax(0,1fr)_minmax(0,19rem)]">
       <div className="min-w-0">
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <span className="font-medium">{p.label}</span>
           {p.help ? (
             <Tooltip content={p.help}>

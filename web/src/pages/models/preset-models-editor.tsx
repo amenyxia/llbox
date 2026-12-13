@@ -343,23 +343,23 @@ function SectionDetailView({
           ) : (
             <div className="space-y-2">
               {section.entries.map((entry, entryIdx) => (
-                <div key={entryIdx} className="flex items-center gap-2">
+                <div key={entryIdx} className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
                   <Input
                     aria-label={`Parameter key ${entryIdx + 1} in ${section.name}`}
                     value={entry.key}
                     disabled={!canEdit}
                     onChange={(e) => onUpdateEntry(entryIdx, { key: e.target.value })}
                     placeholder="key"
-                    className="h-8 max-w-56 font-mono text-xs"
+                    className="h-8 w-full min-w-0 font-mono text-xs sm:w-48 sm:max-w-56"
                   />
-                  <span className="shrink-0 font-mono text-xs text-faint">=</span>
+                  <span className="hidden shrink-0 font-mono text-xs text-faint sm:inline">=</span>
                   <Input
                     aria-label={`Parameter value ${entryIdx + 1} in ${section.name}`}
                     value={entry.value}
                     disabled={!canEdit}
                     onChange={(e) => onUpdateEntry(entryIdx, { value: e.target.value })}
                     placeholder="value"
-                    className="h-8 flex-1 font-mono text-xs"
+                    className="h-8 min-w-0 flex-1 font-mono text-xs"
                   />
                   {canEdit ? (
                     <Button

@@ -159,7 +159,7 @@ function ModelRow({
           ))}
         </div>
       </div>
-      <div className="flex items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
         {measuredLabel ? (
           <Tooltip content={measuredTooltip}>
             <span className={cn("font-mono text-xs tabular", exceedsVram ? "text-warn" : "text-muted")}>
@@ -518,7 +518,7 @@ export function ModelsPage() {
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 {(libraryIni.data?.length ?? 0) > 0 ? (
                   <>
-                    <div className="w-60 max-w-full">
+                    <div className="w-full sm:w-60">
                       <Select
                         aria-label="Editing preset"
                         placeholder="Select preset…"
@@ -629,7 +629,7 @@ export function ModelsPage() {
             <>
               {models.isLoading ? (
                 <div className="space-y-3">
-                  <Skeleton className="h-9 w-72" />
+                  <Skeleton className="h-9 w-72 max-w-full" />
                   <Skeleton className="h-40" />
                 </div>
               ) : models.isError ? (
@@ -675,7 +675,7 @@ export function ModelsPage() {
                       )}
                     </div>
                     <SegmentedControl label="Group models" value={group} onChange={setGroup} options={GROUP_OPTIONS} />
-                    <div className="w-44">
+                    <div className="w-full sm:w-44">
                       <Select aria-label="Sort models" value={sortBy} onChange={setSort} options={SORT_OPTIONS} />
                     </div>
                     <span className="ml-auto font-mono text-xs text-muted tabular">

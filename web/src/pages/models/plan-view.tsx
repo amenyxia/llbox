@@ -27,7 +27,7 @@ function Bar({ label, cap, used, need }: { label: string; cap: number; used: num
         <div className={cn("h-full", over ? "bg-bad" : "bg-accent")} style={{ width: `${(need / total) * 100}%` }} title="This model" />
         {over ? <div className="absolute inset-y-0 w-px bg-fg/60" style={{ left: `${(cap / total) * 100}%` }} /> : null}
       </div>
-      <div className="flex gap-3 text-[11px] text-faint">
+      <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-faint">
         <span className="flex items-center gap-1">
           <i className="inline-block size-2 rounded-[2px] bg-line-strong" /> already in use ({formatBytes(used)})
         </span>

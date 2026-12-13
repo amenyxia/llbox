@@ -113,17 +113,19 @@ export function CatalogPage() {
           </div>
         </div>
         <p className="mt-3 flex-1 text-[13px] leading-relaxed text-muted">{r.description}</p>
-        <div className="mt-4 flex flex-wrap items-center gap-2">
-          {canManage ? (
-            <Button variant={have.length ? "outline" : "primary"} onClick={() => setTarget(r.source === "library" ? { library: r.id } : { recipeId: r.id, catalog: r.catalog_url })}>
-              {have.length ? "Install another copy" : "Install"}
-            </Button>
-          ) : null}
-          {have.length ? (
-            <Link to="/engines/$id" params={{ id: have[0].id }} className={buttonClass("ghost")}>Open <ArrowRight /></Link>
-          ) : null}
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {canManage ? (
+              <Button variant={have.length ? "outline" : "primary"} onClick={() => setTarget(r.source === "library" ? { library: r.id } : { recipeId: r.id, catalog: r.catalog_url })}>
+                {have.length ? "Install another copy" : "Install"}
+              </Button>
+            ) : null}
+            {have.length ? (
+              <Link to="/engines/$id" params={{ id: have[0].id }} className={buttonClass("ghost")}>Open <ArrowRight /></Link>
+            ) : null}
+          </div>
           {r.source === "library" && canManage ? (
-            <div className="ml-auto flex items-center gap-1">
+            <div className="flex items-center gap-1">
               <Button variant="ghost" size="icon-sm" aria-label={`Edit ${r.name}`} onClick={() => setEditing({ id: r.id })}>
                 <Pencil />
               </Button>
@@ -136,8 +138,8 @@ export function CatalogPage() {
                 onConfirm={() => del.mutateAsync(r.id).catch(() => undefined)}
               />
             </div>
-          ) : (
-            <div className="ml-auto flex items-center gap-2">
+          ) : (canManage && rawOn) || (r.homepage && safeHref(r.homepage)) ? (
+            <div className="flex items-center gap-2">
               {canManage && rawOn ? (
                 <Button
                   variant="ghost"
@@ -154,7 +156,7 @@ export function CatalogPage() {
                 </a>
               ) : null}
             </div>
-          )}
+          ) : null}
         </div>
       </Card>
     );
@@ -202,7 +204,7 @@ export function CatalogPage() {
           </div>
           <SegmentedControl label="Filter by kind" value={kind} onChange={setKind} options={KIND_OPTIONS} />
           {sources.length > 1 ? (
-            <div className="w-44">
+            <div className="w-full sm:w-44">
               <Select
                 aria-label="Filter by source"
                 value={source}

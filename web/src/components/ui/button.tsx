@@ -13,10 +13,10 @@ const variants: Record<Variant, string> = {
   danger: "bg-bad text-bad-fg hover:brightness-108 active:brightness-95",
 };
 const sizes: Record<Size, string> = {
-  sm: "h-7 px-2.5 text-[13px] gap-1.5 rounded-[3px]",
+  sm: "h-7 pointer-coarse:min-h-9 px-2.5 text-[13px] gap-1.5 rounded-[3px]",
   md: "h-9 px-3.5 gap-2 rounded-[3px]",
   icon: "h-9 w-9 rounded-[3px]",
-  "icon-sm": "h-7 w-7 rounded-[3px]",
+  "icon-sm": "h-7 w-7 pointer-coarse:min-h-9 pointer-coarse:min-w-9 rounded-[3px]",
 };
 
 /** Button styling for elements that aren't buttons (e.g. a router Link or <a>). */

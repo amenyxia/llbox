@@ -62,7 +62,7 @@ export function FilePicker({ onPick, picked, start = "." }: { onPick: (path: str
             </span>
           ))}
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {path !== "." ? (
             <Button size="sm" variant="outline" className="h-6 px-2 text-xs" disabled={picked.includes(path)} onClick={() => onPick(path)}>
               <Plus /> {picked.includes(path) ? "Folder added" : "Use this folder"}

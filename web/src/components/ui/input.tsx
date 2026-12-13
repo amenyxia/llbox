@@ -2,7 +2,7 @@ import { forwardRef, type InputHTMLAttributes, type TextareaHTMLAttributes, type
 import { cn } from "@/lib/utils";
 
 const base =
-  "w-full rounded-[3px] border border-line bg-surface px-3 text-fg placeholder:text-faint transition-colors " +
+  "w-full rounded-[3px] border border-line bg-surface px-3 text-base sm:text-sm text-fg placeholder:text-faint transition-colors " +
   "hover:border-line-strong focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 disabled:opacity-60";
 
 export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(function Input(
@@ -38,7 +38,7 @@ export function Field({
 }) {
   return (
     <div className={cn("space-y-1.5", className)}>
-      <div className="flex items-baseline justify-between gap-2">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
         <label htmlFor={htmlFor} className="text-[13px] font-medium text-fg">
           {label}
         </label>

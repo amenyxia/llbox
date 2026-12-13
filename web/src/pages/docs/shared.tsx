@@ -68,7 +68,7 @@ export function BulletList({ items }: { items: { label: string; text: ReactNode 
       {items.map((it) => (
         <li key={it.label} className="flex gap-2.5">
           <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-accent" />
-          <div>
+          <div className="min-w-0 break-words">
             <span className="font-medium text-fg">{it.label}:</span> <span className="text-muted">{it.text}</span>
           </div>
         </li>
@@ -145,14 +145,14 @@ export function CodeBlock({ title, code }: { title?: string; code: string }) {
         {title ? <span className="text-xs font-medium text-muted">{title}</span> : <span />}
         <CopyButton text={code} />
       </div>
-      <Code>{code}</Code>
+      <Code className="whitespace-pre break-normal">{code}</Code>
     </div>
   );
 }
 
 export function Shortcut({ keys, label }: { keys: ReactNode; label: string }) {
   return (
-    <div className="flex items-center justify-between gap-3 rounded-[3px] border border-line bg-raised/50 px-3 py-2">
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-line bg-raised/50 px-3 py-2">
       <span className="text-[13px] text-muted">{label}</span>
       <span className="inline-flex items-center gap-1">{keys}</span>
     </div>

@@ -277,9 +277,9 @@ export function SystemTab() {
                   Remember real VRAM &amp; RAM usage from previous loads for each model
                 </p>
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3 break-words">
                 {memoryCache.isError ? (
-                  <span className="text-[12px] text-bad">{errorMessage(memoryCache.error)}</span>
+                  <span className="text-[12px] break-words text-bad">{errorMessage(memoryCache.error)}</span>
                 ) : (
                   <>
                     {(memoryCache.data?.count ?? 0) > 0 ? (

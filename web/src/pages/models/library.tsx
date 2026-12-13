@@ -149,6 +149,7 @@ export function LibraryCard({
   const [duplicating, setDuplicating] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [expandedWarnings, setExpandedWarnings] = useState<Set<string>>(() => new Set());
   const [pending, setPending] = useState<{
     preset: LibraryIni;
     installId: string;
@@ -237,6 +238,7 @@ export function LibraryCard({
     const activatingThis = activate.isPending && activate.variables?.name === f.name;
     const deactivatingThis =
       deactivate.isPending && activeInstallIds.includes(deactivate.variables?.installId ?? "");
+    const warningsOpen = expandedWarnings.has(f.name);
 
     return (
       <div key={f.name} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 transition-colors hover:bg-raised/35">
@@ -244,22 +246,47 @@ export function LibraryCard({
           <div className="flex flex-wrap items-center gap-2">
             <p className="truncate font-medium">{f.name}</p>
             {activeNames.length > 0 ? (
-              <Badge tone="ok">
-                <Check /> Active · {activeNames.join(", ")}
+              <Badge tone="ok" className="max-w-full">
+                <Check /> <span className="truncate">Active · {activeNames.join(", ")}</span>
               </Badge>
             ) : null}
             {showRunnerBadge && runnerLabel ? <Badge>{runnerLabel}</Badge> : null}
           </div>
           <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted">
-            <span className="tabular">
+            <span className="min-w-0 break-words tabular">
               {f.models.length} model{f.models.length === 1 ? "" : "s"}
               {f.models.length ? `: ${f.models.slice(0, 3).join(", ")}${f.models.length > 3 ? ` and ${f.models.length - 3} more` : ""}` : ""}
             </span>
             <span>· {f.updated_by ? `saved by ${f.updated_by}, ` : ""}{when(f.updated_at)}</span>
             {f.warnings?.length ? (
-              <Tooltip content={f.warnings.join("\n")}><Badge tone="warn">{f.warnings.length} warning{f.warnings.length === 1 ? "" : "s"}</Badge></Tooltip>
+              <Tooltip content={f.warnings.join("\n")}>
+                <button
+                  type="button"
+                  aria-expanded={warningsOpen}
+                  onClick={() =>
+                    setExpandedWarnings((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(f.name)) next.delete(f.name);
+                      else next.add(f.name);
+                      return next;
+                    })
+                  }
+                  className="inline-flex cursor-pointer rounded-[2px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
+                >
+                  <Badge tone="warn">
+                    {f.warnings.length} warning{f.warnings.length === 1 ? "" : "s"}
+                  </Badge>
+                </button>
+              </Tooltip>
             ) : null}
           </div>
+          {f.warnings?.length && warningsOpen ? (
+            <ul className="mt-2 space-y-1 rounded-[3px] border border-warn/30 bg-warn-soft px-2.5 py-2 text-xs text-warn">
+              {f.warnings.map((w, idx) => (
+                <li key={idx} className="break-words">{w}</li>
+              ))}
+            </ul>
+          ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-1">
           {canEdit && isActive ? (
@@ -408,8 +435,8 @@ export function LibraryCard({
             Named <code className="text-fg">.ini</code> presets synced across your computers. Create from scratch or snapshot a live engine, edit with validation, and activate in one click.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="w-48">
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+          <div className="w-full sm:w-48">
             <Select
               aria-label="Sort presets"
               value={sortBy}

@@ -27,13 +27,13 @@ export function ComputerSwitcher() {
         <button
           aria-label={`Viewing ${current}. Switch computer`}
           className={cn(
-            "flex h-8 min-w-0 items-center gap-1.5 rounded-[3px] border px-2.5 text-[13px] font-medium hover:bg-raised",
+            "flex h-8 min-w-0 items-center gap-1.5 rounded-[3px] border px-2 sm:px-2.5 text-[13px] font-medium hover:bg-raised",
             m.remote ? "border-accent/40 bg-accent-soft text-accent" : "border-line bg-surface",
           )}
         >
           <Laptop className="size-4 shrink-0" />
-          <span className="hidden text-muted sm:inline">Viewing:</span>
-          <span className="max-w-24 truncate sm:max-w-40">{current}</span>
+          <span className="hidden text-muted md:inline">Viewing:</span>
+          <span className="max-w-20 truncate sm:max-w-36">{current}</span>
           <ChevronDown className="size-3.5 shrink-0 text-muted" />
         </button>
       </MenuTrigger>

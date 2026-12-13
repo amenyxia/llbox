@@ -105,7 +105,7 @@ export function PublicAddressCard() {
           ) : null}
           {q.data.this_computer_override ? (
             <p className="text-xs text-muted">
-              This computer uses its own public address instead: <span className="font-mono">{q.data.this_computer_override}</span> (set in config.yaml).
+              This computer uses its own public address instead: <span className="font-mono break-all">{q.data.this_computer_override}</span> (set in config.yaml).
             </p>
           ) : null}
           {save.isError ? <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(save.error)}</p> : null}

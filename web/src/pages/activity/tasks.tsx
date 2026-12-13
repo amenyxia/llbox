@@ -64,8 +64,8 @@ export function TasksPanel() {
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-48 flex-1 sm:max-w-64">
+      <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
+        <div className="relative col-span-2 sm:min-w-48 sm:flex-1 sm:max-w-64">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted" />
           <Input
             aria-label="Search tasks"
@@ -85,7 +85,7 @@ export function TasksPanel() {
             </button>
           ) : null}
         </div>
-        <div className="w-40">
+        <div className="w-full sm:w-40">
           <Select
             aria-label="Status"
             value={status}
@@ -93,7 +93,7 @@ export function TasksPanel() {
             options={[{ value: "all", label: "Any status" }, ...Object.entries(STATUS).map(([value, s]) => ({ value, label: s.label }))]}
           />
         </div>
-        <div className="w-40">
+        <div className="w-full sm:w-40">
           <Select aria-label="Kind" value={kind} onChange={setKind} options={[{ value: "all", label: "Any kind" }, ...kinds.map((k) => ({ value: k, label: kindLabel(k) }))]} />
         </div>
       </div>
@@ -138,7 +138,10 @@ export function TasksPanel() {
                     <div className="truncate text-xs text-muted">
                       {kindLabel(t.kind)}
                       {t.target ? ` · ${t.target}` : ""}
-                      <span className="sm:hidden"> · {duration(t)}</span>
+                      <span className="sm:hidden">
+                        {" "}· {duration(t)}
+                        {t.status === "running" && t.progress != null ? ` · ${Math.round(t.progress * 100)}%` : ""}
+                      </span>
                     </div>
                   </td>
                   <td>

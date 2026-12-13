@@ -39,9 +39,9 @@ export function AddressList({
       {value.length ? (
         <ol className="space-y-1.5">
           {value.map((a, i) => (
-            <li key={a} className="flex items-center gap-1.5 rounded-[3px] border border-line bg-surface px-2.5 py-1.5">
+            <li key={a} className="flex flex-wrap items-center gap-1.5 rounded-[3px] border border-line bg-surface px-2.5 py-1.5">
               <span className="w-4 shrink-0 text-center text-xs text-faint tabular">{i + 1}</span>
-              <span className="min-w-0 flex-1 font-mono text-[12.5px] break-all">{a}</span>
+              <span className="min-w-0 flex-1 basis-36 font-mono text-[12.5px] break-all">{a}</span>
               {i === 0 && value.length > 1 ? <Badge tone="accent">tried first</Badge> : null}
               <Button size="icon-sm" variant="ghost" aria-label={`Move ${a} up`} disabled={i === 0} onClick={() => move(i, -1)}>
                 <ArrowUp />
@@ -74,9 +74,9 @@ export function AddressList({
           <p className="text-xs text-muted">Found on this computer. Click to add.</p>
           <div className="flex flex-wrap gap-1.5">
             {open.map((s) => (
-              <Button key={s.address} size="sm" variant="outline" onClick={() => add(s.address)}>
-                <Plus /> <span className="font-mono text-[12px]">{s.address}</span>
-                <span className="text-faint">{s.kind === "vpn" ? "VPN" : "home network"}</span>
+              <Button key={s.address} size="sm" variant="outline" className="max-w-full" onClick={() => add(s.address)}>
+                <Plus className="shrink-0" /> <span className="max-w-full min-w-0 truncate font-mono text-[12px]">{s.address}</span>
+                <span className="shrink-0 text-faint">{s.kind === "vpn" ? "VPN" : "home network"}</span>
               </Button>
             ))}
           </div>

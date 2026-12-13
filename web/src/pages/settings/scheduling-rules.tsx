@@ -612,7 +612,7 @@ export function SchedulingRulesSection({
       {/* 4. Reserves & Priorities (2-column grid) */}
       <div className="grid gap-4 border-t border-line pt-4 md:grid-cols-2">
         <div className="space-y-2 rounded-[3px] border border-line bg-bg p-3">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h4 className="text-[13px] font-semibold tracking-[-0.01em]">Reserves</h4>
               <p className="text-xs text-muted">Memory headroom kept free</p>
@@ -672,7 +672,7 @@ export function SchedulingRulesSection({
                       }))
                     }
                     placeholder="gpu0"
-                    className="h-7 flex-1 px-2 font-mono text-[12px]"
+                    className="h-7 min-w-0 flex-1 px-2 font-mono text-[12px]"
                   />
                   <Input
                     aria-label={`Reserve size ${idx + 1}`}
@@ -711,7 +711,7 @@ export function SchedulingRulesSection({
         </div>
 
         <div className="space-y-2 rounded-[3px] border border-line bg-bg p-3">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h4 className="text-[13px] font-semibold tracking-[-0.01em]">Priorities</h4>
               <p className="text-xs text-muted">Higher priority stays loaded longer (default 0)</p>

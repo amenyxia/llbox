@@ -450,7 +450,7 @@ export function LayersEditor() {
           </div>
         ) : null}
 
-        <div className="divide-y divide-line">
+        <div className="max-h-60 divide-y divide-line overflow-y-auto md:max-h-none md:overflow-visible">
           {effectiveInstall ? (
             <div className="p-1.5">
               <div className="px-2 py-1 text-[11px] font-semibold tracking-wider text-faint uppercase">Engine default [*]</div>
@@ -541,7 +541,7 @@ export function LayersEditor() {
                   {dirty ? <Badge tone="warn">unsaved</Badge> : null}
                 </div>
                 <p className="mt-0.5 text-xs text-muted">
-                  Scope: <code className="text-fg">{activeScope}</code>
+                  Scope: <code className="break-all text-fg">{activeScope}</code>
                   {meta.kind === "install" ? " — inherited by every model on this engine." : null}
                   {meta.kind === "tag" ? " — applied to models carrying this tag (in tag order)." : null}
                   {meta.kind === "profile" ? " — applied on top of models when this profile is active." : null}
@@ -661,7 +661,7 @@ export function LayersEditor() {
                       onChange={(e) => setNewKey(e.target.value)}
                       placeholder="key (e.g. ctx-size)"
                       list="layer-catalog-keys"
-                      className="h-8 w-48 font-mono text-xs"
+                      className="h-8 w-full font-mono text-xs sm:w-48"
                     />
                     <datalist id="layer-catalog-keys">
                       {catalogParams.map((p) => (
@@ -693,8 +693,8 @@ export function LayersEditor() {
                     <div className="bg-raised/35 px-4 py-1.5 text-xs font-semibold text-muted">Custom keys</div>
                     {customKeys.map((k) => (
                       <div key={k} className="grid gap-x-6 gap-y-2 border-t border-line px-4 py-2.5 md:grid-cols-[minmax(0,1fr)_minmax(0,19rem)]">
-                        <div className="flex items-center gap-2">
-                          <code className="text-[12.5px] font-medium text-fg">{k}</code>
+                        <div className="flex min-w-0 items-center gap-2">
+                          <code className="min-w-0 break-all text-[12.5px] font-medium text-fg">{k}</code>
                           <Badge>custom</Badge>
                         </div>
                         <div className="flex items-center gap-1.5">

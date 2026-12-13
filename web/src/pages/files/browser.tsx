@@ -471,7 +471,7 @@ export function EditFileDialog({
               {dirty && canManage ? <Badge tone="warn">Unsaved</Badge> : null}
             </span>
           }
-          description={<span className="font-mono text-xs">{file.path}</span>}
+          description={<span className="font-mono text-xs break-all">{file.path}</span>}
           footer={
             <>
               <Button variant="ghost" onClick={onClose}>
@@ -697,7 +697,7 @@ export function PullFromPeerDialog({
                     >
                       <Folder className="size-4 shrink-0 text-accent" />
                       <span className="min-w-0 flex-1 truncate font-medium">{e.name}</span>
-                      <span className="font-mono text-xs text-muted tabular">{formatBytes(e.size)}</span>
+                      <span className="shrink-0 font-mono text-xs text-muted tabular">{formatBytes(e.size)}</span>
                     </button>
                   ) : (
                     <div key={e.path} className="flex items-center gap-2 px-3 py-2 text-[13px] hover:bg-raised/60">
@@ -706,15 +706,17 @@ export function PullFromPeerDialog({
                         type="button"
                         disabled={pull.isPending}
                         onClick={() => pull.mutate(e)}
-                        className="min-w-0 flex-1 truncate text-left hover:text-accent disabled:opacity-60"
+                        className="min-w-0 flex-1 text-left hover:text-accent disabled:opacity-60"
                         title={`Pull ${e.name} to ${join(destDir, e.name)}`}
                       >
-                        {e.name}
+                        <span className="block truncate">{e.name}</span>
+                        <span className="block font-mono text-[11px] text-muted tabular sm:hidden">{formatBytes(e.size)}</span>
                       </button>
-                      <span className="font-mono text-xs text-muted tabular">{formatBytes(e.size)}</span>
+                      <span className="hidden shrink-0 font-mono text-xs text-muted tabular sm:inline">{formatBytes(e.size)}</span>
                       <Button
                         size="sm"
                         variant="outline"
+                        className="shrink-0"
                         loading={pull.isPending && pullingPath === e.path}
                         disabled={pull.isPending}
                         onClick={() => pull.mutate(e)}
@@ -1151,7 +1153,7 @@ export function FileBrowser({
                       className="size-3.5 cursor-pointer align-middle accent-[var(--color-accent)]"
                     />
                   </td>
-                  <td className="max-w-[16rem] sm:max-w-md">
+                  <td className="max-w-[44vw] sm:max-w-md">
                     {e.dir ? (
                       <button type="button" onClick={() => onPath(e.path)} className="flex max-w-full items-center gap-2 font-medium hover:text-accent">
                         <Folder className="size-4 shrink-0 text-accent" />

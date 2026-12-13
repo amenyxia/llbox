@@ -424,7 +424,7 @@ function GpuWidget() {
           const frac = g.vram_total_bytes ? g.vram_used_bytes / g.vram_total_bytes : 0;
           return (
             <div key={g.index} className="space-y-1">
-              <div className="flex items-baseline justify-between gap-3 text-[13px]">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-[13px]">
                 <span className="min-w-0 truncate font-medium">{g.name}</span>
                 <span className="shrink-0 text-xs text-muted tabular">
                   {formatBytes(g.vram_used_bytes)} / {formatBytes(g.vram_total_bytes)}
@@ -438,7 +438,7 @@ function GpuWidget() {
         })}
         {mem && mem.total_bytes > 0 ? (
           <div className="space-y-1">
-            <div className="flex items-baseline justify-between gap-3 text-[13px]">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-[13px]">
               <span className="min-w-0 truncate font-medium">System memory</span>
               <span className="shrink-0 text-xs text-muted tabular">
                 {formatBytes(mem.used_bytes)} / {formatBytes(mem.total_bytes)} ({Math.round(mem.percent)}%)
@@ -463,7 +463,7 @@ function GpuWidget() {
         const name = gm ? (hw.data?.gpus.find((g) => g.index === Number(gm[1]))?.name ?? `GPU ${gm[1]}`) : k === "ram" ? "System memory" : k;
         return (
           <div key={k} className="space-y-1">
-            <div className="flex items-baseline justify-between gap-3 text-[13px]">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-[13px]">
               <span className="min-w-0 truncate">{name}</span>
               <span className="shrink-0 text-xs text-muted tabular">
                 {formatBytes(used)} of {formatBytes(cap)}
@@ -735,7 +735,7 @@ function EmbedWidget({ install, instance, url, title }: { install: string; insta
         title={title || "Embedded UI"}
         className={cn(
           "w-full rounded-[3px] border border-line bg-surface transition-[height] duration-200",
-          expanded ? "h-[80vh]" : "h-[520px]",
+          expanded ? "h-[80vh]" : "h-[65vh] sm:h-[520px]",
         )}
         allow="clipboard-read; clipboard-write"
       />

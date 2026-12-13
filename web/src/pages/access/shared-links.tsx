@@ -78,8 +78,8 @@ export function SharedLinksPanel() {
               <tr>
                 <th>What</th>
                 <th>Status</th>
-                <th>Downloads</th>
-                <th>Expires</th>
+                <th className="hidden sm:table-cell">Downloads</th>
+                <th className="hidden sm:table-cell">Expires</th>
                 <th>
                   <span className="sr-only">Actions</span>
                 </th>
@@ -90,14 +90,17 @@ export function SharedLinksPanel() {
                 const st = STATUS[s.status] ?? { tone: "neutral" as Tone, label: s.status };
                 return (
                   <tr key={s.id}>
-                    <td className="min-w-44 max-w-64">
+                    <td className="max-w-64 sm:min-w-44">
                       <div className="truncate font-medium">{s.title || "Untitled"}</div>
                       <div className="text-xs text-muted">{KIND[s.kind] ?? s.kind} · made {timeAgo(new Date(s.created_at).toISOString())}</div>
+                      <div className="mt-0.5 text-xs text-faint sm:hidden">
+                        {s.downloads}{s.max_downloads ? ` of ${s.max_downloads}` : ""} {s.downloads === 1 && !s.max_downloads ? "download" : "downloads"} · {s.status === "active" ? `expires ${expiresIn(s.expires_at)}` : formatDate(new Date(s.expires_at).toISOString())}
+                      </div>
                     </td>
                     <td><Badge tone={st.tone}>{st.label}</Badge></td>
-                    <td className="tabular whitespace-nowrap">{s.downloads}{s.max_downloads ? ` of ${s.max_downloads}` : ""}</td>
-                    <td className="whitespace-nowrap text-muted">{s.status === "active" ? expiresIn(s.expires_at) : formatDate(new Date(s.expires_at).toISOString())}</td>
-                    <td className="text-right">
+                    <td className="hidden tabular whitespace-nowrap sm:table-cell">{s.downloads}{s.max_downloads ? ` of ${s.max_downloads}` : ""}</td>
+                    <td className="hidden whitespace-nowrap text-muted sm:table-cell">{s.status === "active" ? expiresIn(s.expires_at) : formatDate(new Date(s.expires_at).toISOString())}</td>
+                    <td className="whitespace-nowrap text-right">
                       {s.status === "active" ? (
                         <Confirm
                           trigger={<Button size="sm" variant="ghost">Turn off</Button>}

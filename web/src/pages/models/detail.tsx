@@ -181,7 +181,7 @@ function DetailsTab({ model }: { model: Model }) {
           <Textarea id="md-notes" value={notes} onChange={(e) => setNotes(e.target.value)} rows={4} disabled={!canEdit} />
         </Field>
         <dl className="grid gap-x-6 gap-y-1 text-xs text-muted sm:grid-cols-2">
-          <div>Model ID: <span className="font-mono text-fg">{model.id}</span></div>
+          <div>Model ID: <span className="font-mono break-all text-fg">{model.id}</span></div>
           <div>Engine: <span className="text-fg">{model.install_id}</span></div>
           <div>Created: {formatDate(model.created_at)}</div>
           <div>Updated: {formatDate(model.updated_at)}</div>
@@ -312,7 +312,7 @@ export function ModelDetailPage({ id }: { id: string }) {
             <StateBadge state={run.state} />
           </h1>
           <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted">
-            {model.name !== model.id ? <span className="font-mono">{model.id}</span> : null}
+            {model.name !== model.id ? <span className="font-mono break-all">{model.id}</span> : null}
             <Badge>{model.install_id}</Badge>
             {model.tags.map((t) => (
               <Badge key={t}>{t}</Badge>

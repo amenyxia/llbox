@@ -284,7 +284,7 @@ export function SchedulingMatrix({ policy, targetOptions, canEdit, onCommit }: S
               <tr className="border-b border-line bg-raised">
                 <th
                   scope="col"
-                  className="sticky left-0 z-10 min-w-[160px] border-r border-line bg-raised px-2.5 py-2 text-[11px] font-medium text-muted"
+                  className="sticky left-0 z-10 min-w-[110px] border-r border-line bg-raised px-2.5 py-2 text-[11px] font-medium text-muted sm:min-w-[160px]"
                 >
                   <span className="block leading-tight">When loading ↓</span>
                   <span className="block text-[10px] font-normal text-faint">…while running →</span>
@@ -313,7 +313,7 @@ export function SchedulingMatrix({ policy, targetOptions, canEdit, onCommit }: S
                       className="sticky left-0 z-10 border-r border-line bg-surface px-2.5 py-1.5 font-medium text-fg"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="max-w-[140px] truncate">{loading.label}</span>
+                        <span className="max-w-[96px] truncate sm:max-w-[140px]">{loading.label}</span>
                         {prio !== 0 ? (
                           <span
                             title={`Priority ${prio > 0 ? `+${prio}` : prio}`}
@@ -420,9 +420,9 @@ export function SchedulingMatrix({ policy, targetOptions, canEdit, onCommit }: S
                     variant="outline"
                     size="sm"
                     onClick={() => handleSwapPair(selectedPair.loading, selectedPair.running)}
-                    className="h-7 px-2.5 text-[12px]"
+                    className="h-auto min-h-7 px-2.5 py-1 text-left text-[12px] whitespace-normal"
                   >
-                    <RefreshCw className="size-3.5" />
+                    <RefreshCw className="size-3.5 shrink-0" />
                     Swap pair
                   </Button>
                   <Button
@@ -430,9 +430,9 @@ export function SchedulingMatrix({ policy, targetOptions, canEdit, onCommit }: S
                     variant="outline"
                     size="sm"
                     onClick={() => handleAddEvictRule(selectedPair.loading, selectedPair.running)}
-                    className="h-7 px-2.5 text-[12px]"
+                    className="h-auto min-h-7 px-2.5 py-1 text-left text-[12px] whitespace-normal"
                   >
-                    <Zap className="size-3.5" />
+                    <Zap className="size-3.5 shrink-0" />
                     Evict {selectedPair.running.label} when {selectedPair.loading.label} loads
                   </Button>
                   <Button
@@ -440,9 +440,9 @@ export function SchedulingMatrix({ policy, targetOptions, canEdit, onCommit }: S
                     variant="outline"
                     size="sm"
                     onClick={() => handlePinRunning(selectedPair.running)}
-                    className="h-7 px-2.5 text-[12px]"
+                    className="h-auto min-h-7 px-2.5 py-1 text-left text-[12px] whitespace-normal"
                   >
-                    <Pin className="size-3.5" />
+                    <Pin className="size-3.5 shrink-0" />
                     Pin {selectedPair.running.label}
                   </Button>
                 </>
@@ -455,9 +455,9 @@ export function SchedulingMatrix({ policy, targetOptions, canEdit, onCommit }: S
                     variant="outline"
                     size="sm"
                     onClick={() => handlePinRunning(selectedPair.running)}
-                    className="h-7 px-2.5 text-[12px]"
+                    className="h-auto min-h-7 px-2.5 py-1 text-left text-[12px] whitespace-normal"
                   >
-                    <Pin className="size-3.5" />
+                    <Pin className="size-3.5 shrink-0" />
                     Pin {selectedPair.running.label}
                   </Button>
                   {hasExactEvict ? (
@@ -466,9 +466,9 @@ export function SchedulingMatrix({ policy, targetOptions, canEdit, onCommit }: S
                       variant="outline"
                       size="sm"
                       onClick={() => handleRemoveExactEvictRule(selectedPair.loading, selectedPair.running)}
-                      className="h-7 px-2.5 text-[12px]"
+                      className="h-auto min-h-7 px-2.5 py-1 text-left text-[12px] whitespace-normal"
                     >
-                      <Trash2 className="size-3.5" />
+                      <Trash2 className="size-3.5 shrink-0" />
                       Remove evict rule
                     </Button>
                   ) : null}
@@ -487,9 +487,9 @@ export function SchedulingMatrix({ policy, targetOptions, canEdit, onCommit }: S
                       : "Pinned by a wildcard pattern in a persistent group; edit the group directly."
                   }
                   onClick={() => handleUnpinRunning(selectedPair.running)}
-                  className="h-7 px-2.5 text-[12px]"
+                  className="h-auto min-h-7 px-2.5 py-1 text-left text-[12px] whitespace-normal"
                 >
-                  <PinOff className="size-3.5" />
+                  <PinOff className="size-3.5 shrink-0" />
                   Unpin {selectedPair.running.label}
                 </Button>
               ) : null}

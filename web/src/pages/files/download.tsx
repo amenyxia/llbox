@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
@@ -622,7 +622,7 @@ function TriStateCheckbox({
       }}
       onChange={onChange}
       onClick={(e) => e.stopPropagation()}
-      className="size-3.5 shrink-0 cursor-pointer accent-[var(--color-accent)]"
+      className="size-4 shrink-0 cursor-pointer accent-[var(--color-accent)]"
     />
   );
 }
@@ -972,7 +972,7 @@ function RepoPicker({
                   </span>
                 </div>
 
-                <div className="relative min-w-0 basis-52">
+                <div className="relative w-full min-w-0 sm:w-52">
                   <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-faint" />
                   <Input
                     value={fileFilter}
@@ -1021,8 +1021,8 @@ function RepoPicker({
                         <div
                           key={`dir:${node.path}`}
                           onClick={() => toggleDir(node.path)}
-                          style={{ paddingLeft: `${8 + depth * 16}px` }}
-                          className="flex cursor-pointer items-center gap-2 py-1.5 pr-3 text-[12.5px] select-none hover:bg-raised/60"
+                          style={{ "--tree-depth": Math.min(depth, 4) } as CSSProperties}
+                          className="flex cursor-pointer items-center gap-2 py-2 pr-3 pl-[calc(8px+var(--tree-depth)*10px)] text-[12.5px] select-none hover:bg-raised/60 sm:py-1.5 sm:pl-[calc(8px+var(--tree-depth)*16px)]"
                         >
                           <button
                             type="button"
@@ -1032,7 +1032,7 @@ function RepoPicker({
                               e.stopPropagation();
                               toggleDir(node.path);
                             }}
-                            className="grid size-4 shrink-0 place-items-center text-muted hover:text-fg"
+                            className="-m-1 grid shrink-0 place-items-center p-1 text-muted hover:text-fg"
                           >
                             {expanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
                           </button>
@@ -1044,7 +1044,7 @@ function RepoPicker({
                           <span className="min-w-0 flex-1 truncate font-mono text-[12px] font-medium text-fg" title={node.path}>
                             {node.name}/
                           </span>
-                          <span className="shrink-0 font-mono text-[11px] text-muted tabular">
+                          <span className="hidden shrink-0 font-mono text-[11px] text-muted tabular sm:inline">
                             {node.fileCount} {node.fileCount === 1 ? "file" : "files"}
                           </span>
                           <span className="shrink-0 font-mono text-xs text-muted tabular">
@@ -1066,25 +1066,29 @@ function RepoPicker({
                     return (
                       <label
                         key={`file:${node.path}`}
-                        style={{ paddingLeft: `${8 + depth * 16}px` }}
-                        className="flex cursor-pointer items-center gap-2 py-1.5 pr-3 text-[12.5px] hover:bg-raised/60"
+                        style={{ "--tree-depth": Math.min(depth, 4) } as CSSProperties}
+                        className="flex cursor-pointer items-start gap-2 py-2 pr-3 pl-[calc(8px+var(--tree-depth)*10px)] text-[12.5px] hover:bg-raised/60 sm:items-center sm:py-1.5 sm:pl-[calc(8px+var(--tree-depth)*16px)]"
                       >
-                        <span className="size-4 shrink-0" aria-hidden="true" />
+                        <span className="hidden size-4 shrink-0 sm:inline-block" aria-hidden="true" />
                         <input
                           type="checkbox"
-                          className="size-3.5 shrink-0 cursor-pointer accent-[var(--color-accent)]"
+                          className="mt-0.5 size-4 shrink-0 cursor-pointer accent-[var(--color-accent)] sm:mt-0"
                           checked={selectedFiles.has(node.path)}
                           onChange={(e) => toggleFile(node.path, e.target.checked)}
                         />
-                        <span className="min-w-0 flex-1 truncate font-mono text-[12px]" title={node.path}>
-                          {node.name}
-                        </span>
-                        {isMmproj ? (
-                          <Badge tone="neutral">mmproj</Badge>
-                        ) : isGguf ? (
-                          <Badge tone="accent">GGUF</Badge>
-                        ) : null}
-                        <span className="shrink-0 font-mono text-xs text-muted tabular">{formatBytes(node.size)}</span>
+                        <div className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:items-center sm:gap-2">
+                          <span className="min-w-0 flex-1 truncate font-mono text-[12px]" title={node.path}>
+                            {node.name}
+                          </span>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {isMmproj ? (
+                              <Badge tone="neutral">mmproj</Badge>
+                            ) : isGguf ? (
+                              <Badge tone="accent">GGUF</Badge>
+                            ) : null}
+                            <span className="font-mono text-xs text-muted tabular">{formatBytes(node.size)}</span>
+                          </div>
+                        </div>
                       </label>
                     );
                   })
@@ -1164,7 +1168,7 @@ function ActiveDownload({
         title={t.data?.title ?? `Download ${job.repo}`}
         description={
           <span>
-            Saving into <span className="font-mono text-[12px] text-fg">{job.dest}</span>
+            Saving into <span className="font-mono text-[12px] break-all text-fg">{job.dest}</span>
             {job.revision && job.revision !== "main" ? (
               <span className="ml-2 font-mono text-[12px] text-muted">@{job.revision}</span>
             ) : null}
@@ -1489,7 +1493,7 @@ export function Downloader({
               </div>
 
               {results.length === 0 ? (
-                <div className="flex items-center justify-between rounded-[3px] border border-line px-3 py-2.5 text-[13px] text-muted">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-line px-3 py-2.5 text-[13px] text-muted">
                   <span>No matching repositories for this filter.</span>
                   <Button size="sm" variant="ghost" onClick={() => setFilter("all")}>
                     Show all

@@ -89,6 +89,8 @@ export function DocsPage({ topic }: { topic?: string }) {
   const [subId, setSubId] = useState<string>(() => resolveSubId(current, readSubFromUrl()));
   const pendingSubRef = useRef<{ topicId: DocTopic; subId: string } | null>(null);
   const didMountRef = useRef(false);
+  const mobileTopicsRef = useRef<HTMLDivElement>(null);
+  const mobileSubdocsRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const pending = pendingSubRef.current;
@@ -125,6 +127,14 @@ export function DocsPage({ topic }: { topic?: string }) {
 
   const activeSubdoc = current.subdocs.find((s) => s.id === subId) ?? current.subdocs[0];
   const activeSubId = activeSubdoc?.id ?? "";
+
+  useEffect(() => {
+    mobileTopicsRef.current?.querySelector<HTMLElement>('[data-active="true"]')?.scrollIntoView({ inline: "nearest", block: "nearest" });
+  }, [activeId]);
+
+  useEffect(() => {
+    mobileSubdocsRef.current?.querySelector<HTMLElement>('[data-active="true"]')?.scrollIntoView({ inline: "nearest", block: "nearest" });
+  }, [activeId, activeSubId]);
 
   const selectSubdoc = (nextSubId: string) => {
     const resolved = resolveSubId(current, nextSubId);
@@ -196,13 +206,19 @@ export function DocsPage({ topic }: { topic?: string }) {
       {/* Mobile topic search + strips */}
       <div className="mb-4 space-y-2 lg:hidden">
         <DocsSearchInput value={query} onChange={setQuery} />
-        <div className="flex gap-2 overflow-x-auto pb-1" role="navigation" aria-label="Documentation topics">
+        <div
+          ref={mobileTopicsRef}
+          className="flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          role="navigation"
+          aria-label="Documentation topics"
+        >
           {filteredEntries.length > 0 ? (
             filteredEntries.map(({ topic: t, subdocs }) => {
               const on = t.id === activeId;
               return (
                 <Link
                   key={t.id}
+                  data-active={on ? "true" : undefined}
                   to="/docs/$topic"
                   params={{ topic: t.id }}
                   search={hasQuery && subdocs[0] ? ({ sub: subdocs[0].id } as never) : undefined}
@@ -236,13 +252,19 @@ export function DocsPage({ topic }: { topic?: string }) {
         </div>
 
         {showMobileSubdocs ? (
-          <div className="mt-2 flex gap-2 overflow-x-auto pb-1" role="navigation" aria-label="Topic sections">
+          <div
+            ref={mobileSubdocsRef}
+            className="mt-2 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            role="navigation"
+            aria-label="Topic sections"
+          >
             {mobileSubdocs.map((s) => {
               const subOn = s.id === activeSubId;
               return (
                 <button
                   key={s.id}
                   type="button"
+                  data-active={subOn ? "true" : undefined}
                   onClick={() => selectSubdoc(s.id)}
                   aria-current={subOn ? "page" : undefined}
                   className={cn(
@@ -383,16 +405,16 @@ export function DocsPage({ topic }: { topic?: string }) {
 
           <div className="space-y-4">{activeSubdoc ? activeSubdoc.render() : null}</div>
 
-          <div className="flex items-center justify-between gap-3 border-t border-line pt-4">
+          <div className="flex flex-col gap-2 border-t border-line pt-4 sm:flex-row sm:items-center sm:justify-between">
             {prevEntry ? (
               prevEntry.topic.id === current.id ? (
                 <button
                   type="button"
                   onClick={() => selectSubdoc(prevEntry.subdoc.id)}
-                  className={buttonClass("ghost", "sm")}
+                  className={cn(buttonClass("ghost", "sm"), "max-w-full min-w-0 justify-start self-start")}
                 >
-                  <ArrowLeft />
-                  {prevEntry.subdoc.title}
+                  <ArrowLeft className="shrink-0" />
+                  <span className="truncate">{prevEntry.subdoc.title}</span>
                 </button>
               ) : (
                 <Link
@@ -402,24 +424,26 @@ export function DocsPage({ topic }: { topic?: string }) {
                   onClick={() => {
                     pendingSubRef.current = { topicId: prevEntry.topic.id, subId: prevEntry.subdoc.id };
                   }}
-                  className={buttonClass("ghost", "sm")}
+                  className={cn(buttonClass("ghost", "sm"), "max-w-full min-w-0 justify-start self-start")}
                 >
-                  <ArrowLeft />
-                  {prevEntry.topic.title}: {prevEntry.subdoc.title}
+                  <ArrowLeft className="shrink-0" />
+                  <span className="truncate">
+                    {prevEntry.topic.title}: {prevEntry.subdoc.title}
+                  </span>
                 </Link>
               )
             ) : (
-              <span />
+              <span className="hidden sm:inline" />
             )}
             {nextEntry ? (
               nextEntry.topic.id === current.id ? (
                 <button
                   type="button"
                   onClick={() => selectSubdoc(nextEntry.subdoc.id)}
-                  className={buttonClass("ghost", "sm")}
+                  className={cn(buttonClass("ghost", "sm"), "max-w-full min-w-0 justify-end self-end")}
                 >
-                  {nextEntry.subdoc.title}
-                  <ArrowRight />
+                  <span className="truncate">{nextEntry.subdoc.title}</span>
+                  <ArrowRight className="shrink-0" />
                 </button>
               ) : (
                 <Link
@@ -429,10 +453,12 @@ export function DocsPage({ topic }: { topic?: string }) {
                   onClick={() => {
                     pendingSubRef.current = { topicId: nextEntry.topic.id, subId: nextEntry.subdoc.id };
                   }}
-                  className={buttonClass("ghost", "sm")}
+                  className={cn(buttonClass("ghost", "sm"), "max-w-full min-w-0 justify-end self-end")}
                 >
-                  {nextEntry.topic.title}: {nextEntry.subdoc.title}
-                  <ArrowRight />
+                  <span className="truncate">
+                    {nextEntry.topic.title}: {nextEntry.subdoc.title}
+                  </span>
+                  <ArrowRight className="shrink-0" />
                 </Link>
               )
             ) : null}
