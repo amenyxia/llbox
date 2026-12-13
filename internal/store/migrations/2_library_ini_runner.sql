@@ -1,0 +1,1 @@
+ALTER TABLE library_ini ADD COLUMN runner TEXT NOT NULL DEFAULT '';

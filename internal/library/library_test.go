@@ -141,11 +141,11 @@ func TestTotalSizeCap(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, err := s.PutINI(ctx, "late", "[m]\nmodel = "+strings.Repeat("y", 200<<10)+"\n", "a", false)
+	_, err := s.PutINI(ctx, "late", "[m]\nmodel = "+strings.Repeat("y", 200<<10)+"\n", "", "a", false)
 	if !isInvalid(err) || !strings.Contains(err.Error(), "no room") {
 		t.Fatalf("over the total: %v", err)
 	}
-	if _, err := s.PutINI(ctx, "small", "[m]\nmodel = a.gguf\n", "a", false); err != nil {
+	if _, err := s.PutINI(ctx, "small", "[m]\nmodel = a.gguf\n", "", "a", false); err != nil {
 		t.Fatalf("a small file still fits: %v", err)
 	}
 }
@@ -153,7 +153,7 @@ func TestTotalSizeCap(t *testing.T) {
 func TestINILibrary(t *testing.T) {
 	ctx := context.Background()
 	s, changes := open(t)
-	f, err := s.PutINI(ctx, "home models", iniText, "alice", true)
+	f, err := s.PutINI(ctx, "home models", iniText, "", "alice", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,10 +164,10 @@ func TestINILibrary(t *testing.T) {
 		t.Fatalf("changes: %v", *changes)
 	}
 	var con *Conflict
-	if _, err := s.PutINI(ctx, "home models", iniText, "a", true); !errors.As(err, &con) {
+	if _, err := s.PutINI(ctx, "home models", iniText, "", "a", true); !errors.As(err, &con) {
 		t.Fatalf("create twice: %v", err)
 	}
-	if _, err := s.PutINI(ctx, "home models", "[tiny]\nmodel = z.gguf\n", "bob", false); err != nil {
+	if _, err := s.PutINI(ctx, "home models", "[tiny]\nmodel = z.gguf\n", "", "bob", false); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := s.INI(ctx, "home models")
@@ -190,7 +190,7 @@ func TestINILibrary(t *testing.T) {
 		"only star":    {"a", "[*]\nctx-size = 1\n"},
 		"bad model id": {"a", "[not a valid id!]\nmodel = x\n"},
 	} {
-		if _, err := s.PutINI(ctx, c.name, c.text, "a", false); !isInvalid(err) {
+		if _, err := s.PutINI(ctx, c.name, c.text, "", "a", false); !isInvalid(err) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -236,7 +236,7 @@ func TestINIRunnerStore(t *testing.T) {
 	ctx := context.Background()
 	s, _ := open(t)
 
-	withRunner, err := s.PutINI(ctx, "with-runner", "# llbox-runner: llama.cpp\n"+iniText, "alice", true)
+	withRunner, err := s.PutINI(ctx, "with-runner", "# llbox-runner: llama.cpp\n"+iniText, "", "alice", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,12 +244,26 @@ func TestINIRunnerStore(t *testing.T) {
 		t.Fatalf("PutINI(with-runner).Runner = %q, want %q", withRunner.Runner, "llama.cpp")
 	}
 
-	withoutRunner, err := s.PutINI(ctx, "without-runner", iniText, "alice", true)
+	withoutRunner, err := s.PutINI(ctx, "without-runner", iniText, "", "alice", true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if withoutRunner.Runner != "" {
 		t.Fatalf("PutINI(without-runner).Runner = %q, want empty", withoutRunner.Runner)
+	}
+
+	explicitRunner, err := s.PutINI(ctx, "explicit-runner", "# llbox-runner: llama.cpp\n"+iniText, "  ik_llama-1  ", "alice", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if explicitRunner.Runner != "ik_llama-1" {
+		t.Fatalf("PutINI(explicit-runner).Runner = %q, want %q", explicitRunner.Runner, "ik_llama-1")
+	}
+
+	for _, bad := range []string{".hidden", "llama cpp", "a/b", strings.Repeat("a", 65)} {
+		if _, err := s.PutINI(ctx, "bad-runner", iniText, bad, "alice", false); !isInvalid(err) {
+			t.Fatalf("PutINI(bad runner %q) = %v, want *Invalid", bad, err)
+		}
 	}
 
 	gotWith, err := s.INI(ctx, "with-runner")
@@ -268,6 +282,14 @@ func TestINIRunnerStore(t *testing.T) {
 		t.Fatalf("INI(without-runner).Runner = %q, want empty", gotWithout.Runner)
 	}
 
+	gotExplicit, err := s.INI(ctx, "explicit-runner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotExplicit.Runner != "ik_llama-1" {
+		t.Fatalf("INI(explicit-runner).Runner = %q, want %q", gotExplicit.Runner, "ik_llama-1")
+	}
+
 	list, err := s.INIs(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -281,5 +303,54 @@ func TestINIRunnerStore(t *testing.T) {
 	}
 	if byName["without-runner"].Runner != "" {
 		t.Fatalf("INIs()[without-runner].Runner = %q, want empty", byName["without-runner"].Runner)
+	}
+	if byName["explicit-runner"].Runner != "ik_llama-1" {
+		t.Fatalf("INIs()[explicit-runner].Runner = %q, want %q", byName["explicit-runner"].Runner, "ik_llama-1")
+	}
+}
+
+func TestActiveINIsAndClear(t *testing.T) {
+	ctx := context.Background()
+	s, _ := open(t)
+
+	if err := s.SetActiveINI(ctx, "   ", "preset1"); !isInvalid(err) {
+		t.Fatalf("SetActiveINI(empty) = %v, want *Invalid", err)
+	}
+	if err := s.ClearActiveINI(ctx, "   "); !isInvalid(err) {
+		t.Fatalf("ClearActiveINI(empty) = %v, want *Invalid", err)
+	}
+
+	if err := s.SetActiveINI(ctx, "inst-a", "preset-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetActiveINI(ctx, "inst-b", "preset-2"); err != nil {
+		t.Fatal(err)
+	}
+
+	active, err := s.ActiveINIs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(active) != 2 || active["inst-a"] != "preset-1" || active["inst-b"] != "preset-2" {
+		t.Fatalf("ActiveINIs() = %v", active)
+	}
+
+	if err := s.ClearActiveINI(ctx, "inst-a"); err != nil {
+		t.Fatal(err)
+	}
+	active, err = s.ActiveINIs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(active) != 1 || active["inst-b"] != "preset-2" {
+		t.Fatalf("ActiveINIs() after ClearActiveINI = %v", active)
+	}
+	if _, exists := active["inst-a"]; exists {
+		t.Fatalf("inst-a still present in ActiveINIs: %v", active)
+	}
+
+	// Clearing an already-absent install id succeeds.
+	if err := s.ClearActiveINI(ctx, "inst-a"); err != nil {
+		t.Fatalf("ClearActiveINI(absent) = %v", err)
 	}
 }

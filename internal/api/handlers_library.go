@@ -29,6 +29,7 @@ func (a *API) libraryRoutes() {
 	a.handle("GET /api/v2/library/ini/active", "library.ini.active", auth.ModelsRead, a.libGate(a.activeLibINIs))
 	a.handle("GET /api/v2/library/ini/{name}", "library.ini.get", auth.ModelsRead, a.libGate(a.getLibINI))
 	a.handle("POST /api/v2/library/ini", "library.ini.create", auth.ModelsEdit, a.libGate(a.createLibINI))
+	a.handle("POST /api/v2/library/ini/deactivate", "library.ini.deactivate", auth.ModelsEdit, a.libGate(a.deactivateLibINI))
 	a.handle("POST /api/v2/library/ini/{id}/activate", "library.ini.activate", auth.ModelsEdit, a.libGate(a.activateLibINI))
 	a.handle("PUT /api/v2/library/ini/{name}", "library.ini.put", auth.ModelsEdit, a.libGate(a.putLibINI))
 	a.handle("DELETE /api/v2/library/ini/{name}", "library.ini.delete", auth.ModelsEdit, a.libGate(a.deleteLibINI))
@@ -170,8 +171,9 @@ func (a *API) getLibINI(w http.ResponseWriter, r *http.Request, _ *auth.Principa
 }
 
 type libINIInput struct {
-	Name string `json:"name"` // create only
-	Text string `json:"text"`
+	Name   string  `json:"name"`             // create only
+	Text   string  `json:"text"`
+	Runner *string `json:"runner,omitempty"` // omitted on PUT preserves existing runner
 }
 
 func (a *API) putINI(w http.ResponseWriter, r *http.Request, p *auth.Principal, name string, create bool) {
@@ -182,7 +184,18 @@ func (a *API) putINI(w http.ResponseWriter, r *http.Request, p *auth.Principal, 
 	if create {
 		name = in.Name
 	}
-	f, err := a.d.Library.PutINI(r.Context(), name, in.Text, p.ActorName(), create)
+	runner := ""
+	if in.Runner != nil {
+		runner = *in.Runner
+	} else if !create {
+		if cur, err := a.d.Library.INI(r.Context(), name); err == nil {
+			runner = cur.Runner
+		} else if !errors.Is(err, library.ErrNotFound) {
+			a.writeLibraryErr(w, err)
+			return
+		}
+	}
+	f, err := a.d.Library.PutINI(r.Context(), name, in.Text, runner, p.ActorName(), create)
 	if err != nil {
 		a.writeLibraryErr(w, err)
 		return
@@ -296,5 +309,35 @@ func (a *API) activateLibINI(w http.ResponseWriter, r *http.Request, _ *auth.Pri
 		"active":     id,
 		"install_id": installID,
 		"report":     report,
+	})
+}
+
+func (a *API) deactivateLibINI(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
+	var in struct {
+		InstallID string `json:"install_id"`
+	}
+	if httpx.DecodeJSON(w, r, &in, maxLibBody) != nil {
+		return
+	}
+	installID := strings.TrimSpace(in.InstallID)
+	if installID == "" {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid", "install_id is required")
+		return
+	}
+	if err := a.d.Library.ClearActiveINI(r.Context(), installID); err != nil {
+		a.writeLibraryErr(w, err)
+		return
+	}
+	if a.d.Events != nil {
+		a.d.Events.Publish("models.changed", map[string]any{
+			"install_id": installID,
+			"active_ini": "",
+		})
+	}
+	httpx.SetOp(r, "library.ini.deactivate", installID)
+	httpx.SetSummary(r, "deactivated preset on "+installID)
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"install_id": installID,
+		"active":     "",
 	})
 }

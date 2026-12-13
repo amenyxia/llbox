@@ -143,3 +143,122 @@ func TestInstallFromLibraryAndUpdate(t *testing.T) {
 		t.Fatalf("a worker lists the library: %s", r.Body)
 	}
 }
+
+func TestLibraryINIRunnerAndDeactivate(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	db, err := store.Open(ctx, filepath.Join(dir, "a.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	b := events.NewBroker()
+	lib := library.New(db)
+	worker := false
+	h := newHarnessWith(t, func(d *Deps) {
+		d.Library = lib
+		d.LibraryOn = func() bool { return !worker }
+		d.Events = b
+	})
+	owner := h.seedLogin("alice", "owner")
+	viewer := h.seedLogin("vic", "viewer")
+
+	// POST with explicit runner stores it.
+	r := owner.post("/api/v2/library/ini", map[string]any{
+		"name":   "home",
+		"text":   "[tiny]\nmodel = a.gguf\n",
+		"runner": "llama.cpp",
+	})
+	owner.expect(r, 201, "")
+	var created library.INI
+	r.decode(t, &created)
+	if created.Runner != "llama.cpp" {
+		t.Fatalf("created.Runner = %q, want %q", created.Runner, "llama.cpp")
+	}
+
+	// PUT omitting runner preserves existing runner.
+	r = owner.put("/api/v2/library/ini/home", map[string]any{
+		"text": "[tiny]\nmodel = b.gguf\n",
+	})
+	owner.expect(r, 200, "")
+	var updated library.INI
+	r.decode(t, &updated)
+	if updated.Runner != "llama.cpp" || !strings.Contains(updated.Text, "b.gguf") {
+		t.Fatalf("updated after omitted runner = %+v", updated)
+	}
+
+	// PUT with explicit runner replaces it; invalid runner is rejected.
+	r = owner.put("/api/v2/library/ini/home", map[string]any{
+		"text":   "[tiny]\nmodel = b.gguf\n",
+		"runner": "vllm",
+	})
+	owner.expect(r, 200, "")
+	var replaced library.INI
+	r.decode(t, &replaced)
+	if replaced.Runner != "vllm" {
+		t.Fatalf("replaced.Runner = %q, want %q", replaced.Runner, "vllm")
+	}
+	owner.expect(owner.put("/api/v2/library/ini/home", map[string]any{
+		"text":   "[tiny]\nmodel = b.gguf\n",
+		"runner": "../bad",
+	}), 400, "invalid")
+
+	// PUT with explicit empty runner clears it.
+	r = owner.put("/api/v2/library/ini/home", map[string]any{
+		"text":   "[tiny]\nmodel = b.gguf\n",
+		"runner": "",
+	})
+	owner.expect(r, 200, "")
+	var cleared library.INI
+	r.decode(t, &cleared)
+	if cleared.Runner != "" {
+		t.Fatalf("cleared.Runner = %q, want empty", cleared.Runner)
+	}
+
+	// Deactivate endpoint: auth, validation, clearing active preset, event emission, worker gate.
+	if err := lib.SetActiveINI(ctx, "inst-1", "home"); err != nil {
+		t.Fatal(err)
+	}
+	viewer.expect(viewer.post("/api/v2/library/ini/deactivate", map[string]any{"install_id": "inst-1"}), 403, "forbidden")
+	owner.expect(owner.post("/api/v2/library/ini/deactivate", map[string]any{"install_id": "   "}), 400, "invalid")
+
+	sub, err := b.Subscribe(nil, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+
+	r = owner.post("/api/v2/library/ini/deactivate", map[string]any{"install_id": "inst-1"})
+	owner.expect(r, 200, "")
+	var deact struct {
+		InstallID string `json:"install_id"`
+		Active    string `json:"active"`
+	}
+	r.decode(t, &deact)
+	if deact.InstallID != "inst-1" || deact.Active != "" {
+		t.Fatalf("deactivate response = %+v", deact)
+	}
+	active, err := lib.ActiveINIs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := active["inst-1"]; ok {
+		t.Fatalf("active still contains inst-1: %v", active)
+	}
+
+	select {
+	case ev := <-sub.C:
+		if ev.Type != "models.changed" {
+			t.Fatalf("event type = %q, want models.changed", ev.Type)
+		}
+		data, _ := ev.Data.(map[string]any)
+		if data["install_id"] != "inst-1" || data["active_ini"] != "" {
+			t.Fatalf("event data = %+v", ev.Data)
+		}
+	default:
+		t.Fatal("expected models.changed event")
+	}
+
+	worker = true
+	owner.expect(owner.post("/api/v2/library/ini/deactivate", map[string]any{"install_id": "inst-1"}), 404, "not_found")
+}

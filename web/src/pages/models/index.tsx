@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { ArrowLeftRight, Boxes, Check, ChevronDown, Download, FileDown, FileUp, FolderOpen, MessageSquare, Plus, Search, Share2, Upload } from "lucide-react";
+import { ArrowLeftRight, Boxes, Check, ChevronDown, Download, FileDown, FileUp, FolderOpen, MessageSquare, Plus, Search, Share2, Square, Upload } from "lucide-react";
 import { apiUrl } from "@/lib/api";
 import { usePref } from "@/lib/prefs";
 import { useCan } from "@/lib/auth";
@@ -22,7 +22,7 @@ import { AddModelDialog } from "./add-dialog";
 import { LoadButton, StateBadge, runOf } from "./common";
 import { ImportDialog } from "./import-dialog";
 import { LayersEditor } from "./layers";
-import { LibraryCard, SaveExportDialog, useActivateLibraryIni, useActiveLibraryIni, useLibraryIni } from "./library";
+import { LibraryCard, SaveExportDialog, useActivateLibraryIni, useActiveLibraryIni, useDeactivateLibraryIni, useLibraryIni } from "./library";
 import { PresetModelsEditor } from "./preset-models-editor";
 import { RawIniEditor } from "./raw-ini";
 import { ImportFlow } from "../shared/import-flow";
@@ -185,6 +185,7 @@ export function ModelsPage() {
   const libraryIni = useLibraryIni();
   const activeIni = useActiveLibraryIni();
   const activatePreset = useActivateLibraryIni();
+  const deactivatePreset = useDeactivateLibraryIni();
   const canEdit = useCan("models.edit");
   const canSystem = useCan("system.read");
   const hw = useHardware(canSystem);
@@ -284,6 +285,21 @@ export function ModelsPage() {
     }
     return defaultActivePreset;
   }, [editingPreset, libraryIni.data, libraryIni.isLoading, defaultActivePreset]);
+
+  const selectedPresetObj = useMemo(
+    () => (libraryIni.data ?? []).find((f) => f.name === selectedPreset),
+    [libraryIni.data, selectedPreset],
+  );
+
+  const preferredRunnerForSelected = useMemo(
+    () =>
+      selectedPresetObj?.runner
+        ? runners.find((r) => r.id === selectedPresetObj.runner)
+        : runners.length === 1
+          ? runners[0]
+          : undefined,
+    [selectedPresetObj, runners],
+  );
 
   const activeInstallIdsForSelected = useMemo(() => {
     if (!selectedPreset || !activeIni.data) return [];
@@ -487,35 +503,65 @@ export function ModelsPage() {
                     />
                   </div>
                   {activeInstallIdsForSelected.length > 0 ? (
-                    <Badge tone="ok">
-                      <Check /> Active
-                    </Badge>
+                    <>
+                      <Badge tone="ok">
+                        <Check /> Active
+                      </Badge>
+                      {canEdit ? (
+                        activeInstallIdsForSelected.length === 1 ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            loading={deactivatePreset.isPending}
+                            onClick={() => deactivatePreset.mutate({ installId: activeInstallIdsForSelected[0] })}
+                          >
+                            <Square /> Deactivate
+                          </Button>
+                        ) : (
+                          <Menu>
+                            <MenuTrigger asChild>
+                              <Button size="sm" variant="outline" loading={deactivatePreset.isPending}>
+                                <Square /> Deactivate <ChevronDown className="size-3.5 text-muted" />
+                              </Button>
+                            </MenuTrigger>
+                            <MenuContent align="start">
+                              <MenuLabel>Deactivate {selectedPreset} on</MenuLabel>
+                              {activeInstallIdsForSelected.map((id) => (
+                                <MenuItem key={id} onSelect={() => deactivatePreset.mutate({ installId: id })}>
+                                  {runners.find((r) => r.id === id)?.name ?? id}
+                                </MenuItem>
+                              ))}
+                            </MenuContent>
+                          </Menu>
+                        )
+                      ) : null}
+                    </>
                   ) : selectedPreset && canEdit && runners.length > 0 ? (
-                    runners.length === 1 ? (
+                    preferredRunnerForSelected ? (
                       <Button
                         size="sm"
                         variant="outline"
                         loading={activatePreset.isPending}
-                        onClick={() => activatePreset.mutate({ name: selectedPreset, installId: runners[0].id })}
+                        onClick={() => activatePreset.mutate({ name: selectedPreset, installId: preferredRunnerForSelected.id })}
                       >
-                        <ArrowLeftRight /> Switch to this preset
+                        <ArrowLeftRight /> {activeIni.data?.[preferredRunnerForSelected.id] ? "Switch to this preset" : "Activate preset"}
                       </Button>
                     ) : (
                       <Menu>
                         <MenuTrigger asChild>
                           <Button size="sm" variant="outline" loading={activatePreset.isPending}>
-                            <ArrowLeftRight /> Switch to this preset <ChevronDown className="size-3.5 text-muted" />
+                            <ArrowLeftRight /> {runners.some((r) => Boolean(activeIni.data?.[r.id])) ? "Switch to this preset" : "Activate preset"} <ChevronDown className="size-3.5 text-muted" />
                           </Button>
                         </MenuTrigger>
                         <MenuContent align="start">
-                          <MenuLabel>Switch engine to {selectedPreset}</MenuLabel>
+                          <MenuLabel>{runners.some((r) => Boolean(activeIni.data?.[r.id])) ? "Switch engine to" : "Activate"} {selectedPreset}</MenuLabel>
                           {runners.map((r) => (
                             <MenuItem
                               key={r.id}
                               icon={activeIni.data?.[r.id] === selectedPreset ? <Check className="text-ok" /> : undefined}
                               onSelect={() => activatePreset.mutate({ name: selectedPreset, installId: r.id })}
                             >
-                              {r.name}
+                              {`${r.name} (${activeIni.data?.[r.id] ? "switch" : "activate"})`}
                             </MenuItem>
                           ))}
                         </MenuContent>
@@ -547,8 +593,8 @@ export function ModelsPage() {
               addRequestSeq={presetAddSeq}
               onSwitchToRaw={() => setEditorSubMode("ini")}
               onActivate={
-                canEdit && runners.length > 0
-                  ? () => activatePreset.mutate({ name: selectedPreset, installId: runners[0].id })
+                canEdit && preferredRunnerForSelected
+                  ? () => activatePreset.mutate({ name: selectedPreset, installId: preferredRunnerForSelected.id })
                   : undefined
               }
             />

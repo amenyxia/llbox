@@ -312,7 +312,7 @@ func TestLibraryWorkersGetNothing(t *testing.T) {
 	if _, err := w.n.library.PutRecipe(ctx, "", libRecipe("sneaky", "1"), "", "", "x", true); err != nil {
 		t.Fatal(err) // (written straight to its tables: the API refuses)
 	}
-	if _, err := w.n.library.PutINI(ctx, "sneaky", libINI, "x", true); err != nil {
+	if _, err := w.n.library.PutINI(ctx, "sneaky", libINI, "", "x", true); err != nil {
 		t.Fatal(err)
 	}
 	var seen int64
@@ -396,7 +396,7 @@ func TestLibraryKindsApply(t *testing.T) {
 	if _, err := a.library.PutRecipe(ctx, "", libRecipe("mine", "1"), library.SourceURL, "https://example.com/r.yaml", "alice", true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.library.PutINI(ctx, "home", libINI, "alice", true); err != nil {
+	if _, err := a.library.PutINI(ctx, "home", libINI, "llama.cpp", "alice", true); err != nil {
 		t.Fatal(err)
 	}
 	ka, kb := kindMap(a), kindMap(b)
@@ -434,5 +434,13 @@ func TestLibraryKindsApply(t *testing.T) {
 	}
 	if err := kb[library.KindINI].Apply(ctx, "../x", json.RawMessage(`{"text":"[a]"}`), false); err == nil {
 		t.Error("a badly named .ini was applied")
+	}
+	// Backward compatibility: older peer snapshot without "runner" applies cleanly.
+	legacyINI := `{"text":"[tiny]\nmodel = a.gguf\n","updated_by":"old","updated_at":1}`
+	if err := kb[library.KindINI].Apply(ctx, "legacy", json.RawMessage(legacyINI), false); err != nil {
+		t.Fatalf("legacy ini apply: %v", err)
+	}
+	if got, err := b.library.INI(ctx, "legacy"); err != nil || got.Runner != "" || got.UpdatedBy != "old" {
+		t.Fatalf("legacy ini: %+v %v", got, err)
 	}
 }

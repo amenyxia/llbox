@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeftRight, Check, ChevronDown, Copy, Download, FileUp, Layers, MoreHorizontal, Pencil, Plus, Share2, TextCursorInput, Trash2 } from "lucide-react";
+import { ArrowLeftRight, Check, ChevronDown, Copy, Download, FileUp, Layers, MoreHorizontal, Pencil, Plus, Share2, Square, TextCursorInput, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, apiUrl, errorMessage, seg } from "@/lib/api";
 import { useCan } from "@/lib/auth";
@@ -23,14 +23,13 @@ export type LibraryIni = { name: string; text?: string; models: string[]; runner
 
 const ANY_RUNNER = "__any__";
 
-function hasRunnerDirective(text: string): boolean {
-  return text.split(/\r?\n/).some((line) => /^#\s*llbox-runner\s*:/i.test(line.trim()));
-}
+type PresetSort = "engine" | "name" | "updated";
 
-function withRunnerDirective(text: string, runnerId: string): string {
-  if (!runnerId || hasRunnerDirective(text)) return text;
-  return `# llbox-runner: ${runnerId}\n${text}`;
-}
+const PRESET_SORT_OPTIONS = [
+  { value: "engine", label: "Sort: By engine" },
+  { value: "name", label: "Sort: Name" },
+  { value: "updated", label: "Sort: Recently updated" },
+];
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,79}$/;
 export const nameOk = (s: string) => NAME.test(s) && s === s.trim();
@@ -97,6 +96,20 @@ export function useActivateLibraryIni() {
   });
 }
 
+export function useDeactivateLibraryIni() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ installId }: { installId: string }) =>
+      api.post<{ ok?: boolean }>("/library/ini/deactivate", { install_id: installId }),
+    onSuccess: (_res, vars) => {
+      toast.success(`Deactivated preset on ${vars.installId}`);
+      void qc.invalidateQueries({ queryKey: ["library"] });
+      void qc.invalidateQueries({ queryKey: ["models"] });
+    },
+    onError: (e) => toast.error("Couldn't deactivate preset", { description: errorMessage(e) }),
+  });
+}
+
 function when(ms: number) {
   return timeAgo(new Date(ms).toISOString());
 }
@@ -127,16 +140,23 @@ export function LibraryCard({
   const installs = useInstalls();
   const canEdit = useCan("models.edit");
   const qc = useQueryClient();
+  const [sortBy, setSortBy] = useState<PresetSort>("engine");
   const [creating, setCreating] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const [duplicating, setDuplicating] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
-  const [pending, setPending] = useState<{ preset: LibraryIni; installId: string; installName: string } | null>(null);
-  const runners = (installs.data ?? []).filter((i) => i.kind === "runner");
+  const [pending, setPending] = useState<{
+    preset: LibraryIni;
+    installId: string;
+    installName: string;
+    mode: "activate" | "switch";
+  } | null>(null);
+  const runners = useMemo(() => (installs.data ?? []).filter((i) => i.kind === "runner"), [installs.data]);
   const active = activeQ.data ?? {};
   const existingNames = useMemo(() => (q.data ?? []).map((f) => f.name), [q.data]);
   const activate = useActivateLibraryIni();
+  const deactivate = useDeactivateLibraryIni();
   const del = useMutation({
     mutationFn: (name: string) => api.del(`/library/ini/${seg(name)}`),
     onSuccess: () => {
@@ -151,6 +171,229 @@ export function LibraryCard({
     onError: (e) => toast.error(errorMessage(e)),
   });
 
+  const runnerNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const r of runners) map.set(r.id, r.name);
+    return map;
+  }, [runners]);
+
+  const engineGroups = useMemo(() => {
+    const files = q.data ?? [];
+    const byRunner = new Map<string, LibraryIni[]>();
+    for (const f of files) {
+      const key = f.runner || "";
+      const list = byRunner.get(key);
+      if (list) list.push(f);
+      else byRunner.set(key, [f]);
+    }
+    return [...byRunner.entries()]
+      .map(([runnerKey, items]) => ({
+        key: runnerKey,
+        label: runnerKey ? (runnerNameMap.get(runnerKey) ?? runnerKey) : "Unassigned",
+        items: [...items].sort((a, b) => a.name.localeCompare(b.name)),
+      }))
+      .sort((a, b) => {
+        if (a.key === "" && b.key !== "") return 1;
+        if (a.key !== "" && b.key === "") return -1;
+        return a.label.localeCompare(b.label) || a.key.localeCompare(b.key);
+      });
+  }, [q.data, runnerNameMap]);
+
+  const flatSorted = useMemo(() => {
+    const files = [...(q.data ?? [])];
+    if (sortBy === "updated") {
+      return files.sort((a, b) => b.updated_at - a.updated_at || a.name.localeCompare(b.name));
+    }
+    return files.sort((a, b) => a.name.localeCompare(b.name));
+  }, [q.data, sortBy]);
+
+  const renamingPreset = useMemo(
+    () => (renaming ? (q.data ?? []).find((f) => f.name === renaming) : undefined),
+    [q.data, renaming],
+  );
+  const duplicatingPreset = useMemo(
+    () => (duplicating ? (q.data ?? []).find((f) => f.name === duplicating) : undefined),
+    [q.data, duplicating],
+  );
+
+  const renderPresetRow = (f: LibraryIni, hideRunnerBadge = false) => {
+    const activeInstallIds = Object.entries(active)
+      .filter(([, ini]) => ini === f.name)
+      .map(([id]) => id);
+    const activeNames = activeInstallIds.map((id) => runnerNameMap.get(id) ?? id);
+    const preferredRunner = f.runner
+      ? runners.find((r) => r.id === f.runner)
+      : runners.length === 1
+        ? runners[0]
+        : undefined;
+    const isActive = preferredRunner
+      ? active[preferredRunner.id] === f.name
+      : activeInstallIds.length > 0;
+    const runnerLabel = f.runner ? (runnerNameMap.get(f.runner) ?? f.runner) : undefined;
+    const showRunnerBadge = !hideRunnerBadge && !!f.runner && !activeInstallIds.includes(f.runner);
+    const activatingThis = activate.isPending && activate.variables?.name === f.name;
+    const deactivatingThis =
+      deactivate.isPending && activeInstallIds.includes(deactivate.variables?.installId ?? "");
+
+    return (
+      <div key={f.name} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 transition-colors hover:bg-raised/35">
+        <div className="min-w-0 flex-1 basis-56">
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="truncate font-medium">{f.name}</p>
+            {activeNames.length > 0 ? (
+              <Badge tone="ok">
+                <Check /> Active · {activeNames.join(", ")}
+              </Badge>
+            ) : null}
+            {showRunnerBadge && runnerLabel ? <Badge>{runnerLabel}</Badge> : null}
+          </div>
+          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted">
+            <span className="tabular">
+              {f.models.length} model{f.models.length === 1 ? "" : "s"}
+              {f.models.length ? `: ${f.models.slice(0, 3).join(", ")}${f.models.length > 3 ? ` and ${f.models.length - 3} more` : ""}` : ""}
+            </span>
+            <span>· {f.updated_by ? `saved by ${f.updated_by}, ` : ""}{when(f.updated_at)}</span>
+            {f.warnings?.length ? (
+              <Tooltip content={f.warnings.join("\n")}><Badge tone="warn">{f.warnings.length} warning{f.warnings.length === 1 ? "" : "s"}</Badge></Tooltip>
+            ) : null}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-1">
+          {canEdit && isActive ? (
+            activeInstallIds.length === 1 ? (
+              <Button
+                size="sm"
+                variant="outline"
+                loading={deactivatingThis}
+                onClick={() => deactivate.mutate({ installId: activeInstallIds[0] })}
+              >
+                <Square /> Deactivate
+              </Button>
+            ) : (
+              <Menu>
+                <MenuTrigger asChild>
+                  <Button size="sm" variant="outline" loading={deactivatingThis}>
+                    <Square /> Deactivate <ChevronDown className="size-3.5 text-muted" />
+                  </Button>
+                </MenuTrigger>
+                <MenuContent>
+                  <MenuLabel>Deactivate {f.name} on</MenuLabel>
+                  {activeInstallIds.map((id) => (
+                    <MenuItem key={id} onSelect={() => deactivate.mutate({ installId: id })}>
+                      {runnerNameMap.get(id) ?? id}
+                    </MenuItem>
+                  ))}
+                </MenuContent>
+              </Menu>
+            )
+          ) : canEdit && preferredRunner ? (
+            (() => {
+              const engineHasActive = Boolean(active[preferredRunner.id]);
+              const label = engineHasActive ? "Switch" : "Activate";
+              return (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  loading={activatingThis}
+                  onClick={() =>
+                    setPending({
+                      preset: f,
+                      installId: preferredRunner.id,
+                      installName: preferredRunner.name,
+                      mode: engineHasActive ? "switch" : "activate",
+                    })
+                  }
+                >
+                  <ArrowLeftRight /> {label}
+                </Button>
+              );
+            })()
+          ) : canEdit && !preferredRunner && runners.length > 0 ? (
+            (() => {
+              const anyEngineHasActive = runners.some((r) => Boolean(active[r.id]));
+              const label = anyEngineHasActive ? "Switch" : "Activate";
+              return (
+                <Menu>
+                  <MenuTrigger asChild>
+                    <Button size="sm" variant="secondary" loading={activatingThis}>
+                      <ArrowLeftRight /> {label} <ChevronDown className="size-3.5 text-muted" />
+                    </Button>
+                  </MenuTrigger>
+                  <MenuContent>
+                    <MenuLabel>{label} {f.name} on</MenuLabel>
+                    {runners.map((r) => (
+                      <MenuItem
+                        key={r.id}
+                        onSelect={() =>
+                          setPending({
+                            preset: f,
+                            installId: r.id,
+                            installName: r.name,
+                            mode: active[r.id] ? "switch" : "activate",
+                          })
+                        }
+                      >
+                        {`${r.name} (${active[r.id] ? "switch" : "activate"})`}
+                      </MenuItem>
+                    ))}
+                  </MenuContent>
+                </Menu>
+              );
+            })()
+          ) : null}
+          <Button
+            size="sm"
+            variant="outline"
+            aria-label={`${canEdit ? "Edit" : "View"} ${f.name}`}
+            onClick={() => (onEdit ? onEdit(f.name) : setOpen(f.name))}
+          >
+            <Pencil /> {canEdit ? "Edit" : "View"}
+          </Button>
+          <Menu>
+            <MenuTrigger asChild>
+              <Button size="icon-sm" variant="ghost" aria-label={`More actions for ${f.name}`}>
+                <MoreHorizontal />
+              </Button>
+            </MenuTrigger>
+            <MenuContent>
+              {canEdit ? (
+                <>
+                  <MenuItem icon={<Copy />} onSelect={() => setDuplicating(f.name)}>
+                    Duplicate
+                  </MenuItem>
+                  <MenuItem icon={<TextCursorInput />} onSelect={() => setRenaming(f.name)}>
+                    Rename
+                  </MenuItem>
+                  <MenuItem
+                    icon={<FileUp />}
+                    disabled={pick.isPending && pick.variables === f.name}
+                    onSelect={() => pick.mutate(f.name)}
+                  >
+                    Import on this computer
+                  </MenuItem>
+                </>
+              ) : null}
+              <MenuItem
+                icon={<Download />}
+                onSelect={() => window.open(apiUrl(`/library/ini/${seg(f.name)}?download=1`), "_self")}
+              >
+                Download .ini
+              </MenuItem>
+              {canEdit ? (
+                <>
+                  <MenuSeparator />
+                  <MenuItem danger icon={<Trash2 />} onSelect={() => setDeleting(f.name)}>
+                    Delete
+                  </MenuItem>
+                </>
+              ) : null}
+            </MenuContent>
+          </Menu>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <section aria-labelledby="shared-ini" className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -162,11 +405,22 @@ export function LibraryCard({
             Named <code className="text-fg">.ini</code> presets synced across your computers. Create from scratch or snapshot a live engine, edit with validation, and activate in one click.
           </p>
         </div>
-        {canEdit ? (
-          <Button variant="primary" size="sm" onClick={() => setCreating(true)}>
-            <Plus /> New preset
-          </Button>
-        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="w-48">
+            <Select
+              aria-label="Sort presets"
+              value={sortBy}
+              onChange={(v) => setSortBy(v as PresetSort)}
+              options={PRESET_SORT_OPTIONS}
+              className="h-7 text-[13px]"
+            />
+          </div>
+          {canEdit ? (
+            <Button variant="primary" size="sm" onClick={() => setCreating(true)}>
+              <Plus /> New preset
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       {q.isPending ? (
@@ -189,129 +443,28 @@ export function LibraryCard({
         >
           Create a blank <code className="text-fg">.ini</code> preset or snapshot an installed engine&rsquo;s current <code className="text-fg">models.ini</code>.
         </Empty>
+      ) : sortBy === "engine" ? (
+        <div className="space-y-4">
+          {engineGroups.map((group) => (
+            <Card variant="panel" key={group.key || "__unassigned__"} className="overflow-hidden">
+              <div className="flex items-center justify-between gap-2 border-b border-line bg-raised/45 px-4 py-2">
+                <h3 className="text-[13px] font-semibold">{group.label}</h3>
+                <span className="font-mono text-xs text-muted tabular">{group.items.length}</span>
+              </div>
+              <div className="divide-y divide-line">
+                {group.items.map((f) => renderPresetRow(f, true))}
+              </div>
+            </Card>
+          ))}
+        </div>
       ) : (
         <Card variant="panel" className="overflow-hidden">
           <div className="flex items-center justify-between gap-2 border-b border-line bg-raised/45 px-4 py-2">
             <span className="text-[13px] font-semibold">Saved presets</span>
-            <span className="font-mono text-xs text-muted tabular">{q.data.length}</span>
+            <span className="font-mono text-xs text-muted tabular">{flatSorted.length}</span>
           </div>
           <div className="divide-y divide-line">
-            {q.data.map((f) => {
-              const activeEntries = Object.entries(active).filter(([, ini]) => ini === f.name);
-              const activeRunnerIds = activeEntries.map(([id]) => id);
-              const activeNames = activeEntries.map(([id]) => runners.find((r) => r.id === id)?.name ?? id);
-              const runnerLabel = f.runner ? (runners.find((r) => r.id === f.runner)?.name ?? f.runner) : undefined;
-              const showRunnerBadge = !!f.runner && !activeRunnerIds.includes(f.runner);
-              const preferredRunner = f.runner ? runners.find((r) => r.id === f.runner) : undefined;
-              const directRunner = preferredRunner ?? (runners.length === 1 ? runners[0] : undefined);
-              const allRunnersActive = runners.length > 0 && runners.every((r) => active[r.id] === f.name);
-              const activatingThis = activate.isPending && activate.variables?.name === f.name;
-              return (
-                <div key={f.name} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 transition-colors hover:bg-raised/35">
-                  <div className="min-w-0 flex-1 basis-56">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="truncate font-medium">{f.name}</p>
-                      {activeNames.length > 0 ? (
-                        <Badge tone="ok">
-                          <Check /> Active · {activeNames.join(", ")}
-                        </Badge>
-                      ) : null}
-                      {showRunnerBadge && runnerLabel ? <Badge>{runnerLabel}</Badge> : null}
-                    </div>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted">
-                      <span className="tabular">
-                        {f.models.length} model{f.models.length === 1 ? "" : "s"}
-                        {f.models.length ? `: ${f.models.slice(0, 3).join(", ")}${f.models.length > 3 ? ` and ${f.models.length - 3} more` : ""}` : ""}
-                      </span>
-                      <span>· {f.updated_by ? `saved by ${f.updated_by}, ` : ""}{when(f.updated_at)}</span>
-                      {f.warnings?.length ? (
-                        <Tooltip content={f.warnings.join("\n")}><Badge tone="warn">{f.warnings.length} warning{f.warnings.length === 1 ? "" : "s"}</Badge></Tooltip>
-                      ) : null}
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1">
-                    {canEdit && directRunner && active[directRunner.id] !== f.name ? (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        loading={activatingThis}
-                        onClick={() => setPending({ preset: f, installId: directRunner.id, installName: directRunner.name })}
-                      >
-                        <ArrowLeftRight /> Switch
-                      </Button>
-                    ) : canEdit && !directRunner && runners.length > 1 && !allRunnersActive ? (
-                      <Menu>
-                        <MenuTrigger asChild>
-                          <Button size="sm" variant="secondary" loading={activatingThis}>
-                            <ArrowLeftRight /> Switch <ChevronDown className="size-3.5 text-muted" />
-                          </Button>
-                        </MenuTrigger>
-                        <MenuContent>
-                          <MenuLabel>Switch engine to {f.name}</MenuLabel>
-                          {runners.map((r) => (
-                            <MenuItem
-                              key={r.id}
-                              icon={active[r.id] === f.name ? <Check className="text-ok" /> : undefined}
-                              onSelect={() => setPending({ preset: f, installId: r.id, installName: r.name })}
-                            >
-                              {r.name}
-                            </MenuItem>
-                          ))}
-                        </MenuContent>
-                      </Menu>
-                    ) : null}
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      aria-label={`${canEdit ? "Edit" : "View"} ${f.name}`}
-                      onClick={() => (onEdit ? onEdit(f.name) : setOpen(f.name))}
-                    >
-                      <Pencil /> {canEdit ? "Edit" : "View"}
-                    </Button>
-                    <Menu>
-                      <MenuTrigger asChild>
-                        <Button size="icon-sm" variant="ghost" aria-label={`More actions for ${f.name}`}>
-                          <MoreHorizontal />
-                        </Button>
-                      </MenuTrigger>
-                      <MenuContent>
-                        {canEdit ? (
-                          <>
-                            <MenuItem icon={<Copy />} onSelect={() => setDuplicating(f.name)}>
-                              Duplicate
-                            </MenuItem>
-                            <MenuItem icon={<TextCursorInput />} onSelect={() => setRenaming(f.name)}>
-                              Rename
-                            </MenuItem>
-                            <MenuItem
-                              icon={<FileUp />}
-                              disabled={pick.isPending && pick.variables === f.name}
-                              onSelect={() => pick.mutate(f.name)}
-                            >
-                              Import on this computer
-                            </MenuItem>
-                          </>
-                        ) : null}
-                        <MenuItem
-                          icon={<Download />}
-                          onSelect={() => window.open(apiUrl(`/library/ini/${seg(f.name)}?download=1`), "_self")}
-                        >
-                          Download .ini
-                        </MenuItem>
-                        {canEdit ? (
-                          <>
-                            <MenuSeparator />
-                            <MenuItem danger icon={<Trash2 />} onSelect={() => setDeleting(f.name)}>
-                              Delete
-                            </MenuItem>
-                          </>
-                        ) : null}
-                      </MenuContent>
-                    </Menu>
-                  </div>
-                </div>
-              );
-            })}
+            {flatSorted.map((f) => renderPresetRow(f, false))}
           </div>
         </Card>
       )}
@@ -323,10 +476,24 @@ export function LibraryCard({
         {open ? <EditDialog name={open} onClose={() => setOpen(null)} /> : null}
       </Dialog>
       <Dialog open={!!duplicating} onOpenChange={(o) => !o && setDuplicating(null)}>
-        {duplicating ? <DuplicateDialog sourceName={duplicating} existingNames={existingNames} onClose={() => setDuplicating(null)} /> : null}
+        {duplicating ? (
+          <DuplicateDialog
+            sourceName={duplicating}
+            sourceRunner={duplicatingPreset?.runner}
+            existingNames={existingNames}
+            onClose={() => setDuplicating(null)}
+          />
+        ) : null}
       </Dialog>
       <Dialog open={!!renaming} onOpenChange={(o) => !o && setRenaming(null)}>
-        {renaming ? <RenameDialog sourceName={renaming} existingNames={existingNames} onClose={() => setRenaming(null)} /> : null}
+        {renaming ? (
+          <RenameDialog
+            sourceName={renaming}
+            sourceRunner={renamingPreset?.runner}
+            existingNames={existingNames}
+            onClose={() => setRenaming(null)}
+          />
+        ) : null}
       </Dialog>
       <Dialog open={!!deleting} onOpenChange={(o) => !o && !del.isPending && setDeleting(null)}>
         {deleting ? (
@@ -356,6 +523,7 @@ export function LibraryCard({
             preset={pending.preset}
             installId={pending.installId}
             installName={pending.installName}
+            mode={pending.mode}
             activate={activate}
             onClose={() => setPending(null)}
           />
@@ -377,29 +545,29 @@ function NewPresetDialog({ existingNames, onClose }: { existingNames: string[]; 
   const [name, setName] = useState("");
   const [source, setSource] = useState<"blank" | "engine">("blank");
   const [runnerId, setRunnerId] = useState("");
-  const [blankRunnerId, setBlankRunnerId] = useState<string | null>(null);
-  const effectiveRunner = runnerId && runners.some((r) => r.id === runnerId) ? runnerId : (runners[0]?.id ?? "");
-  const selectedBlankRunner =
-    blankRunnerId === null
+  const [targetRunnerId, setTargetRunnerId] = useState<string | null>(null);
+  const effectiveSourceRunner = runnerId && runners.some((r) => r.id === runnerId) ? runnerId : (runners[0]?.id ?? "");
+  const selectedRunner =
+    targetRunnerId === null
       ? (runners[0]?.id ?? "")
-      : blankRunnerId && runners.some((r) => r.id === blankRunnerId)
-        ? blankRunnerId
+      : targetRunnerId && runners.some((r) => r.id === targetRunnerId)
+        ? targetRunnerId
         : "";
   const [text, setText] = useState("[*]\n");
   const [broken, setBroken] = useState(false);
 
   const seedQ = useQuery({
-    queryKey: ["library", "ini", "seed", effectiveRunner],
-    enabled: source === "engine" && !!effectiveRunner,
-    queryFn: () => api.text(`/installs/${seg(effectiveRunner)}/models.ini`),
+    queryKey: ["library", "ini", "seed", effectiveSourceRunner],
+    enabled: source === "engine" && !!effectiveSourceRunner,
+    queryFn: () => api.text(`/installs/${seg(effectiveSourceRunner)}/models.ini`),
     staleTime: 0,
   });
 
   useEffect(() => {
     if (source === "engine" && seedQ.data !== undefined) {
-      setText(withRunnerDirective(seedQ.data, effectiveRunner));
+      setText(seedQ.data);
     }
-  }, [source, effectiveRunner, seedQ.data, seedQ.dataUpdatedAt]);
+  }, [source, seedQ.data, seedQ.dataUpdatedAt]);
 
   const trimmed = name.trim();
   const validName = nameOk(trimmed);
@@ -412,10 +580,7 @@ function NewPresetDialog({ existingNames, onClose }: { existingNames: string[]; 
         : undefined;
 
   const create = useMutation({
-    mutationFn: () => {
-      const payloadText = source === "blank" ? withRunnerDirective(text, selectedBlankRunner) : text;
-      return api.post<LibraryIni>("/library/ini", { name: trimmed, text: payloadText });
-    },
+    mutationFn: () => api.post<LibraryIni>("/library/ini", { name: trimmed, text, runner: selectedRunner }),
     onSuccess: () => {
       toast.success(`Created preset "${trimmed}"`);
       void qc.invalidateQueries({ queryKey: ["library"] });
@@ -464,6 +629,7 @@ function NewPresetDialog({ existingNames, onClose }: { existingNames: string[]; 
                   onChange={(next) => {
                     setSource(next);
                     if (next === "blank") setText("[*]\n");
+                    else if (effectiveSourceRunner) setTargetRunnerId(effectiveSourceRunner);
                   }}
                   options={STARTER_OPTIONS}
                 />
@@ -472,30 +638,47 @@ function NewPresetDialog({ existingNames, onClose }: { existingNames: string[]; 
           ) : null}
         </div>
 
-        {source === "blank" ? (
-          <Field label="Runner" htmlFor="new-preset-blank-runner">
+        {source === "engine" && runners.length > 0 ? (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Source engine" htmlFor="new-preset-source-runner">
+              <Select
+                id="new-preset-source-runner"
+                aria-label="Source engine"
+                value={effectiveSourceRunner}
+                onChange={(next) => {
+                  setRunnerId(next);
+                  setTargetRunnerId(next);
+                }}
+                options={runners.map((r) => ({ value: r.id, label: r.name }))}
+              />
+            </Field>
+            <Field label="Runner" htmlFor="new-preset-runner">
+              <Select
+                id="new-preset-runner"
+                aria-label="Runner"
+                value={selectedRunner || ANY_RUNNER}
+                onChange={(v) => setTargetRunnerId(v === ANY_RUNNER ? "" : v)}
+                options={[
+                  ...runners.map((r) => ({ value: r.id, label: r.name })),
+                  { value: ANY_RUNNER, label: "Any runner" },
+                ]}
+              />
+            </Field>
+          </div>
+        ) : (
+          <Field label="Runner" htmlFor="new-preset-runner">
             <Select
-              id="new-preset-blank-runner"
+              id="new-preset-runner"
               aria-label="Runner"
-              value={selectedBlankRunner || ANY_RUNNER}
-              onChange={(v) => setBlankRunnerId(v === ANY_RUNNER ? "" : v)}
+              value={selectedRunner || ANY_RUNNER}
+              onChange={(v) => setTargetRunnerId(v === ANY_RUNNER ? "" : v)}
               options={[
                 ...runners.map((r) => ({ value: r.id, label: r.name })),
                 { value: ANY_RUNNER, label: "Any runner" },
               ]}
             />
           </Field>
-        ) : source === "engine" && runners.length > 0 ? (
-          <Field label="Source engine" htmlFor="new-preset-runner">
-            <Select
-              id="new-preset-runner"
-              aria-label="Source engine"
-              value={effectiveRunner}
-              onChange={setRunnerId}
-              options={runners.map((r) => ({ value: r.id, label: r.name }))}
-            />
-          </Field>
-        ) : null}
+        )}
 
         <div className="space-y-2">
           <p className="text-xs text-muted">
@@ -531,10 +714,12 @@ function NewPresetDialog({ existingNames, onClose }: { existingNames: string[]; 
 
 function DuplicateDialog({
   sourceName,
+  sourceRunner,
   existingNames,
   onClose,
 }: {
   sourceName: string;
+  sourceRunner?: string;
   existingNames: string[];
   onClose: () => void;
 }) {
@@ -559,7 +744,11 @@ function DuplicateDialog({
   const dup = useMutation({
     mutationFn: async () => {
       const src = iniQ.data ?? (await api.get<LibraryIni>(`/library/ini/${seg(sourceName)}`));
-      return api.post<LibraryIni>("/library/ini", { name: trimmed, text: src.text ?? "" });
+      return api.post<LibraryIni>("/library/ini", {
+        name: trimmed,
+        text: src.text ?? "",
+        runner: src.runner ?? sourceRunner ?? "",
+      });
     },
     onSuccess: () => {
       toast.success(`Duplicated "${sourceName}" as "${trimmed}"`);
@@ -612,19 +801,25 @@ function DuplicateDialog({
 
 function RenameDialog({
   sourceName,
+  sourceRunner,
   existingNames,
   onClose,
 }: {
   sourceName: string;
+  sourceRunner?: string;
   existingNames: string[];
   onClose: () => void;
 }) {
   const qc = useQueryClient();
+  const installs = useInstalls();
+  const runners = useMemo(() => (installs.data ?? []).filter((i) => i.kind === "runner"), [installs.data]);
   const [name, setName] = useState(sourceName);
+  const [runner, setRunner] = useState(sourceRunner ?? "");
   const trimmed = name.trim();
-  const unchanged = trimmed === sourceName;
+  const nameUnchanged = trimmed === sourceName;
+  const runnerUnchanged = runner === (sourceRunner ?? "");
   const valid = nameOk(trimmed);
-  const taken = !unchanged && existingNames.includes(trimmed);
+  const taken = !nameUnchanged && existingNames.includes(trimmed);
   const error =
     name.length > 0 && !valid
       ? "Use letters, digits, spaces and . _ - ( ) +"
@@ -635,7 +830,19 @@ function RenameDialog({
   const rename = useMutation({
     mutationFn: async () => {
       const src = await api.get<LibraryIni>(`/library/ini/${seg(sourceName)}`);
-      await api.post<LibraryIni>("/library/ini", { name: trimmed, text: src.text ?? "" });
+      const nextRunner = runner || (runnerUnchanged ? (src.runner ?? "") : "");
+      if (nameUnchanged) {
+        await api.put<LibraryIni>(`/library/ini/${seg(sourceName)}`, {
+          text: src.text ?? "",
+          runner: nextRunner,
+        });
+        return;
+      }
+      await api.post<LibraryIni>("/library/ini", {
+        name: trimmed,
+        text: src.text ?? "",
+        runner: nextRunner,
+      });
       try {
         await api.del(`/library/ini/${seg(sourceName)}`);
       } catch (err) {
@@ -644,13 +851,15 @@ function RenameDialog({
       }
     },
     onSuccess: () => {
-      toast.success(`Renamed "${sourceName}" to "${trimmed}"`);
+      toast.success(
+        nameUnchanged ? `Updated runner for "${sourceName}"` : `Renamed "${sourceName}" to "${trimmed}"`,
+      );
       void qc.invalidateQueries({ queryKey: ["library"] });
       onClose();
     },
   });
 
-  const canSubmit = valid && !unchanged && !taken && !rename.isPending;
+  const canSubmit = valid && (!nameUnchanged || !runnerUnchanged) && !taken && !rename.isPending;
 
   return (
     <DialogContent
@@ -662,7 +871,7 @@ function RenameDialog({
             Cancel
           </Button>
           <Button variant="primary" loading={rename.isPending} disabled={!canSubmit} onClick={() => rename.mutate()}>
-            Rename
+            {nameUnchanged ? "Save" : "Rename"}
           </Button>
         </>
       }
@@ -684,6 +893,20 @@ function RenameDialog({
             autoFocus
           />
         </Field>
+        {runners.length > 0 ? (
+          <Field label="Runner" htmlFor="rename-preset-runner">
+            <Select
+              id="rename-preset-runner"
+              aria-label="Runner"
+              value={runner || ANY_RUNNER}
+              onChange={(v) => setRunner(v === ANY_RUNNER ? "" : v)}
+              options={[
+                ...runners.map((r) => ({ value: r.id, label: r.name })),
+                { value: ANY_RUNNER, label: "Any runner" },
+              ]}
+            />
+          </Field>
+        ) : null}
         {rename.isError ? (
           <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(rename.error)}</p>
         ) : null}
@@ -696,12 +919,14 @@ function ActivatePresetDialog({
   preset,
   installId,
   installName,
+  mode,
   activate,
   onClose,
 }: {
   preset: LibraryIni;
   installId: string;
   installName: string;
+  mode: "activate" | "switch";
   activate: ReturnType<typeof useActivateLibraryIni>;
   onClose: () => void;
 }) {
@@ -728,10 +953,11 @@ function ActivatePresetDialog({
   }, [models.data, installId, sections]);
 
   const warnings = iniQ.data?.warnings ?? preset.warnings ?? [];
+  const verb = mode === "switch" ? "Switch" : "Activate";
 
   return (
     <DialogContent
-      title={`Switch to "${preset.name}"`}
+      title={mode === "switch" ? `Switch to "${preset.name}"` : `Activate "${preset.name}"`}
       description={`Preview changes to configured models on ${installName} before applying.`}
       footer={
         <>
@@ -744,7 +970,7 @@ function ActivatePresetDialog({
             disabled={iniQ.isLoading || models.isLoading}
             onClick={() => activate.mutate({ name: preset.name, installId }, { onSuccess: onClose })}
           >
-            <ArrowLeftRight /> Switch preset
+            <ArrowLeftRight /> {verb} preset
           </Button>
         </>
       }

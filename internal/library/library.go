@@ -314,9 +314,12 @@ func extractINIRunner(text string) string {
 	return ""
 }
 
-func iniView(name, text, by string, at int64, full bool) INI {
+func iniView(name, text, runner, by string, at int64, full bool) INI {
 	ids, warns := models.CheckINI([]byte(text))
-	v := INI{Name: name, Runner: extractINIRunner(text), Models: ids, Warnings: warns, UpdatedBy: by, UpdatedAt: at}
+	if runner == "" {
+		runner = extractINIRunner(text)
+	}
+	v := INI{Name: name, Runner: runner, Models: ids, Warnings: warns, UpdatedBy: by, UpdatedAt: at}
 	if full {
 		v.Text = text
 	}
@@ -325,45 +328,49 @@ func iniView(name, text, by string, at int64, full bool) INI {
 
 // INIs lists the library's .ini files.
 func (s *Store) INIs(ctx context.Context) ([]INI, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT name, text, updated_by, updated_at FROM library_ini ORDER BY name COLLATE NOCASE`)
+	rows, err := s.db.QueryContext(ctx, `SELECT name, text, runner, updated_by, updated_at FROM library_ini ORDER BY name COLLATE NOCASE`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []INI{}
 	for rows.Next() {
-		var name, text, by string
+		var name, text, runner, by string
 		var at int64
-		if err := rows.Scan(&name, &text, &by, &at); err != nil {
+		if err := rows.Scan(&name, &text, &runner, &by, &at); err != nil {
 			return nil, err
 		}
-		out = append(out, iniView(name, text, by, at, false))
+		out = append(out, iniView(name, text, runner, by, at, false))
 	}
 	return out, rows.Err()
 }
 
 // INI returns one file with its text.
 func (s *Store) INI(ctx context.Context, name string) (*INI, error) {
-	var text, by string
+	var text, runner, by string
 	var at int64
-	err := s.db.QueryRowContext(ctx, `SELECT text, updated_by, updated_at FROM library_ini WHERE name = ?`, name).Scan(&text, &by, &at)
+	err := s.db.QueryRowContext(ctx, `SELECT text, runner, updated_by, updated_at FROM library_ini WHERE name = ?`, name).Scan(&text, &runner, &by, &at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	v := iniView(name, text, by, at, true)
+	v := iniView(name, text, runner, by, at, true)
 	return &v, nil
 }
 
 // PutINI adds or replaces a file. It must hold at least one model section.
-func (s *Store) PutINI(ctx context.Context, name, text, by string, create bool) (*INI, error) {
+func (s *Store) PutINI(ctx context.Context, name, text, runner, by string, create bool) (*INI, error) {
 	if !ValidName(name) {
 		return nil, invalid("Use a short name of letters, digits, spaces and . _ - ( ) + (up to 80 characters).")
 	}
 	if err := validText("The file", text); err != nil {
 		return nil, err
+	}
+	runner = strings.TrimSpace(runner)
+	if runner != "" && !iniRunnerRe.MatchString(runner) {
+		return nil, invalid("Use a runner id of letters, digits and . _ - (up to 64 characters).")
 	}
 	if ids, _ := models.CheckINI([]byte(text)); len(ids) == 0 {
 		return nil, invalid("That doesn't look like a models.ini: it has no [model name] sections.")
@@ -371,9 +378,9 @@ func (s *Store) PutINI(ctx context.Context, name, text, by string, create bool) 
 	if err := s.checkRoom(ctx, "library_ini", "name", "text", name, len(text), MaxINIFiles, "files", create); err != nil {
 		return nil, err
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO library_ini (name, text, updated_by, updated_at) VALUES (?,?,?,?)
-		ON CONFLICT(name) DO UPDATE SET text = excluded.text, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
-		name, text, by, store.Now())
+	_, err := s.db.ExecContext(ctx, `INSERT INTO library_ini (name, text, runner, updated_by, updated_at) VALUES (?,?,?,?,?)
+		ON CONFLICT(name) DO UPDATE SET text = excluded.text, runner = excluded.runner, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+		name, text, runner, by, store.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -428,4 +435,10 @@ func (s *Store) SetActiveINI(ctx context.Context, installID, id string) error {
 		return invalid("install_id is required")
 	}
 	return s.db.SetSetting(ctx, activeINIPrefix+installID, id)
+}
+
+// ClearActiveINI deletes the active library .ini preset for installID from
+// local node settings.
+func (s *Store) ClearActiveINI(ctx context.Context, installID string) error {
+	return s.SetActiveINI(ctx, installID, "")
 }
