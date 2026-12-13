@@ -921,3 +921,40 @@ func cmdUI(args []string, stdout, stderr io.Writer) int {
 		}
 	})
 }
+
+// ---- hotswap ---------------------------------------------------------------------
+
+func cmdHotswap(args []string, stdout, stderr io.Writer) int {
+	return runConsole("hotswap", args, stderr, func(fs *flag.FlagSet) func(*console) error {
+		return func(c *console) error {
+			if fs.NArg() > 0 {
+				return errors.New("usage: llbox hotswap [--data-dir DIR]")
+			}
+			var before struct {
+				Node    string `json:"node"`
+				Version string `json:"version"`
+				Started string `json:"started"`
+			}
+			_ = c.do("GET", "/system/info", nil, &before)
+
+			if err := c.do("POST", "/system/hotswap", nil, nil); err != nil {
+				return err
+			}
+
+			deadline := time.Now().Add(15 * time.Second)
+			for time.Now().Before(deadline) {
+				time.Sleep(150 * time.Millisecond)
+				var after struct {
+					Node    string `json:"node"`
+					Version string `json:"version"`
+					Started string `json:"started"`
+				}
+				if err := c.do("GET", "/system/info", nil, &after); err == nil && after.Started != "" && after.Started != before.Started {
+					fmt.Fprintf(stdout, "Hotswapped %s -> %s (running models preserved)\n", after.Node, after.Version)
+					return nil
+				}
+			}
+			return errors.New("hotswap triggered, but llbox did not answer on the control socket within 15s")
+		}
+	})
+}

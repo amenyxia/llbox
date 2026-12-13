@@ -97,6 +97,9 @@ type Node struct {
 	// restoreBusy counts the background runs reinstalling engines after a
 	// restore; zero means none is going on (see restore_state.go).
 	restoreBusy atomic.Int32
+	// hotswapping is set by Hotswap so the serve loop re-execs the new binary
+	// in-place after Shutdown drains listeners and writes handoff.json.
+	hotswapping atomic.Bool
 
 	mesh       *mesh.Mesh
 	meshRemote *meshRemote
@@ -729,10 +732,14 @@ func (n *Node) housekeeping(ctx context.Context) {
 
 func (n *Node) handoffPath() string { return filepath.Join(n.Layout.Dir, "handoff.json") }
 
+// Hotswapping reports whether a live binary hotswap has been requested.
+func (n *Node) Hotswapping() bool { return n.hotswapping.Load() }
+
 // Hotswap marks running instances to be preserved across shutdown and signals
-// the process to exit gracefully so systemd/launchd restarts the new binary
-// without dropping live models.
+// the process to exit gracefully so cmdServe re-execs the new binary in-place
+// (same PID on Unix) without dropping live models.
 func (n *Node) Hotswap() error {
+	n.hotswapping.Store(true)
 	if n.engines != nil {
 		n.engines.SetHandoffPath(n.handoffPath())
 		n.engines.SetPreserveOnShutdown(true)
@@ -745,6 +752,7 @@ func (n *Node) Hotswap() error {
 	}
 	p, err := os.FindProcess(os.Getpid())
 	if err != nil {
+		n.hotswapping.Store(false)
 		return err
 	}
 	return p.Signal(syscall.SIGTERM)

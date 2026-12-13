@@ -52,6 +52,7 @@ func commands() []command {
 		{"doctor", "check this node's health and exposure", cmdDoctor},
 		{"init", "set this computer up: name, address for other computers, web access", cmdInit},
 		{"status", "show this node, linked computers, loaded models and tasks", cmdStatus},
+		{"hotswap", "reload the llbox binary in-place without dropping running models", cmdHotswap},
 		{"join", "set this machine up from a code and link it (a computer of yours, or a worker): join <code>", cmdJoin},
 		{"link", "link computers: invite | replace <computer> | join <code> | list | remove <computer>", cmdLink},
 		{"addresses", "show or set the addresses other computers use to reach this one: set <address>... | clear", cmdAddresses},
@@ -156,6 +157,12 @@ func cmdServe(args []string, _, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintln(stderr, "llbox:", err)
 		return 1
+	}
+	if n.Hotswapping() {
+		if err := reexecSelf(); err != nil {
+			fmt.Fprintln(stderr, "llbox: hotswap exec failed:", err)
+			return 1
+		}
 	}
 	return 0
 }
