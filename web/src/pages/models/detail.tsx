@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { ArrowLeft, FileText, FolderSearch, ListChecks, RefreshCw, Settings2, StickyNote, Trash2, FlaskConical } from "lucide-react";
+import { ArrowLeft, Copy, FileText, FlaskConical, FolderSearch, ListChecks, RefreshCw, Settings2, StickyNote, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, api, errorMessage, seg } from "@/lib/api";
 import { useCan } from "@/lib/auth";
@@ -13,7 +13,7 @@ import { ModelCostLine } from "@/components/estimate-line";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
-import { Confirm } from "@/components/ui/dialog";
+import { Confirm, Dialog, DialogContent } from "@/components/ui/dialog";
 import { Field, Input, Textarea } from "@/components/ui/input";
 import { Empty, Skeleton } from "@/components/ui/misc";
 import { Select } from "@/components/ui/select";
@@ -98,7 +98,16 @@ function FilesTab({ model, check }: { model: Model; check?: ModelCheck }) {
               value={f.source ?? f.path}
               title={f.source ? `Saved as ${f.path} in your models folder` : undefined}
               disabled={!canEdit}
-              onChange={(e) => setFiles((fs) => fs.map((x, j) => (j === i ? { role: x.role, path: e.target.value } : x)))}
+              onChange={(e) => {
+                const val = e.target.value;
+                setFiles((fs) =>
+                  fs.map((x, j) => {
+                    if (j !== i) return x;
+                    if (val.startsWith("hf://")) return { ...x, path: val, source: val };
+                    return { role: x.role, path: val };
+                  }),
+                );
+              }}
               className="h-8 min-w-0 flex-1 basis-56 font-mono text-[12px]"
             />
             {JSON.stringify(f) === JSON.stringify(model.files[i]) ? <FileStatus check={check} path={f.path} /> : null}
@@ -210,6 +219,29 @@ export function ModelDetailPage({ id }: { id: string }) {
     if (!downloading) qc.invalidateQueries({ queryKey: ["models", "check", id] });
   }, [downloading, qc, id]);
 
+  const [dupOpen, setDupOpen] = useState(false);
+  const [dupId, setDupId] = useState("");
+  const dupValid = /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/.test(dupId) && dupId !== id;
+  const duplicate = useMutation({
+    mutationFn: () => {
+      const src = m.data!;
+      return api.post<Model>("/models", {
+        id: dupId,
+        install_id: src.install_id,
+        family: src.family,
+        tags: src.tags,
+        files: src.files,
+        params: src.params,
+      });
+    },
+    onSuccess: (created) => {
+      qc.invalidateQueries({ queryKey: ["models"] });
+      toast.success(`Duplicated as ${created.id}`);
+      setDupOpen(false);
+      navigate({ to: "/models/$id", params: { id: created.id } });
+    },
+    onError: (e) => toast.error("Couldn't duplicate the model", { description: errorMessage(e) }),
+  });
   const del = useMutation({
     mutationFn: () => api.del(`/models/${seg(id)}`),
     onSuccess: () => {
@@ -277,7 +309,7 @@ export function ModelDetailPage({ id }: { id: string }) {
               {run.instance.output ? (
                 <details className="text-xs text-muted">
                   <summary className="cursor-pointer select-none">Show the engine's output</summary>
-                  <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md bg-raised p-2 font-mono text-[11px] text-fg">{run.instance.output}</pre>
+                  <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-[3px] bg-raised p-2 font-mono text-[11px] text-fg">{run.instance.output}</pre>
                 </details>
               ) : null}
             </div>
@@ -287,18 +319,29 @@ export function ModelDetailPage({ id }: { id: string }) {
           <LoadButton modelId={id} size="md" />
           <ShareButton kind="model" modelId={id} />
           {canEdit ? (
-            <Confirm
-              danger
-              title={`Delete ${model.name}?`}
-              description="This removes the model entry and its settings. The downloaded files stay on disk. Apps using this model name will stop working."
-              confirmLabel="Delete model"
-              onConfirm={() => del.mutateAsync()}
-              trigger={
-                <Button variant="outline" aria-label="Delete model">
-                  <Trash2 /> Delete
-                </Button>
-              }
-            />
+            <>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setDupId(`${model.id}-copy`);
+                  setDupOpen(true);
+                }}
+              >
+                <Copy /> Duplicate
+              </Button>
+              <Confirm
+                danger
+                title={`Delete ${model.name}?`}
+                description="This removes the model entry and its settings. The downloaded files stay on disk. Apps using this model name will stop working."
+                confirmLabel="Delete model"
+                onConfirm={() => del.mutateAsync()}
+                trigger={
+                  <Button variant="outline" aria-label="Delete model">
+                    <Trash2 /> Delete
+                  </Button>
+                }
+              />
+            </>
           ) : null}
         </div>
       </div>
@@ -359,6 +402,51 @@ export function ModelDetailPage({ id }: { id: string }) {
           <DetailsTab model={model} />
         </TabsContent>
       </Tabs>
+
+      <Dialog open={dupOpen} onOpenChange={setDupOpen}>
+        <DialogContent
+          title={`Duplicate ${model.name}`}
+          description="Creates a new model with the same engine, family, tags, files, and settings."
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setDupOpen(false)}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                loading={duplicate.isPending}
+                disabled={!dupValid}
+                onClick={() => duplicate.mutate()}
+              >
+                Create duplicate
+              </Button>
+            </>
+          }
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (dupValid && !duplicate.isPending) duplicate.mutate();
+            }}
+          >
+            <Field
+              label="New model ID"
+              htmlFor="dup-model-id"
+              help="Letters, digits, and . _ : + - (must differ from the original)."
+              error={dupId && !dupValid ? (dupId === id ? "Choose a different ID from the original model." : "Use letters, digits, and . _ : + - starting with a letter or digit.") : undefined}
+            >
+              <Input
+                id="dup-model-id"
+                value={dupId}
+                onChange={(e) => setDupId(e.target.value)}
+                autoFocus
+                autoComplete="off"
+                className="font-mono text-[13px]"
+              />
+            </Field>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

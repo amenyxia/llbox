@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Copy, RefreshCw, RotateCw, Search, X } from "lucide-react";
+import { Check, Copy, Download, RefreshCw, RotateCw, Search, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage } from "@/lib/api";
 import { useCan } from "@/lib/auth";
@@ -17,6 +17,7 @@ import { SegmentedControl } from "@/components/ui/segmented";
 import { Switch } from "@/components/ui/switch";
 
 type LogLevel = "all" | "info" | "warn" | "error";
+type LogLineCount = "200" | "500" | "1000";
 
 type SystemLogsResponse = {
   text: string;
@@ -43,6 +44,12 @@ const LEVEL_OPTIONS: readonly { value: LogLevel; label: string }[] = [
   { value: "info", label: "Info" },
   { value: "warn", label: "Warn" },
   { value: "error", label: "Error" },
+];
+
+const LINE_OPTIONS: readonly { value: LogLineCount; label: string }[] = [
+  { value: "200", label: "200" },
+  { value: "500", label: "500" },
+  { value: "1000", label: "1000" },
 ];
 
 function extractLogLines(res: unknown): string[] {
@@ -117,6 +124,7 @@ export function SystemTab() {
   });
 
   const [autoRefresh, setAutoRefresh] = useState(false);
+  const [lineCount, setLineCount] = useState<LogLineCount>("200");
   const [level, setLevel] = useState<LogLevel>("all");
   const [search, setSearch] = useState("");
   const [copied, setCopied] = useState(false);
@@ -128,10 +136,11 @@ export function SystemTab() {
     };
   }, []);
 
+  const linesParam = Number(lineCount);
   const logs = useQuery({
     enabled: canSystem,
-    queryKey: ["system", "logs", 300],
-    queryFn: () => api.get<SystemLogsResponse | string>("/system/logs", { lines: 300 }),
+    queryKey: ["system", "logs", linesParam],
+    queryFn: () => api.get<SystemLogsResponse | string>("/system/logs", { lines: linesParam }),
     refetchInterval: autoRefresh ? 3_000 : false,
   });
 
@@ -182,6 +191,21 @@ export function SystemTab() {
     } else {
       toast.error("Couldn't copy daemon logs");
     }
+  };
+
+  const downloadLogs = () => {
+    if (!filteredText) return;
+    const nodeSlug = (info?.node || "llbox").replace(/[^a-zA-Z0-9._-]+/g, "-");
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    const blob = new Blob([`${filteredText}\n`], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${nodeSlug}-daemon-${stamp}.log`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   };
 
   return (
@@ -293,10 +317,10 @@ export function SystemTab() {
           description={
             canSystem && allLines.length > 0
               ? `Showing ${filteredLines.length} of ${allLines.length} latest lines.`
-              : "Latest 300 lines from the daemon log."
+              : `Latest ${linesParam} lines from the daemon log.`
           }
           actions={
-            <>
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
               <div className="mr-1 flex items-center gap-2">
                 <Switch
                   id="daemon-logs-autorefresh"
@@ -318,18 +342,33 @@ export function SystemTab() {
               <Button size="sm" variant="outline" disabled={!filteredText} onClick={() => void copyLogs()}>
                 {copied ? <Check /> : <Copy />} {copied ? "Copied" : "Copy"}
               </Button>
-            </>
+              <Button size="sm" variant="outline" disabled={!filteredText} onClick={downloadLogs}>
+                <Download /> Download .log
+              </Button>
+            </div>
           }
         />
         <CardBody className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <SegmentedControl
-              label="Log level"
-              value={level}
-              onChange={setLevel}
-              options={LEVEL_OPTIONS}
-              disabled={!canSystem}
-            />
+            <div className="flex flex-wrap items-center gap-2.5">
+              <SegmentedControl
+                label="Log level"
+                value={level}
+                onChange={setLevel}
+                options={LEVEL_OPTIONS}
+                disabled={!canSystem}
+              />
+              <div className="flex items-center gap-1.5">
+                <span className="text-[12px] text-muted">Lines</span>
+                <SegmentedControl
+                  label="Log line count"
+                  value={lineCount}
+                  onChange={setLineCount}
+                  options={LINE_OPTIONS}
+                  disabled={!canSystem}
+                />
+              </div>
+            </div>
             <div className="relative min-w-[200px] flex-1 sm:max-w-xs">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted" />
               <Input

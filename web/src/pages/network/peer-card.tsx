@@ -1,9 +1,10 @@
 import { agoText, fullTime, offlineSince } from "@/lib/since";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, AppWindow, ChevronDown, Cpu, ExternalLink, HardDrive, MemoryStick, Monitor, Pencil, Trash2 } from "lucide-react";
+import { useNavigate } from "@tanstack/react-router";
+import { AlertCircle, AppWindow, ArrowRight, ChevronDown, Cpu, ExternalLink, HardDrive, MemoryStick, Monitor, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { api, errorMessage, seg } from "@/lib/api";
+import { api, errorMessage, seg, setTarget } from "@/lib/api";
 import type { Hardware } from "@/lib/types";
 import { cn, formatBytes, formatDuration, formatDate, timeAgo } from "@/lib/utils";
 import { Badge, StatusDot } from "@/components/ui/badge";
@@ -84,9 +85,16 @@ export function SelfCard({ st, canManage }: { st: MeshStatus; canManage: boolean
 
 export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: boolean; removed?: boolean }) {
   const qc = useQueryClient();
+  const navigate = useNavigate();
   const d = peer.descriptor;
   const online = !removed && isOnline(peer);
   const [open, setOpen] = useState(false);
+  const [showAllModels, setShowAllModels] = useState(false);
+  const managePeer = () => {
+    setTarget(peer.id);
+    void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "auth" && q.queryKey[0] !== "mesh" });
+    void navigate({ to: "/", search: (p: { on?: string }) => ({ ...p, on: peer.id }) });
+  };
   const remove = useMutation({
     mutationFn: () => api.del(`/mesh/peers/${seg(peer.id)}`),
     onSuccess: () => {
@@ -105,7 +113,7 @@ export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: 
       <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
         <div className="min-w-0 flex-1 basis-48">
           <div className="flex flex-wrap items-center gap-2">
-            {removed ? null : <StatusDot tone={online ? "ok" : "neutral"} pulse={online && (d?.in_flight ?? 0) > 0} />}
+            {removed ? null : <StatusDot tone={online ? "ok" : "neutral"} />}
             <h3 className="truncate text-[15px] font-semibold">{peer.name}</h3>
             {removed ? <Badge>Removed</Badge> : <Badge tone={online ? "ok" : "neutral"}>{online ? "Online" : "Offline"}</Badge>}
             {peer.role === "worker" ? <Badge tone="accent">Worker</Badge> : null}
@@ -145,6 +153,11 @@ export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: 
         </div>
         {!removed ? (
           <div className="flex flex-wrap items-center gap-2">
+            {online ? (
+              <Button size="sm" variant="secondary" onClick={managePeer}>
+                Manage <ArrowRight />
+              </Button>
+            ) : null}
             {peer.url && peer.role !== "worker" ? ( // a worker has no web interface
               <a href={peer.url} target="_blank" rel="noopener noreferrer" className={buttonClass("outline", "sm")}>
                 Open its llbox <ExternalLink />
@@ -188,7 +201,7 @@ export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: 
             <div className="space-y-1.5">
               <p className="text-xs text-muted">Models available there</p>
               <ul className="space-y-1">
-                {models.map((m) => (
+                {(showAllModels ? models : models.slice(0, 6)).map((m) => (
                   <li key={`${m.install}/${m.model}`} className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span className="min-w-0 truncate font-medium">{m.model}</span>
                     {online && m.loaded ? (
@@ -200,6 +213,16 @@ export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: 
                   </li>
                 ))}
               </ul>
+              {models.length > 6 ? (
+                <button
+                  type="button"
+                  onClick={() => setShowAllModels((v) => !v)}
+                  aria-expanded={showAllModels}
+                  className="inline-flex h-6 items-center gap-1 rounded-[2px] border border-line bg-raised px-2 text-xs font-medium text-muted transition-colors hover:border-line-strong hover:text-fg"
+                >
+                  {showAllModels ? "Show less" : `+${models.length - 6} more`}
+                </button>
+              ) : null}
             </div>
           ) : (
             <p className="text-xs text-muted">No models are set up there yet.</p>
@@ -317,7 +340,7 @@ function Advanced({ peer, canManage }: { peer: Peer; canManage: boolean }) {
                   </Button>
                 ) : null}
               </div>
-              {save.isError ? <p className="rounded-lg bg-bad-soft px-3 py-2 text-xs break-words text-bad">{errorMessage(save.error)}</p> : null}
+              {save.isError ? <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-xs break-words text-bad">{errorMessage(save.error)}</p> : null}
             </div>
           ) : null}
         </div>

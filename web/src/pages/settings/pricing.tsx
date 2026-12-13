@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Copy, Plus, Sparkles, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, Copy, Plus, Sparkles, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
 import { useCan } from "@/lib/auth";
@@ -16,21 +16,44 @@ import { Skeleton } from "@/components/ui/misc";
 import { Select } from "@/components/ui/select";
 import { UNITS } from "@/pages/access/shared";
 
-type Row = { pattern: string; prices: Record<string, string> };
+type Row = { pattern: string; prices: Record<string, string>; showExtra: boolean };
 
 const PRICED = UNITS.filter((u) => u.value !== "cost");
 const TOKEN_UNITS = new Set(["tokens_in", "tokens_out", "tokens_cached"]);
+const PRIMARY_UNIT_META: { value: string; label: string; perLabel: string }[] = [
+  { value: "tokens_in", label: "Input / 1M", perLabel: "per 1M" },
+  { value: "tokens_cached", label: "Cached / 1M", perLabel: "per 1M" },
+  { value: "tokens_out", label: "Output / 1M", perLabel: "per 1M" },
+  { value: "requests", label: "Per request", perLabel: "per req" },
+];
+const PRIMARY_KEYS = new Set(PRIMARY_UNIT_META.map((u) => u.value));
+const EXTRA_UNITS = PRICED.filter((u) => !PRIMARY_KEYS.has(u.value));
+
+const hasNonZeroExtra = (prices: Record<string, string>) =>
+  EXTRA_UNITS.some((u) => {
+    const v = prices[u.value];
+    return v !== undefined && v.trim() !== "" && Number(v) > 0;
+  });
+
+/** Stored per-unit price → display input string (token units displayed per 1M). */
+const toDisplayPrice = (unit: string, value: number): string => {
+  if (!Number.isFinite(value)) return "";
+  return TOKEN_UNITS.has(unit) ? String(Number((value * 1_000_000).toPrecision(10))) : String(value);
+};
+
+/** Display input string → stored per-unit rate (token units divided by 1M). */
+const toStoredPrice = (unit: string, raw: string): number => {
+  const n = Number(raw);
+  return TOKEN_UNITS.has(unit) ? Number((n / 1_000_000).toPrecision(10)) : n;
+};
 
 const toRows = (m: ComputerPricing["models"]): Row[] =>
-  Object.entries(m ?? {}).map(([pattern, u]) => ({ pattern, prices: Object.fromEntries(Object.entries(u).map(([k, v]) => [k, String(v)])) }));
+  Object.entries(m ?? {}).map(([pattern, u]) => {
+    const prices = Object.fromEntries(Object.entries(u).map(([k, v]) => [k, toDisplayPrice(k, v)]));
+    return { pattern, prices, showExtra: hasNonZeroExtra(prices) };
+  });
 
-/** Per-token price as typed → "per 1M tokens" for display. */
-const perMillion = (v: string) => {
-  const n = Number(v);
-  return v && Number.isFinite(n) ? String(Number((n * 1e6).toPrecision(6))) : "";
-};
-/** A per-million estimate as the per-token price the table stores. */
-const perToken = (permillion: number) => String(Number((permillion / 1e6).toPrecision(6)));
+const formatEstimatePerM = (v: number) => String(Number(v.toPrecision(6)));
 
 type Computer = { id: string; name: string; prefix?: string; online: boolean; worker: boolean; self: boolean };
 
@@ -77,8 +100,8 @@ export function PricingPanel() {
         <CardBody className="space-y-3 text-[13px] leading-relaxed text-muted">
           <p>Prices are shared by all your computers: change them on any one and the others follow, and saving one computer's prices never overwrites another's. The same model can cost differently on two computers, and a request is priced by the computer that did the work.</p>
           <p>
-            Each row names a model (or a pattern like <code className="font-mono">qwen*</code>) and a price for <strong>one single unit</strong>. The most specific match wins. Words read and written are counted as{" "}
-            <em>tokens</em> (roughly ¾ of a word). Prices are per single token, so 2 per million tokens is 0.000002; the “per 1M” helper under each token price shows the friendlier number. Words the engine had already
+            Each row names a model (or a pattern like <code className="font-mono">qwen*</code>) and its unit prices. The most specific match wins. Words read and written are counted as{" "}
+            <em>tokens</em> (roughly ¾ of a word), and token prices are entered <strong>per 1M tokens</strong> (e.g. <code className="font-mono">2.50</code> for 2.50 per million). Words the engine had already
             worked out for an earlier request (<em>cached</em>) are counted and priced on their own.
           </p>
           <Field label="Money symbol or code" htmlFor="currency" help="Used everywhere prices and costs are shown, by all your computers.">
@@ -126,7 +149,11 @@ function ComputerSection({ computer, all, pricing, estimates, can }: { computer:
       for (const r of rows) {
         const p = r.pattern.trim();
         if (!p) continue;
-        models[p] = Object.fromEntries(Object.entries(r.prices).filter(([, v]) => v !== "" && Number(v) >= 0).map(([k, v]) => [k, Number(v)]));
+        models[p] = Object.fromEntries(
+          Object.entries(r.prices)
+            .filter(([, v]) => v.trim() !== "" && Number.isFinite(Number(v)) && Number(v) >= 0)
+            .map(([k, v]) => [k, toStoredPrice(k, v)]),
+        );
       }
       // Each computer's prices are a record of their own: saving this one never touches the others'.
       return api.put(`/gateway/pricing/computers/${seg(computer.id)}`, { ...(mine?.hourly ? { hourly: mine.hourly } : {}), models });
@@ -143,9 +170,9 @@ function ComputerSection({ computer, all, pricing, estimates, can }: { computer:
   const useEstimate = (i: number, e: Estimate) =>
     upd(i, (r) => {
       const prices = { ...r.prices };
-      if (e.per_million_in !== undefined) prices.tokens_in = perToken(e.per_million_in);
-      if (e.per_million_out !== undefined) prices.tokens_out = perToken(e.per_million_out);
-      if (e.per_million_cached !== undefined) prices.tokens_cached = perToken(e.per_million_cached);
+      if (e.per_million_in !== undefined) prices.tokens_in = formatEstimatePerM(e.per_million_in);
+      if (e.per_million_out !== undefined) prices.tokens_out = formatEstimatePerM(e.per_million_out);
+      if (e.per_million_cached !== undefined) prices.tokens_cached = formatEstimatePerM(e.per_million_cached);
       return { ...r, prices };
     });
   const others = all.filter((c) => c.id !== computer.id && (pricing.computers[c.id]?.models && Object.keys(pricing.computers[c.id]!.models!).length > 0));
@@ -209,12 +236,15 @@ function ComputerSection({ computer, all, pricing, estimates, can }: { computer:
                   ) : null}
                 </div>
                 {e ? <EstimateLine e={e} currency={pricing.currency} /> : null}
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                  {PRICED.map((u) => (
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  {PRIMARY_UNIT_META.map((u) => (
                     <div key={u.value} className="space-y-1">
-                      <label className="text-xs text-muted" htmlFor={`p-${computer.id}-${i}-${u.value}`}>
-                        {u.label}
-                      </label>
+                      <div className="flex items-baseline justify-between gap-2">
+                        <label className="text-xs font-medium text-muted" htmlFor={`p-${computer.id}-${i}-${u.value}`}>
+                          {u.label}
+                        </label>
+                        <span className="font-mono text-[11px] text-faint">{u.perLabel}</span>
+                      </div>
                       <Input
                         id={`p-${computer.id}-${i}-${u.value}`}
                         type="number"
@@ -222,20 +252,54 @@ function ComputerSection({ computer, all, pricing, estimates, can }: { computer:
                         step="any"
                         disabled={!can}
                         value={r.prices[u.value] ?? ""}
-                        placeholder="0"
+                        placeholder={TOKEN_UNITS.has(u.value) ? "0.00" : "0"}
                         onChange={(ev) => upd(i, (x) => ({ ...x, prices: { ...x.prices, [u.value]: ev.target.value } }))}
                       />
-                      {TOKEN_UNITS.has(u.value) && r.prices[u.value] ? <p className="text-xs text-faint">= {perMillion(r.prices[u.value]!)} per 1M tokens</p> : null}
                     </div>
                   ))}
                 </div>
+                {EXTRA_UNITS.length > 0 ? (
+                  <div className="pt-0.5">
+                    <button
+                      type="button"
+                      aria-expanded={r.showExtra}
+                      onClick={() => upd(i, (x) => ({ ...x, showExtra: !x.showExtra }))}
+                      className="inline-flex items-center gap-1 rounded-[2px] text-xs font-medium text-muted transition-colors hover:text-fg"
+                    >
+                      {r.showExtra ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+                      More units
+                      {!r.showExtra && hasNonZeroExtra(r.prices) ? <span className="font-mono text-[11px] text-accent">• active</span> : null}
+                    </button>
+                    {r.showExtra ? (
+                      <div className="mt-2.5 grid gap-3 border-t border-line pt-2.5 sm:grid-cols-3">
+                        {EXTRA_UNITS.map((u) => (
+                          <div key={u.value} className="space-y-1">
+                            <label className="text-xs font-medium text-muted" htmlFor={`p-${computer.id}-${i}-${u.value}`}>
+                              {u.label}
+                            </label>
+                            <Input
+                              id={`p-${computer.id}-${i}-${u.value}`}
+                              type="number"
+                              min={0}
+                              step="any"
+                              disabled={!can}
+                              value={r.prices[u.value] ?? ""}
+                              placeholder="0"
+                              onChange={(ev) => upd(i, (x) => ({ ...x, prices: { ...x.prices, [u.value]: ev.target.value } }))}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
             );
           })}
           {rows.length === 0 ? <p className="text-[13px] text-muted">No prices set for {computer.name}. Everything it does counts as free.</p> : null}
           {can ? (
             <div className="flex flex-wrap gap-2">
-              <Button variant="outline" size="sm" onClick={() => edit([...rows, { pattern: "*", prices: {} }])}>
+              <Button variant="outline" size="sm" onClick={() => edit([...rows, { pattern: "*", prices: {}, showExtra: false }])}>
                 <Plus /> Add price row
               </Button>
               <Button variant="primary" size="sm" loading={save.isPending} disabled={!dirty} onClick={() => save.mutate()}>

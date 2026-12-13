@@ -1,5 +1,6 @@
+import { useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { AlertTriangle, Cpu, ExternalLink, Play, Plus, RotateCw, Square } from "lucide-react";
+import { AlertTriangle, Cpu, ExternalLink, Play, Plus, RefreshCw, RotateCw, Search, Square } from "lucide-react";
 import { errorMessage } from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { isLive, useInstalls, useInstances } from "@/lib/queries";
@@ -7,21 +8,49 @@ import type { Install, Instance } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { Empty, PageHeader, Skeleton } from "@/components/ui/misc";
+import { SegmentedControl } from "@/components/ui/segmented";
 import { Tooltip } from "@/components/ui/tooltip";
+import { UpdateEngine } from "./update-dialog";
 import { InstallStatus, TaskProgress, instanceTone, mountUrl, useGateway, useRoutes, useServiceActions, type MountRoute } from "./shared";
+
+type EngineFilter = "all" | "running" | "update";
+
+const FILTER_OPTIONS: { value: EngineFilter; label: string }[] = [
+  { value: "all", label: "All" },
+  { value: "running", label: "Running" },
+  { value: "update", label: "Update available" },
+];
 
 export function EnginesPage() {
   const installs = useInstalls();
   const instances = useInstances();
   const routes = useRoutes();
   const canManage = useCan("installs.manage");
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<EngineFilter>("all");
 
   const install = (
     <Link to="/catalog" className={buttonClass("primary")}>
         <Plus /> Install an engine
       </Link>
   );
+
+  const list = installs.data ?? [];
+  const liveInstalls = useMemo(
+    () => new Set((instances.data ?? []).filter(isLive).map((x) => x.install_id)),
+    [instances.data],
+  );
+  const filtered = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    return list.filter((i) => {
+      if (statusFilter === "running" && !liveInstalls.has(i.id)) return false;
+      if (statusFilter === "update" && !i.update_available) return false;
+      if (!needle) return true;
+      return [i.name, i.recipe_id, i.id].some((s) => s.toLowerCase().includes(needle));
+    });
+  }, [list, liveInstalls, search, statusFilter]);
 
   if (installs.isPending) {
     return (
@@ -38,14 +67,13 @@ export function EnginesPage() {
     return (
       <>
         <PageHeader title="Engines" />
-        <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] text-bad">{errorMessage(installs.error)}</p>
+        <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] text-bad">{errorMessage(installs.error)}</p>
       </>
     );
   }
 
-  const list = installs.data;
-  const runners = list.filter((i) => i.kind === "runner");
-  const services = list.filter((i) => i.kind === "service");
+  const runners = filtered.filter((i) => i.kind === "runner");
+  const services = filtered.filter((i) => i.kind === "service");
   const group = (title: string, items: Install[]) =>
     items.length ? (
       <section className="space-y-2.5">
@@ -68,9 +96,54 @@ export function EnginesPage() {
           </Empty>
         </Card>
       ) : (
-        <div className="space-y-7">
-          {group("Runners", runners)}
-          {group("Services", services)}
+        <div className="space-y-5">
+          {list.length >= 2 ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative min-w-48 flex-1 sm:max-w-xs">
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-faint" />
+                <Input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search engines…"
+                  aria-label="Search engines"
+                  className="pl-8"
+                />
+              </div>
+              <SegmentedControl
+                value={statusFilter}
+                onChange={setStatusFilter}
+                options={FILTER_OPTIONS}
+                label="Filter engines"
+              />
+            </div>
+          ) : null}
+          {filtered.length === 0 ? (
+            <Card>
+              <Empty
+                icon={<Cpu />}
+                title="No matching engines"
+                action={
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setSearch("");
+                      setStatusFilter("all");
+                    }}
+                  >
+                    Clear filters
+                  </Button>
+                }
+              >
+                No installed engines match your current search or filter.
+              </Empty>
+            </Card>
+          ) : (
+            <div className="space-y-7">
+              {group("Runners", runners)}
+              {group("Services", services)}
+            </div>
+          )}
         </div>
       )}
     </>
@@ -79,6 +152,7 @@ export function EnginesPage() {
 
 function EngineRow({ install, instances, mounts }: { install: Install; instances: Instance[]; mounts: MountRoute[] }) {
   const canLoad = useCan("models.load");
+  const canManage = useCan("installs.manage");
   const gw = useGateway();
   const { start, restart, stop } = useServiceActions();
   const live = instances.filter(isLive);
@@ -142,9 +216,18 @@ function EngineRow({ install, instances, mounts }: { install: Install; instances
               <ExternalLink /> Open
             </a>
           ) : null}
-          <Link to="/engines/$id" params={{ id: install.id }} className={buttonClass("outline", "sm")}>
-            Details
-          </Link>
+          {install.update_available && canManage ? (
+            <UpdateEngine
+              id={install.id}
+              name={install.name}
+              from={install.update_from === "library" || install.update_from === "catalog" ? install.update_from : undefined}
+              trigger={
+                <Button size="sm" variant="outline" disabled={busy || live.length > 0}>
+                  <RefreshCw /> Update
+                </Button>
+              }
+            />
+          ) : null}
         </div>
       </div>
 
@@ -154,7 +237,7 @@ function EngineRow({ install, instances, mounts }: { install: Install; instances
         </div>
       ) : null}
       {install.status === "failed" ? (
-        <div className="mt-3 flex items-start gap-2 rounded-lg bg-bad-soft px-3 py-2 text-[13px] text-bad">
+        <div className="mt-3 flex items-start gap-2 rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] text-bad">
           <AlertTriangle className="mt-0.5 size-4 shrink-0" />
           <span className="min-w-0 break-words">{install.error || "Install failed. Open Details for the log."}</span>
         </div>

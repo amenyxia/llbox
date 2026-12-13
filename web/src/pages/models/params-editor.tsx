@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, ChevronRight, CircleHelp, RotateCcw, Search } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, CircleHelp, Copy, RotateCcw, Search } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
 import { usePref } from "@/lib/prefs";
@@ -13,29 +13,53 @@ import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Input, Textarea } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/misc";
+import { SegmentedControl } from "@/components/ui/segmented";
 import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip } from "@/components/ui/tooltip";
 
-type Params = Record<string, string>;
+export type Params = Record<string, string>;
 
 const NONE = "__none";
 const truthy = (v: string) => ["true", "1", "on", "yes"].includes(v.trim().toLowerCase());
+
+export function serializeIniParams(params: Params): string {
+  return Object.keys(params)
+    .sort((a, b) => a.localeCompare(b))
+    .map((k) => `${k} = ${params[k]}`)
+    .join("\n");
+}
+
+export function parseIniLines(text: string): Params {
+  const out: Params = {};
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#") || line.startsWith(";") || line.startsWith("[")) continue;
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    if (!key || /[\s[\]#;]/.test(key)) continue;
+    out[key] = line.slice(eq + 1).trim();
+  }
+  return out;
+}
 
 function sourceLabel(s: string): string {
   if (s === "install") return "from the engine's shared settings";
   if (s === "family") return "from the family settings";
   if (s === "model") return "set on this model";
   if (s === "request") return "from the request";
+  if (s.startsWith("tag:")) return `from tag "${s.slice(4)}"`;
   if (s.startsWith("profile:")) return `from profile “${s.slice(8)}”`;
   return s;
 }
-const shortSource = (s: string) => (s.startsWith("profile:") ? `profile ${s.slice(8)}` : s);
+const shortSource = (s: string) =>
+  s.startsWith("profile:") ? `profile ${s.slice(8)}` : s.startsWith("tag:") ? `tag "${s.slice(4)}"` : s;
 
 /** A value using a macro (${{ … }}) is checked when the model loads. */
 const isMacro = (v: string) => v.includes("${{");
 
-function validate(p: Param, v: string): string | null {
+export function validateParam(p: Param, v: string): string | null {
   if (v === "" || isMacro(v)) return null;
   if (p.type === "int" || p.type === "float") {
     const n = Number(v);
@@ -47,7 +71,21 @@ function validate(p: Param, v: string): string | null {
   return null;
 }
 
-function Control({ p, value, onChange, disabled, invalid }: { p: Param; value: string; onChange: (v: string) => void; disabled: boolean; invalid: boolean }) {
+export function ParamControl({
+  p,
+  value,
+  onChange,
+  disabled,
+  invalid,
+  idPrefix = "paths",
+}: {
+  p: Param;
+  value: string;
+  onChange: (v: string) => void;
+  disabled: boolean;
+  invalid: boolean;
+  idPrefix?: string;
+}) {
   const macros = useFeature("macros");
   if (p.type === "bool") {
     return (
@@ -63,7 +101,7 @@ function Control({ p, value, onChange, disabled, invalid }: { p: Param; value: s
     return <Select aria-label={p.label} value={value} onChange={onChange} options={opts} disabled={disabled} />;
   }
   const numeric = p.type === "int" || p.type === "float";
-  const listId = p.type === "path" ? `paths-${p.key}` : undefined;
+  const listId = p.type === "path" ? `${idPrefix}-${p.key}` : undefined;
   return (
     <div className="flex items-center gap-2">
       <Input
@@ -125,7 +163,7 @@ function Row({
 }) {
   const def = p.default == null || p.default === "" ? "" : String(p.default);
   const value = own ?? eff?.value ?? def;
-  const err = own != null ? validate(p, own) : null;
+  const err = own != null ? validateParam(p, own) : null;
   const changed = own !== saved;
   return (
     <div className="grid gap-x-6 gap-y-2 border-t border-line px-4 py-3 first:border-t-0 md:grid-cols-[minmax(0,1fr)_minmax(0,19rem)]">
@@ -164,7 +202,7 @@ function Row({
       <div className="min-w-0 space-y-1">
         <div className="flex items-start gap-1.5">
           <div className="min-w-0 flex-1">
-            <Control p={p} value={value} onChange={onChange} disabled={!canEdit} invalid={!!err} />
+            <ParamControl p={p} value={value} onChange={onChange} disabled={!canEdit} invalid={!!err} />
           </div>
           {own != null && canEdit ? (
             <Tooltip content="Remove this model's value and go back to the inherited one">
@@ -214,6 +252,16 @@ function ProfilePicker({ installId }: { installId: string }) {
   );
 }
 
+type EditorMode = "form" | "ini";
+const EDITOR_MODES: readonly { value: EditorMode; label: string }[] = [
+  { value: "form", label: "Form" },
+  { value: "ini", label: ".ini" },
+];
+const DETAIL_MODES: readonly { value: "basic" | "advanced"; label: string }[] = [
+  { value: "basic", label: "Basic" },
+  { value: "advanced", label: "Advanced" },
+];
+
 export function ParamsEditor({ model, reload }: { model: Model; reload?: { loaded: boolean; run: () => void; busy: boolean } }) {
   const qc = useQueryClient();
   const canEdit = useCan("models.edit");
@@ -229,6 +277,10 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
 
   const [draft, setDraft] = useState<Params>(model.params);
   const [raw, setRaw] = useState("");
+  const [editorMode, setEditorMode] = useState<EditorMode>("form");
+  const [iniText, setIniText] = useState(() => serializeIniParams(model.params));
+  const [copied, setCopied] = useState(false);
+  const [onlySet, setOnlySet] = useState(false);
   const rawDirty = useRef(false);
   const macros = useFeature("macros");
   const rawOn = useFeature("raw_flags");
@@ -259,6 +311,7 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
     rawDirty.current = false;
     setDraft(model.params);
     setRaw(catalogReady ? rawOf(model.params) : "");
+    setIniText(serializeIniParams(model.params));
     // Only reset draft when switching models or when the saved model actually updates on disk,
     // NOT when `known` gets a new Set reference on background catalog refetch.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -275,7 +328,7 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
 
   const effMap = useMemo(() => new Map((effective.data ?? []).map((e) => [e.key, e])), [effective.data]);
   const all = catalog.data?.params ?? [];
-  const errors = all.filter((p) => draft[p.key] != null && validate(p, draft[p.key]));
+  const errors = all.filter((p) => draft[p.key] != null && validateParam(p, draft[p.key]));
   const changedKeys = useMemo(() => {
     const keys = new Set([...Object.keys(draft), ...Object.keys(model.params)]);
     return [...keys].filter((k) => draft[k] !== model.params[k]);
@@ -319,15 +372,44 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
       return n;
     });
   };
+  const editIniText = (text: string) => {
+    rawDirty.current = true;
+    setIniText(text);
+    const parsed = parseIniLines(text);
+    setDraft(parsed);
+    setRaw(catalogReady ? rawOf(parsed) : "");
+  };
+  const switchEditorMode = (next: EditorMode) => {
+    if (next === editorMode) return;
+    if (next === "ini") {
+      setIniText(serializeIniParams(draft));
+    } else {
+      setRaw(catalogReady ? rawOf(draft) : "");
+    }
+    setEditorMode(next);
+  };
   const discard = () => {
     rawDirty.current = false;
     setDraft(model.params);
     setRaw(catalogReady ? rawOf(model.params) : "");
+    setIniText(serializeIniParams(model.params));
+  };
+
+  const copyIni = async () => {
+    try {
+      await navigator.clipboard.writeText(iniText);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      toast.error("Couldn't copy to clipboard");
+    }
   };
 
   const needle = search.trim().toLowerCase();
   const shown = all.filter((p) => {
+    if (onlySet && draft[p.key] == null) return false;
     if (needle) return [p.key, p.label, p.help ?? "", ...(p.aliases ?? [])].some((s) => s.toLowerCase().includes(needle));
+    if (onlySet) return true;
     return (rawOn && view === "advanced") || p.basic;
   });
   const groups = useMemo(() => {
@@ -342,6 +424,8 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
 
   if (catalog.isLoading || effective.isLoading) return <Skeleton className="h-64" />;
   if (catalog.isError) return <Card variant="panel" className="p-4 text-[13px] text-bad">Couldn&rsquo;t load this engine&rsquo;s settings: {errorMessage(catalog.error)}</Card>;
+
+  const setTotal = Object.keys(draft).length;
 
   return (
     <div className="space-y-4">
@@ -367,74 +451,117 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
         </div>
       ) : null}
 
-      <div className="flex flex-wrap items-center gap-3">
-        {rawOn ? <div role="group" aria-label="Settings detail" className="inline-flex rounded-lg border border-line bg-surface p-0.5">
-          {(["basic", "advanced"] as const).map((v) => (
+      <div className="flex flex-wrap items-center gap-2.5">
+        <SegmentedControl label="Editor mode" value={editorMode} onChange={switchEditorMode} options={EDITOR_MODES} />
+        {editorMode === "form" ? (
+          <>
+            {rawOn ? <SegmentedControl label="Settings detail" value={view} onChange={setView} options={DETAIL_MODES} /> : null}
+            <div className="relative w-full max-w-xs">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-faint" />
+              <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search all settings…" aria-label="Search settings" className="pl-8" />
+            </div>
             <button
-              key={v}
               type="button"
-              aria-pressed={view === v}
-              onClick={() => setView(v)}
-              className={cn("h-7 rounded-md px-3 text-[13px] font-medium capitalize", view === v ? "bg-raised text-fg" : "text-muted hover:text-fg")}
+              aria-pressed={onlySet}
+              onClick={() => setOnlySet((v) => !v)}
+              className={cn(
+                "inline-flex h-9 items-center gap-1.5 rounded-[3px] border px-2.5 text-[13px] font-medium transition-colors",
+                onlySet ? "border-accent/40 bg-accent-soft text-accent" : "border-line bg-surface text-muted hover:border-line-strong hover:text-fg",
+              )}
             >
-              {v}
+              Only set
+              <span className="font-mono text-[11px] tabular">{setTotal}</span>
             </button>
-          ))}
-        </div> : null}
-        <div className="relative w-full max-w-xs">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-faint" />
-          <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search all settings…" aria-label="Search settings" className="pl-8" />
-        </div>
+          </>
+        ) : null}
         <div className="ml-auto">
           <ProfilePicker installId={model.install_id} />
         </div>
       </div>
 
-      {shown.length === 0 ? (
-        <Card variant="panel" className="p-6 text-center text-[13px] text-muted">{all.length === 0 ? "This engine has no editable settings." : "No settings match."}</Card>
-      ) : (!rawOn || view === "basic") && !needle ? (
-        <Card variant="panel" className="overflow-hidden">{shown.map(row)}</Card>
+      {editorMode === "ini" ? (
+        <Card variant="panel" className="overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-raised/45 px-4 py-2.5">
+            <div className="flex items-center gap-2">
+              <span className="text-[13px] font-semibold">Model parameters (.ini)</span>
+              <Badge>{setTotal} {setTotal === 1 ? "key" : "keys"}</Badge>
+            </div>
+            <Button size="sm" variant="outline" onClick={copyIni}>
+              {copied ? <Check className="text-ok" /> : <Copy />}
+              {copied ? "Copied" : "Copy"}
+            </Button>
+          </div>
+          <div className="p-4 space-y-2">
+            <p className="text-xs text-muted">
+              One <code className="text-fg">key = value</code> per line for parameters stored on this model (known or unknown). Lines starting with <code className="text-fg">#</code> or <code className="text-fg">;</code> are ignored.
+            </p>
+            <Textarea
+              aria-label="Model parameters INI"
+              value={iniText}
+              onChange={(e) => editIniText(e.target.value)}
+              disabled={!canEdit}
+              rows={12}
+              spellCheck={false}
+              className="font-mono text-[12.5px] leading-relaxed"
+              placeholder={"ctx-size = 8192\ntemp = 0.7"}
+            />
+          </div>
+        </Card>
       ) : (
-        <div className="space-y-3">
-          {groups.map(([g, ps]) => {
-            const isOpen = !!needle || (open ? open.has(g) : g === groups[0][0]);
-            const setCount = ps.filter((p) => draft[p.key] != null).length;
-            return (
-              <Card variant="panel" key={g} className="overflow-hidden">
-                <button
-                  type="button"
-                  aria-expanded={isOpen}
-                  className="flex w-full items-center gap-2 px-4 py-2.5 text-left hover:bg-raised/50"
-                  onClick={() =>
-                    setOpen((o) => {
-                      const n = new Set(o ?? [groups[0][0]]);
-                      if (n.has(g)) n.delete(g);
-                      else n.add(g);
-                      return n;
-                    })
-                  }
-                >
-                  {isOpen ? <ChevronDown className="size-4 text-muted" /> : <ChevronRight className="size-4 text-muted" />}
-                  <span className="flex-1 text-[13px] font-semibold">{g}</span>
-                  {setCount ? <Badge tone="accent">{setCount} set</Badge> : null}
-                  <span className="text-xs text-muted">{ps.length}</span>
-                </button>
-                {isOpen ? <div className="border-t border-line">{ps.map(row)}</div> : null}
-              </Card>
-            );
-          })}
-        </div>
+        <>
+          {shown.length === 0 ? (
+            <Card variant="panel" className="p-6 text-center text-[13px] text-muted">
+              {all.length === 0
+                ? "This engine has no editable settings."
+                : onlySet
+                  ? "No catalog settings are overridden on this model."
+                  : "No settings match."}
+            </Card>
+          ) : (!rawOn || view === "basic") && !needle && !onlySet ? (
+            <Card variant="panel" className="overflow-hidden">{shown.map(row)}</Card>
+          ) : (
+            <div className="space-y-3">
+              {groups.map(([g, ps]) => {
+                const isOpen = !!needle || onlySet || (open ? open.has(g) : g === groups[0][0]);
+                const setCount = ps.filter((p) => draft[p.key] != null).length;
+                return (
+                  <Card variant="panel" key={g} className="overflow-hidden">
+                    <button
+                      type="button"
+                      aria-expanded={isOpen}
+                      className="flex w-full items-center gap-2 px-4 py-2.5 text-left hover:bg-raised/50"
+                      onClick={() =>
+                        setOpen((o) => {
+                          const n = new Set(o ?? [groups[0][0]]);
+                          if (n.has(g)) n.delete(g);
+                          else n.add(g);
+                          return n;
+                        })
+                      }
+                    >
+                      {isOpen ? <ChevronDown className="size-4 text-muted" /> : <ChevronRight className="size-4 text-muted" />}
+                      <span className="flex-1 text-[13px] font-semibold">{g}</span>
+                      {setCount ? <Badge tone="accent">{setCount} set</Badge> : null}
+                      <span className="text-xs text-muted">{ps.length}</span>
+                    </button>
+                    {isOpen ? <div className="border-t border-line">{ps.map(row)}</div> : null}
+                  </Card>
+                );
+              })}
+            </div>
+          )}
+
+          {rawOn ? <Card>
+            <CardHeader title="Other settings" description="Settings the list above doesn't know about, one per line as name=value. For power users." />
+            <CardBody>
+              <Textarea aria-label="Other settings" value={raw} onChange={(e) => editRaw(e.target.value)} disabled={!canEdit} rows={3} className="font-mono text-[12px]" placeholder="some-flag=value" />
+            </CardBody>
+          </Card> : null}
+        </>
       )}
 
-      {rawOn ? <Card>
-        <CardHeader title="Other settings" description="Settings the list above doesn't know about, one per line as name=value. For power users." />
-        <CardBody>
-          <Textarea aria-label="Other settings" value={raw} onChange={(e) => editRaw(e.target.value)} disabled={!canEdit} rows={3} className="font-mono text-[12px]" placeholder="some-flag=value" />
-        </CardBody>
-      </Card> : null}
-
       {canEdit && (dirty || errors.length > 0 || save.isPending) ? (
-        <div className={cn("sticky bottom-3 z-10 flex flex-wrap items-center gap-2 rounded-[4px] border border-line bg-surface px-3 py-2.5 shadow-pop")}>
+        <div className={cn("sticky bottom-3 z-10 flex flex-wrap items-center gap-2 rounded-[3px] border border-line bg-surface px-3 py-2.5 shadow-pop")}>
           <span className="min-w-0 flex-1 text-[13px] text-muted">
             {errors.length ? <span className="text-bad">Fix {errors.length} invalid value{errors.length === 1 ? "" : "s"} to save.</span> : `${changedKeys.length} unsaved change${changedKeys.length === 1 ? "" : "s"}`}
           </span>

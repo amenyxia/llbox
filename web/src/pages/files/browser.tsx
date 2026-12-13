@@ -1,11 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { AlertTriangle, ChevronRight, File as FileIcon, Folder, FolderPlus, HardDrive, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
+import { AlertTriangle, ChevronRight, File as FileIcon, Folder, FolderPlus, HardDrive, MoreHorizontal, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, api, errorMessage } from "@/lib/api";
 import type { FileEntry } from "@/lib/types";
-import { formatBytes, timeAgo } from "@/lib/utils";
+import { cn, formatBytes, timeAgo } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody } from "@/components/ui/card";
@@ -13,6 +13,9 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/input";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { Empty, Skeleton, Table } from "@/components/ui/misc";
+import { SegmentedControl } from "@/components/ui/segmented";
+import type { AddModelInitial } from "@/pages/models/add-dialog";
+import { MODEL_WEIGHT_RE, buildModelInitialFromLocalPaths, collectFolderModelInitial } from "./download";
 
 type Usage = { dir: string; total: number; missing: Record<string, string[]> };
 
@@ -199,12 +202,157 @@ function DeleteDialog({ entry, onClose }: { entry: FileEntry | null; onClose: ()
   );
 }
 
+type FileSort = "name" | "size" | "modified";
+
+const SORT_OPTIONS: { value: FileSort; label: string }[] = [
+  { value: "name", label: "Name" },
+  { value: "size", label: "Largest first" },
+  { value: "modified", label: "Modified" },
+];
+
+function BulkDeleteDialog({
+  entries,
+  onClose,
+  onDeleted,
+}: {
+  entries: FileEntry[] | null;
+  onClose: () => void;
+  onDeleted: (paths: string[]) => void;
+}) {
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [inUse, setInUse] = useState<string[] | null>(null);
+  const [deletedPaths, setDeletedPaths] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    setBusy(false);
+    setProgress(null);
+    setInUse(null);
+    setDeletedPaths(new Set());
+  }, [entries]);
+
+  const remaining = useMemo(
+    () => (entries ?? []).filter((e) => !deletedPaths.has(e.path)),
+    [entries, deletedPaths],
+  );
+  const totalBytes = useMemo(() => remaining.reduce((sum, e) => sum + e.size, 0), [remaining]);
+  const referencedModels = useMemo(() => {
+    if (inUse && inUse.length > 0) return inUse;
+    return Array.from(new Set(remaining.flatMap((e) => e.refs ?? [])));
+  }, [inUse, remaining]);
+  const hasRefs = referencedModels.length > 0 || inUse !== null;
+
+  const runDelete = async (force: boolean) => {
+    if (!entries || remaining.length === 0) return;
+    setBusy(true);
+    const newlyDeleted: string[] = [];
+    const targets = [...remaining];
+    try {
+      setProgress({ done: 0, total: targets.length });
+      for (let i = 0; i < targets.length; i++) {
+        const item = targets[i];
+        try {
+          await api.post("/files/delete", { path: item.path, force });
+          newlyDeleted.push(item.path);
+          setProgress({ done: i + 1, total: targets.length });
+        } catch (err) {
+          if (newlyDeleted.length > 0) {
+            setDeletedPaths((prev) => new Set([...prev, ...newlyDeleted]));
+            onDeleted(newlyDeleted);
+            qc.invalidateQueries({ queryKey: ["files"] });
+          }
+          if (err instanceof ApiError && err.status === 409 && err.code === "in_use") {
+            const models = (err.body as { error?: { models?: string[] } })?.error?.models ?? [];
+            setInUse(models);
+            return;
+          }
+          toast.error(`Couldn't delete ${item.name}`, { description: errorMessage(err) });
+          return;
+        }
+      }
+      qc.invalidateQueries({ queryKey: ["files"] });
+      onDeleted(newlyDeleted);
+      const freedBytes = entries.reduce((sum, e) => sum + e.size, 0);
+      toast.success(`Deleted ${entries.length} ${entries.length === 1 ? "item" : "items"}`, {
+        description: `Freed ${formatBytes(freedBytes)}`,
+      });
+      onClose();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open={!!entries && entries.length > 0}
+      onOpenChange={(o) => {
+        if (!o && !busy) onClose();
+      }}
+    >
+      {entries && entries.length > 0 ? (
+        <DialogContent
+          title={hasRefs ? `Delete ${remaining.length} used ${remaining.length === 1 ? "item" : "items"}?` : `Delete ${remaining.length} selected ${remaining.length === 1 ? "item" : "items"}?`}
+          description={
+            hasRefs
+              ? `Some selected items are referenced by models. Deleting them will free ${formatBytes(totalBytes)}, but those models won't load until you restore the files. This can't be undone.`
+              : `This permanently deletes ${remaining.length} ${remaining.length === 1 ? "item" : "items"} and frees ${formatBytes(totalBytes)}. Folders will be removed along with everything inside them. This can't be undone.`
+          }
+          footer={
+            <>
+              <Button variant="ghost" disabled={busy} onClick={onClose}>
+                Cancel
+              </Button>
+              <Button variant="danger" loading={busy} onClick={() => runDelete(hasRefs)}>
+                {busy && progress
+                  ? `Deleting ${progress.done} / ${progress.total}…`
+                  : hasRefs
+                    ? "Delete anyway"
+                    : `Delete ${remaining.length} ${remaining.length === 1 ? "item" : "items"}`}
+              </Button>
+            </>
+          }
+        >
+          <div className="space-y-3">
+            {hasRefs ? (
+              <div className="rounded-[3px] border border-warn/30 bg-warn-soft px-3 py-2.5 text-[12.5px] text-warn">
+                <p className="flex items-center gap-1.5 font-medium">
+                  <AlertTriangle className="size-4 shrink-0" /> Referenced by {referencedModels.length === 1 ? "a model" : `${referencedModels.length} models`}
+                </p>
+                {referencedModels.length > 0 ? (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {referencedModels.map((id) => (
+                      <Link key={id} to="/models/$id" params={{ id }}>
+                        <Badge tone="warn">{id}</Badge>
+                      </Link>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+            <ul className="max-h-40 divide-y divide-line overflow-y-auto rounded-[3px] border border-line text-[12.5px]">
+              {remaining.map((e) => (
+                <li key={e.path} className="flex items-center justify-between gap-2 px-2.5 py-1.5">
+                  <span className="min-w-0 truncate font-mono text-[12px]" title={e.path}>
+                    {e.name}{e.dir ? "/" : ""}
+                  </span>
+                  <span className="shrink-0 font-mono text-xs text-muted tabular">{formatBytes(e.size)}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </DialogContent>
+      ) : null}
+    </Dialog>
+  );
+}
+
 export function FileBrowser({
   path, onPath, onAddModel, canManage,
 }: {
   path: string;
   onPath: (p: string) => void;
-  onAddModel: (path: string) => void;
+  onAddModel: (initial: AddModelInitial) => void;
   canManage: boolean;
 }) {
   const qc = useQueryClient();
@@ -212,8 +360,84 @@ export function FileBrowser({
   const [mkdir, setMkdir] = useState(false);
   const [rename, setRename] = useState<FileEntry | null>(null);
   const [del, setDel] = useState<FileEntry | null>(null);
+  const [bulkDel, setBulkDel] = useState<FileEntry[] | null>(null);
+  const [search, setSearch] = useState("");
+  const [sort, setSort] = useState<FileSort>("name");
+  const [unusedOnly, setUnusedOnly] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [inspectingFolder, setInspectingFolder] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSelected(new Set());
+    setSearch("");
+  }, [path]);
+
   const crumbs = path === "." ? [] : path.split("/");
-  const entries = [...(q.data?.entries ?? [])].sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
+  const rawEntries = useMemo(() => q.data?.entries ?? [], [q.data]);
+  const needle = search.trim().toLowerCase();
+
+  const entries = useMemo(() => {
+    const filtered = rawEntries.filter((e) => {
+      if (unusedOnly && (e.refs?.length ?? 0) > 0) return false;
+      if (needle && !e.name.toLowerCase().includes(needle)) return false;
+      return true;
+    });
+    return [...filtered].sort((a, b) => {
+      if (sort === "size") return b.size - a.size || Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name);
+      if (sort === "modified") {
+        const diff = new Date(b.modified).getTime() - new Date(a.modified).getTime();
+        return diff || Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name);
+      }
+      return Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name);
+    });
+  }, [rawEntries, unusedOnly, needle, sort]);
+
+  const selectedEntries = useMemo(() => entries.filter((e) => selected.has(e.path)), [entries, selected]);
+  const selectedBytes = useMemo(() => selectedEntries.reduce((sum, e) => sum + e.size, 0), [selectedEntries]);
+  const selectedFiles = useMemo(() => selectedEntries.filter((e) => !e.dir), [selectedEntries]);
+  const selectedDirs = useMemo(() => selectedEntries.filter((e) => e.dir), [selectedEntries]);
+  const canBulkAddModel = selectedDirs.length === 0 && selectedFiles.some((e) => MODEL_WEIGHT_RE.test(e.name));
+  const allSelected = entries.length > 0 && selectedEntries.length === entries.length;
+  const someSelected = selectedEntries.length > 0 && !allSelected;
+
+  const toggleSelectAll = () => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (allSelected) {
+        for (const e of entries) next.delete(e.path);
+      } else {
+        for (const e of entries) next.add(e.path);
+      }
+      return next;
+    });
+  };
+
+  const toggleOne = (entryPath: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(entryPath)) next.delete(entryPath);
+      else next.add(entryPath);
+      return next;
+    });
+  };
+
+  const handleAddFolderModel = async (entry: FileEntry) => {
+    setInspectingFolder(entry.path);
+    try {
+      const initial = await collectFolderModelInitial(entry.path);
+      if (!initial) {
+        toast.info("No model weight files found", { description: `${entry.name} does not contain .gguf or weight files.` });
+        return;
+      }
+      onAddModel(initial);
+    } catch (e) {
+      toast.error("Couldn't inspect folder", { description: errorMessage(e) });
+    } finally {
+      setInspectingFolder(null);
+    }
+  };
+
+  const isFiltered = needle.length > 0 || unusedOnly;
 
   return (
     <div>
@@ -221,13 +445,13 @@ export function FileBrowser({
       <Card variant="panel" className="overflow-hidden">
         <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2">
           <nav aria-label="Folder path" className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5 text-[13px]">
-            <button type="button" className="rounded px-1.5 py-0.5 font-medium hover:bg-raised" onClick={() => onPath(".")}>
+            <button type="button" className="rounded-[3px] px-1.5 py-0.5 font-medium hover:bg-raised" onClick={() => onPath(".")}>
               Models folder
             </button>
             {crumbs.map((c, i) => (
               <span key={i} className="flex items-center gap-0.5">
                 <ChevronRight className="size-3.5 text-faint" />
-                <button type="button" className="rounded px-1.5 py-0.5 hover:bg-raised" onClick={() => onPath(crumbs.slice(0, i + 1).join("/"))}>
+                <button type="button" className="rounded-[3px] px-1.5 py-0.5 hover:bg-raised" onClick={() => onPath(crumbs.slice(0, i + 1).join("/"))}>
                   {c}
                 </button>
               </span>
@@ -240,6 +464,75 @@ export function FileBrowser({
           ) : null}
         </div>
 
+        <div className="flex flex-wrap items-center gap-2 border-b border-line bg-surface px-3 py-2">
+          <div className="relative min-w-0 flex-1 basis-48">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-faint" />
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filter by filename…"
+              aria-label="Filter files"
+              className="h-8 pl-8 pr-7 text-[12.5px]"
+            />
+            {search ? (
+              <button
+                type="button"
+                aria-label="Clear filename filter"
+                onClick={() => setSearch("")}
+                className="absolute top-1/2 right-2 -translate-y-1/2 text-faint hover:text-fg"
+              >
+                <X className="size-3.5" />
+              </button>
+            ) : null}
+          </div>
+
+          <SegmentedControl label="Sort files" value={sort} onChange={setSort} options={SORT_OPTIONS} />
+
+          <button
+            type="button"
+            aria-pressed={unusedOnly}
+            onClick={() => setUnusedOnly((v) => !v)}
+            className={cn(
+              "inline-flex h-8 items-center gap-1.5 rounded-[3px] border px-2.5 text-[12.5px] font-medium transition-colors",
+              unusedOnly
+                ? "border-accent bg-accent-soft text-fg"
+                : "border-line bg-surface text-muted hover:border-line-strong hover:text-fg",
+            )}
+          >
+            Unused only
+          </button>
+
+          {isFiltered && rawEntries.length > 0 ? (
+            <span className="font-mono text-xs text-muted tabular">
+              {entries.length} / {rawEntries.length}
+            </span>
+          ) : null}
+        </div>
+
+        {selectedEntries.length > 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-accent-soft/40 px-3 py-2">
+            <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+              <span className="font-medium tabular">{selectedEntries.length} selected</span>
+              <span className="font-mono text-xs text-muted tabular">({formatBytes(selectedBytes)})</span>
+              <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>
+                Clear
+              </Button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {canBulkAddModel ? (
+                <Button size="sm" variant="outline" onClick={() => onAddModel(buildModelInitialFromLocalPaths(selectedFiles.map((e) => e.path)))}>
+                  <Plus /> Add as model
+                </Button>
+              ) : null}
+              {canManage ? (
+                <Button size="sm" variant="danger" onClick={() => setBulkDel(selectedEntries)}>
+                  <Trash2 /> Delete selected ({selectedEntries.length})
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
         {q.isLoading ? (
           <div className="space-y-2 p-4">
             <Skeleton className="h-8" />
@@ -248,14 +541,47 @@ export function FileBrowser({
           </div>
         ) : q.isError ? (
           <p className="p-4 text-[13px] text-bad">{errorMessage(q.error)}</p>
-        ) : entries.length === 0 ? (
+        ) : rawEntries.length === 0 ? (
           <Empty icon={<Folder />} title={path === "." ? "Your models folder is empty" : "This folder is empty"}>
             {path === "." ? "Use the Download tab to fetch a model from Hugging Face, or copy GGUF files into the folder above." : "Nothing here yet."}
+          </Empty>
+        ) : entries.length === 0 ? (
+          <Empty
+            icon={<Search />}
+            title="No matching files"
+            className="border-0 bg-transparent py-10"
+            action={
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setSearch("");
+                  setUnusedOnly(false);
+                }}
+              >
+                Clear filters
+              </Button>
+            }
+          >
+            Try a different search term or turn off the Unused only filter.
           </Empty>
         ) : (
           <Table>
             <thead>
               <tr>
+                <th className="w-8 pr-0">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all visible items"
+                    aria-checked={someSelected ? "mixed" : allSelected}
+                    checked={allSelected}
+                    ref={(el) => {
+                      if (el) el.indeterminate = someSelected;
+                    }}
+                    onChange={toggleSelectAll}
+                    className="size-3.5 cursor-pointer align-middle accent-[var(--color-accent)]"
+                  />
+                </th>
                 <th>Name</th>
                 <th className="text-right">Size</th>
                 <th className="hidden sm:table-cell">Used by</th>
@@ -265,7 +591,16 @@ export function FileBrowser({
             </thead>
             <tbody>
               {entries.map((e) => (
-                <tr key={e.path}>
+                <tr key={e.path} className={selected.has(e.path) ? "bg-accent-soft/35" : undefined}>
+                  <td className="w-8 pr-0">
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${e.name}`}
+                      checked={selected.has(e.path)}
+                      onChange={() => toggleOne(e.path)}
+                      className="size-3.5 cursor-pointer align-middle accent-[var(--color-accent)]"
+                    />
+                  </td>
                   <td className="max-w-[16rem] sm:max-w-md">
                     {e.dir ? (
                       <button type="button" onClick={() => onPath(e.path)} className="flex max-w-full items-center gap-2 font-medium hover:text-accent">
@@ -307,9 +642,13 @@ export function FileBrowser({
                           </Button>
                         </MenuTrigger>
                         <MenuContent>
-                          {!e.dir && /\.gguf$/i.test(e.name) ? (
-                            <MenuItem icon={<Plus />} onSelect={() => onAddModel(e.path)}>
+                          {!e.dir && MODEL_WEIGHT_RE.test(e.name) ? (
+                            <MenuItem icon={<Plus />} onSelect={() => onAddModel(buildModelInitialFromLocalPaths([e.path]))}>
                               Add as model…
+                            </MenuItem>
+                          ) : e.dir && e.size > 0 ? (
+                            <MenuItem icon={<Plus />} disabled={inspectingFolder === e.path} onSelect={() => handleAddFolderModel(e)}>
+                              {inspectingFolder === e.path ? "Scanning folder…" : "Add as model…"}
                             </MenuItem>
                           ) : null}
                           <MenuItem icon={<Pencil />} onSelect={() => setRename(e)}>
@@ -363,6 +702,17 @@ export function FileBrowser({
         />
       ) : null}
       <DeleteDialog entry={del} onClose={() => setDel(null)} />
+      <BulkDeleteDialog
+        entries={bulkDel}
+        onClose={() => setBulkDel(null)}
+        onDeleted={(paths) =>
+          setSelected((prev) => {
+            const next = new Set(prev);
+            for (const p of paths) next.delete(p);
+            return next;
+          })
+        }
+      />
     </div>
   );
 }

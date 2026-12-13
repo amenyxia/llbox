@@ -1,12 +1,12 @@
 import { useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, ArrowRight, Check, ChevronDown } from "lucide-react";
+import { AlertTriangle, ArrowRight, Check, ChevronDown, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage } from "@/lib/api";
 import { useHardware, useInstalls } from "@/lib/queries";
 import { useDebounced } from "@/lib/use-debounced";
-import { cn } from "@/lib/utils";
+import { cn, formatBytes } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/input";
@@ -119,7 +119,7 @@ function Flow({ recipe, onClose }: { recipe: RecipeRef; onClose: () => void }) {
     },
   });
 
-  if (started) return <Progress started={started} title={p?.name ?? recipeId} bundle={recipe.bundle} onClose={onClose} />;
+  if (started) return <Progress started={started} title={p?.name ?? recipeId} kind={p?.kind} bundle={recipe.bundle} onClose={onClose} />;
 
   const visible = (p?.inputs ?? []).filter((i) => i.visible);
   const basic = visible.filter((i) => !i.advanced);
@@ -133,17 +133,41 @@ function Flow({ recipe, onClose }: { recipe: RecipeRef; onClose: () => void }) {
       title={p ? `Install ${p.name}` : `Install ${recipeId}`}
       description={p ? `Version ${p.version} · ${p.kind === "service" ? "a service with its own web page" : "a runner for your models"}` : q.isError ? "This recipe couldn't be loaded." : "Checking this machine…"}
       footer={
-        <>
-          {p?.needs_confirm && !reviewed ? <span className="mr-auto self-center text-xs text-muted">Scroll down and tick &ldquo;I reviewed this recipe&rdquo; to continue.</span> : null}
-          <Button variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button variant="primary" loading={install.isPending} disabled={!p || blocked || q.isFetching} onClick={() => install.mutate()}>
-            Install
-          </Button>
-        </>
+        <div className="flex w-full flex-col gap-3">
+          {p?.needs_confirm ? (
+            <label
+              className={cn(
+                "flex cursor-pointer items-start gap-2.5 rounded-[3px] border px-3 py-2.5 text-[13px] transition-colors",
+                reviewed ? "border-line bg-raised/40" : "border-accent/40 bg-accent-soft/50",
+              )}
+            >
+              <input
+                type="checkbox"
+                checked={reviewed}
+                onChange={(e) => setReviewed(e.target.checked)}
+                className="mt-0.5 size-4 shrink-0 accent-[var(--color-accent)]"
+              />
+              <span className="min-w-0">
+                <span className="font-medium text-fg">I reviewed this recipe</span>
+                <span className="block text-xs text-muted">
+                  {p.recipe_source === "builtin"
+                    ? "The steps above run commands on this computer."
+                    : "Imported recipes run commands on this computer. Only install ones you trust."}
+                </span>
+              </span>
+            </label>
+          ) : null}
+          <div className="flex items-center justify-end gap-2">
+            <Button variant="ghost" onClick={onClose}>Cancel</Button>
+            <Button variant="primary" loading={install.isPending} disabled={!p || blocked || q.isFetching} onClick={() => install.mutate()}>
+              Install
+            </Button>
+          </div>
+        </div>
       }
     >
       {q.isError && !p ? (
-        <div className="flex items-start gap-2 rounded-lg bg-bad-soft px-3 py-2.5 text-[13px] break-words text-bad">
+        <div className="flex items-start gap-2 rounded-[3px] bg-bad-soft px-3 py-2.5 text-[13px] break-words text-bad">
           <AlertTriangle className="mt-0.5 size-4 shrink-0" />
           <span>{errorMessage(q.error)}</span>
         </div>
@@ -155,7 +179,7 @@ function Flow({ recipe, onClose }: { recipe: RecipeRef; onClose: () => void }) {
         </div>
       ) : (
         <div className={cn("space-y-5 transition-opacity", q.isFetching && "opacity-70")}>
-          {q.isError ? <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(q.error)}</p> : null}
+          {q.isError ? <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(q.error)}</p> : null}
           {basic.length ? (
             <div className="space-y-4">
               {basic.map((i) => <InputField key={i.name} input={i} given={given} onChange={setInput} />)}
@@ -198,17 +222,6 @@ function Flow({ recipe, onClose }: { recipe: RecipeRef; onClose: () => void }) {
                 {warnings.map((w, k) => <li key={k} className="break-words">{w}</li>)}
               </ul>
             </div>
-          ) : null}
-          {p.needs_confirm ? (
-            <label className="flex cursor-pointer items-start gap-2.5 rounded-[3px] border border-line p-3 text-[13px]">
-              <input type="checkbox" checked={reviewed} onChange={(e) => setReviewed(e.target.checked)} className="mt-0.5 size-4 accent-[var(--color-accent)]" />
-              <span>
-                <span className="font-medium">I reviewed this recipe</span>
-                <span className="block text-muted">
-                  {p.recipe_source === "builtin" ? "The steps above run commands on this computer." : "Imported recipes run commands on this computer. Only install ones you trust."}
-                </span>
-              </span>
-            </label>
           ) : null}
         </div>
       )}
@@ -319,9 +332,12 @@ function Devices({ input: i, value, onChange }: { input: InputView; value: unkno
       {gpus.length ? (
         <div className="space-y-1.5">
           {gpus.map((g) => (
-            <label key={g.index} className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-line px-3 py-2 text-[13px]">
+            <label key={g.index} className="flex cursor-pointer items-center gap-2.5 rounded-[3px] border border-line px-3 py-2 text-[13px]">
               <input type="checkbox" checked={sel.has(g.index)} onChange={() => toggle(g.index)} className="size-4 accent-[var(--color-accent)]" />
-              <span className="min-w-0 truncate">{g.name}</span>
+              <span className="min-w-0 flex-1 truncate">{g.name}</span>
+              <span className="shrink-0 font-mono text-xs text-muted tabular">
+                {formatBytes(g.vram)}{g.unified ? " shared" : ""}
+              </span>
             </label>
           ))}
         </div>
@@ -332,7 +348,19 @@ function Devices({ input: i, value, onChange }: { input: InputView; value: unkno
   );
 }
 
-function Progress({ started, title, bundle, onClose }: { started: { id: string; task?: string }; title: string; bundle?: Bundle; onClose: () => void }) {
+function Progress({
+  started,
+  title,
+  kind,
+  bundle,
+  onClose,
+}: {
+  started: { id: string; task?: string };
+  title: string;
+  kind?: "runner" | "service";
+  bundle?: Bundle;
+  onClose: () => void;
+}) {
   const task = useTask(started.task).data;
   const done = task?.status === "done";
   const failed = task && task.status !== "running" && task.status !== "done";
@@ -344,15 +372,20 @@ function Progress({ started, title, bundle, onClose }: { started: { id: string; 
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>{done ? "Close" : "Hide"}</Button>
-          <Link to="/engines/$id" params={{ id: started.id }} onClick={onClose} className={buttonClass("primary")}>
-              {done ? <Check /> : null} Open engine <ArrowRight />
+          {done && kind === "runner" ? (
+            <Link to="/models" onClick={onClose} className={buttonClass("outline")}>
+              <Plus /> Add a model
             </Link>
+          ) : null}
+          <Link to="/engines/$id" params={{ id: started.id }} onClick={onClose} className={buttonClass("primary")}>
+            {done ? <Check /> : null} Open engine <ArrowRight />
+          </Link>
         </>
       }
     >
       <div className="space-y-4">
         {started.task ? <TaskProgress taskId={started.task} fallbackLabel="Starting…" /> : null}
-        {failed && task?.error ? <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{task.error}</p> : null}
+        {failed && task?.error ? <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{task.error}</p> : null}
         {bundle?.models?.length ? <ModelImportPanel installId={started.id} bundle={bundle} /> : null}
         {started.task ? <TaskLog taskId={started.task} height="max-h-72" /> : null}
       </div>

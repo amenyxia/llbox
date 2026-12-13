@@ -21,7 +21,7 @@ import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { useHardware, useTasks } from "@/lib/queries";
-import type { Task } from "@/lib/types";
+import type { FileEntry, Task } from "@/lib/types";
 import { cn, formatBytes, formatNumber, timeAgo } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -340,6 +340,79 @@ function pickPrimaryNonGgufFile(paths: string[]): string | undefined {
     paths.find((p) => !/\.json$/i.test(p) && !/\.txt$/i.test(p)) ??
     paths[0]
   );
+}
+
+export const MODEL_WEIGHT_RE = /\.(gguf|safetensors|bin|pt|pth|ckpt|onnx)$/i;
+
+function commonParentFolder(paths: string[]): string | undefined {
+  const dirs = paths.map((p) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : ""));
+  if (dirs.length === 0 || !dirs[0]) return undefined;
+  const first = dirs[0];
+  return dirs.every((d) => d === first) ? first : undefined;
+}
+
+/**
+ * Builds AddModelDialog initial payload from local file paths under the models folder,
+ * auto-detecting GGUF vs non-GGUF weights, mmproj, and multi-file shards.
+ */
+export function buildModelInitialFromLocalPaths(paths: string[], suggestedId?: string): AddModelInitial {
+  const hasGguf = paths.some((p) => /\.gguf$/i.test(p));
+  if (hasGguf) {
+    const shard = /-(\d{5})-of-\d{5}\.gguf$/i;
+    let primaryAssigned = false;
+    const files: PickedFile[] = paths.map((path) => {
+      if (/mmproj/i.test(path)) return { path, role: "mmproj" };
+      if (!/\.gguf$/i.test(path)) return { path, role: "other" };
+      const s = shard.exec(path);
+      if (s && s[1] !== "00001") return { path, role: "other" };
+      if (!s && primaryAssigned) return { path, role: "other" };
+      primaryAssigned = true;
+      return { path, role: "model" };
+    });
+    if (!files.some((f) => f.role === "model")) {
+      const fallback = files.find((f) => /\.gguf$/i.test(f.path) && !/mmproj/i.test(f.path));
+      if (fallback) fallback.role = "model";
+    }
+    return { ...(suggestedId ? { id: suggestedId } : {}), files };
+  }
+
+  const primary = pickPrimaryNonGgufFile(paths);
+  const files: PickedFile[] = paths.map((path) => {
+    if (/mmproj/i.test(path)) return { path, role: "mmproj" };
+    return { path, role: path === primary ? "model" : "other" };
+  });
+  const parent = commonParentFolder(paths);
+  const id = suggestedId ?? (parent ? suggestRepoModelId(parent) : undefined);
+  return { ...(id ? { id } : {}), files };
+}
+
+/** Recursively collects non-hidden file paths inside a models-folder directory. */
+export async function collectFolderFiles(dirPath: string, maxDepth = 3): Promise<string[]> {
+  const out: string[] = [];
+  const walk = async (dir: string, depth: number) => {
+    const res = await api.get<{ path: string; entries: FileEntry[] }>("/files", { path: dir });
+    const entries = [...(res.entries ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+    for (const e of entries) {
+      if (e.name.startsWith(".")) continue;
+      if (e.dir) {
+        if (depth < maxDepth) await walk(e.path, depth + 1);
+      } else {
+        out.push(e.path);
+      }
+    }
+  };
+  await walk(dirPath, 0);
+  return out;
+}
+
+/** Inspects a downloaded/local folder and builds AddModelDialog initial state if weights exist. */
+export async function collectFolderModelInitial(dirPath: string): Promise<AddModelInitial | null> {
+  const allFiles = await collectFolderFiles(dirPath);
+  const relevant = allFiles.filter((p) => /\.gguf$/i.test(p) || isModelWeightOrConfig(p));
+  if (!relevant.some((p) => MODEL_WEIGHT_RE.test(p))) return null;
+  const hasGguf = relevant.some((p) => /\.gguf$/i.test(p));
+  const id = hasGguf ? undefined : suggestRepoModelId(dirPath);
+  return buildModelInitialFromLocalPaths(relevant, id || undefined);
 }
 
 /** Builds AddModelDialog initial payload for either GGUF or non-GGUF downloads. */
@@ -1126,14 +1199,43 @@ function ActiveDownload({
   );
 }
 
-function RecentDownloads({ onOpenFolder, canManage, skip }: { onOpenFolder: (p: string) => void; canManage: boolean; skip?: string }) {
+function RecentDownloads({
+  onOpenFolder,
+  onAddModel,
+  canManage,
+  skip,
+}: {
+  onOpenFolder: (p: string) => void;
+  onAddModel: (i: AddModelInitial) => void;
+  canManage: boolean;
+  skip?: string;
+}) {
   const q = useTasks({ kind: "download", limit: 10 });
   const qc = useQueryClient();
+  const [loadingTaskId, setLoadingTaskId] = useState<string | null>(null);
   const cancel = useMutation({
     mutationFn: (id: string) => api.post(`/tasks/${seg(id)}/cancel`),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["tasks"] }),
     onError: (e) => toast.error("Couldn't cancel", { description: errorMessage(e) }),
   });
+
+  const handleAddModel = async (t: Task) => {
+    if (!t.target) return;
+    setLoadingTaskId(t.id);
+    try {
+      const initial = await collectFolderModelInitial(t.target);
+      if (!initial) {
+        toast.info("No model weight files found", { description: `${t.target} has no recognizable model files.` });
+        return;
+      }
+      onAddModel(initial);
+    } catch (e) {
+      toast.error("Couldn't inspect downloaded folder", { description: errorMessage(e) });
+    } finally {
+      setLoadingTaskId(null);
+    }
+  };
+
   const list = (q.data ?? []).filter((t) => t.id !== skip);
   return (
     <Card>
@@ -1150,6 +1252,17 @@ function RecentDownloads({ onOpenFolder, canManage, skip }: { onOpenFolder: (p: 
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{t.title}</span>
                   <Badge tone={t.status === "done" ? "ok" : t.status === "running" ? "accent" : t.status === "failed" ? "bad" : "neutral"}>{t.status}</Badge>
+                  {t.status === "done" && t.target ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      loading={loadingTaskId === t.id}
+                      disabled={loadingTaskId !== null && loadingTaskId !== t.id}
+                      onClick={() => handleAddModel(t)}
+                    >
+                      <Plus /> Add as model
+                    </Button>
+                  ) : null}
                   {t.target ? (
                     <Button size="sm" variant="ghost" onClick={() => onOpenFolder(t.target)}>
                       <FolderOpen /> Open
@@ -1449,7 +1562,7 @@ export function Downloader({
         />
       ) : null}
 
-      <RecentDownloads onOpenFolder={onOpenFolder} canManage={canManage} skip={job?.taskId} />
+      <RecentDownloads onOpenFolder={onOpenFolder} onAddModel={onAddModel} canManage={canManage} skip={job?.taskId} />
     </div>
   );
 }

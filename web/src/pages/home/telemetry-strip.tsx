@@ -5,7 +5,7 @@ import type { GPUTelemetry, Hardware, Instance, Loaded, ProcSample, Telemetry, T
 import { cn, formatBytes } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 
-const MAX_POINTS = 300; // ~15 minutes at 3s sampling
+const MAX_POINTS = 100; // ~5 minutes at 3s sampling
 const SAMPLE_INTERVAL_S = 3;
 const historyStore = new Map<string, number[]>();
 

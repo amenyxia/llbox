@@ -1,19 +1,20 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Copy, Gauge, KeyRound, Pencil, Plus, Trash2 } from "lucide-react";
+import { Check, Copy, Gauge, KeyRound, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
 import { useCan, useMe } from "@/lib/auth";
 import { useFeature } from "@/lib/features";
 import { useSystem } from "@/lib/queries";
-import type { ApiKey } from "@/lib/types";
-import { copyText, formatDate, timeAgo } from "@/lib/utils";
+import type { Account, ApiKey } from "@/lib/types";
+import { cn, copyText, formatDate, timeAgo } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Confirm, Dialog, DialogClose, DialogContent } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/input";
 import { Code, Empty, Skeleton, Table } from "@/components/ui/misc";
+import { SegmentedControl } from "@/components/ui/segmented";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip } from "@/components/ui/tooltip";
 import { KeyDetailDialog } from "./key-detail";
@@ -22,6 +23,21 @@ import { PatternInput } from "./shared";
 
 type Capability = { name: string; description: string };
 type Routes = { models: { model: string; name: string; protocols: string[] }[]; mounts: { name: string }[] };
+type StatusFilter = "active" | "inactive" | "all";
+type TemplateId = "chat" | "readonly" | "admin";
+
+const STATUS_OPTIONS: readonly { value: StatusFilter; label: string }[] = [
+  { value: "active", label: "Active" },
+  { value: "inactive", label: "Revoked / Expired" },
+  { value: "all", label: "All" },
+];
+
+const READ_ONLY_CAPS = ["system.read", "models.read", "installs.read", "files.read", "history.read"] as const;
+const KEY_TEMPLATES: { id: TemplateId; label: string; hint: string }[] = [
+  { id: "chat", label: "Chat / Gateway only", hint: "Models only, no management access" },
+  { id: "readonly", label: "Read-only", hint: "Inspect status, models and history" },
+  { id: "admin", label: "Full admin", hint: "All models and management scopes" },
+];
 
 const KEEP = "keep";
 const EXPIRY = [
@@ -58,9 +74,12 @@ function gatewayBase(listen: string | undefined): string {
 export function KeysPanel() {
   const { me } = useMe();
   const admin = useCan("keys.admin");
+  const canAccounts = useCan("accounts.manage");
   const canManageSettings = useCan("settings.manage");
   const limitsOn = useFeature("limits");
   const [all, setAll] = useState(false);
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState<StatusFilter>("active");
   const [detail, setDetail] = useState<ApiKey | null>(null);
   const [editing, setEditing] = useState<ApiKey | null>(null);
   const [created, setCreated] = useState<{ key: ApiKey; secret: string } | null>(null);
@@ -69,6 +88,12 @@ export function KeysPanel() {
   const q = useQuery({
     queryKey: ["keys", all],
     queryFn: async () => (await api.get<{ keys: ApiKey[] }>("/keys", all ? { all: 1 } : undefined)).keys,
+  });
+  const accountsQ = useQuery({
+    queryKey: ["accounts"],
+    queryFn: async () => (await api.get<{ accounts: Account[] }>("/accounts")).accounts,
+    enabled: all && canAccounts,
+    staleTime: 60_000,
   });
   const prefixQ = useQuery({
     queryKey: ["keys", "prefix"],
@@ -93,45 +118,94 @@ export function KeysPanel() {
   });
   const keys = q.data ?? [];
   const mine = (k: ApiKey) => k.owner_id === me.account?.id;
+  const ownerNames = useMemo(() => {
+    const m = new Map<string, string>();
+    if (me.account) m.set(me.account.id, me.account.username);
+    for (const a of accountsQ.data ?? []) m.set(a.id, a.username);
+    return m;
+  }, [accountsQ.data, me.account]);
+  const query = search.trim().toLowerCase();
+  const filteredKeys = useMemo(
+    () =>
+      keys.filter((k) => {
+        const st = keyStatus(k);
+        if (status === "active" && st.label !== "Active") return false;
+        if (status === "inactive" && st.label === "Active") return false;
+        if (!query) return true;
+        const owner = (ownerNames.get(k.owner_id) ?? "").toLowerCase();
+        return (
+          k.name.toLowerCase().includes(query) ||
+          k.prefix.toLowerCase().includes(query) ||
+          owner.includes(query) ||
+          k.owner_id.toLowerCase().includes(query)
+        );
+      }),
+    [keys, status, query, ownerNames],
+  );
   const savedPrefix = prefixQ.data?.prefix ?? "llb_";
   const prefixValue = prefixDraft ?? savedPrefix;
   const prefixDirty = prefixDraft !== null && prefixDraft.trim() !== savedPrefix;
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-end gap-3">
-        {canManageSettings ? (
-          <form
-            className="flex items-center gap-1.5"
-            onSubmit={(e) => {
-              e.preventDefault();
-              savePrefix.mutate(prefixValue.trim());
-            }}
-          >
-            <label htmlFor="key-prefix-input" className="text-[12.5px] text-muted">
-              Prefix
-            </label>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative w-full sm:w-56">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-faint" />
             <Input
-              id="key-prefix-input"
-              value={prefixValue}
-              onChange={(e) => setPrefixDraft(e.target.value)}
-              placeholder="llb_"
-              className="h-8 w-24 font-mono text-xs"
-              aria-label="API key prefix"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search name, prefix, owner…"
+              aria-label="Search API keys"
+              className="h-8 pr-7 pl-8 text-[13px]"
             />
-            {prefixDirty ? (
-              <Button size="sm" type="submit" disabled={savePrefix.isPending}>
-                Save
-              </Button>
+            {search ? (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => setSearch("")}
+                className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded-[2px] p-0.5 text-muted hover:text-fg"
+              >
+                <X className="size-3.5" />
+              </button>
             ) : null}
-          </form>
-        ) : null}
-        {admin ? (
-          <label className="flex items-center gap-2 text-[13px]">
-            <Switch checked={all} onChange={setAll} label="Show everyone's keys" /> Everyone's keys
-          </label>
-        ) : null}
-        <CreateKeyDialog onCreated={(r) => setCreated(r)} />
+          </div>
+          <SegmentedControl label="Filter keys by status" value={status} onChange={setStatus} options={STATUS_OPTIONS} />
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          {canManageSettings ? (
+            <form
+              className="flex items-center gap-1.5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                savePrefix.mutate(prefixValue.trim());
+              }}
+            >
+              <label htmlFor="key-prefix-input" className="text-[12.5px] text-muted">
+                Prefix
+              </label>
+              <Input
+                id="key-prefix-input"
+                value={prefixValue}
+                onChange={(e) => setPrefixDraft(e.target.value)}
+                placeholder="llb_"
+                className="h-8 w-24 font-mono text-xs"
+                aria-label="API key prefix"
+              />
+              {prefixDirty ? (
+                <Button size="sm" type="submit" disabled={savePrefix.isPending}>
+                  Save
+                </Button>
+              ) : null}
+            </form>
+          ) : null}
+          {admin ? (
+            <label className="flex items-center gap-2 text-[13px]">
+              <Switch checked={all} onChange={setAll} label="Show everyone's keys" /> Everyone's keys
+            </label>
+          ) : null}
+          <CreateKeyDialog onCreated={(r) => setCreated(r)} />
+        </div>
       </div>
       <Card>
         {q.isLoading ? (
@@ -144,6 +218,25 @@ export function KeysPanel() {
         ) : keys.length === 0 ? (
           <Empty icon={<KeyRound />} title="No API keys yet">
             Create a key to connect an app or script.
+          </Empty>
+        ) : filteredKeys.length === 0 ? (
+          <Empty
+            icon={<Search />}
+            title={query ? "No matching keys" : status === "active" ? "No active keys" : "No revoked or expired keys"}
+            action={
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setSearch("");
+                  setStatus("all");
+                }}
+              >
+                {query ? "Clear filters" : "Show all keys"}
+              </Button>
+            }
+          >
+            {query ? "Try a different name, prefix, or owner." : status === "active" ? "All existing keys are revoked or expired." : "Revoked and expired keys will appear here."}
           </Empty>
         ) : (
           <Table>
@@ -158,7 +251,7 @@ export function KeysPanel() {
               </tr>
             </thead>
             <tbody>
-              {keys.map((k) => {
+              {filteredKeys.map((k) => {
                 const st = keyStatus(k);
                 const r = reach(k);
                 return (
@@ -166,7 +259,7 @@ export function KeysPanel() {
                     <td className="max-w-48">
                       <div className="truncate font-medium">
                         {k.name}
-                        {all && !mine(k) ? <Badge className="ml-2">someone else's</Badge> : null}
+                        {all && !mine(k) ? <Badge className="ml-2">{ownerNames.get(k.owner_id) ?? "someone else's"}</Badge> : null}
                       </div>
                       <div className="truncate font-mono text-xs text-faint">{k.prefix.replace(/…+$/, "")}…</div>
                     </td>
@@ -256,7 +349,7 @@ function SecretBody({ apiKey, secret }: { apiKey: ApiKey; secret: string }) {
         <div className="space-y-1.5">
           <div className="text-[13px] font-medium">Secret key for “{apiKey.name}”</div>
           <div className="flex items-center gap-2">
-            <code className="min-w-0 flex-1 rounded-lg border border-line bg-raised px-3 py-2 font-mono text-[12.5px] break-all">{secret}</code>
+            <code className="min-w-0 flex-1 rounded-[3px] border border-line bg-raised px-3 py-2 font-mono text-[12.5px] break-all">{secret}</code>
             <Button variant="outline" onClick={() => copy("secret", secret)} aria-label="Copy key">
               {done === "secret" ? <Check /> : <Copy />} {done === "secret" ? "Copied" : "Copy"}
             </Button>
@@ -305,6 +398,8 @@ function KeyDialog({
 }) {
   const { me } = useMe();
   const canModels = useCan("models.read");
+  const admin = useCan("keys.admin");
+  const limitsOn = useFeature("limits");
   const qc = useQueryClient();
   const g = existing?.grants;
 
@@ -317,6 +412,8 @@ function KeyDialog({
   const [manage, setManage] = useState((g?.capabilities.length ?? 0) > 0);
   const [expiry, setExpiry] = useState(existing ? KEEP : "90");
   const [cidrs, setCidrs] = useState((existing?.allow_cidrs ?? []).join(", "));
+  const [rpm, setRpm] = useState("");
+  const [conc, setConc] = useState("");
 
   const routes = useQuery({ queryKey: ["status", "routes"], queryFn: () => api.get<Routes>("/routes"), enabled: open && canModels });
   const capList = useQuery({
@@ -326,6 +423,45 @@ function KeyDialog({
     staleTime: 5 * 60_000,
   });
   const mine = useMemo(() => (capList.data ?? []).filter((c) => me.capabilities.includes(c.name)), [capList.data, me.capabilities]);
+  const readOnlyCaps = useMemo(() => READ_ONLY_CAPS.filter((c) => me.capabilities.includes(c)), [me.capabilities]);
+  const adminCaps = useMemo(() => (mine.length ? mine.map((c) => c.name) : [...me.capabilities]), [mine, me.capabilities]);
+
+  const activeTemplate: TemplateId | null = useMemo(() => {
+    if (existing || protocols.length > 0 || mounts.length > 0) return null;
+    if (models.length === 1 && models[0] === "*" && choose && !manage && caps.length === 0) return "chat";
+    if (models.length === 0 && !choose && manage && readOnlyCaps.length > 0 && caps.length === readOnlyCaps.length && readOnlyCaps.every((c) => caps.includes(c))) {
+      return "readonly";
+    }
+    if (models.length === 1 && models[0] === "*" && choose && manage && adminCaps.length > 0 && adminCaps.every((c) => caps.includes(c))) {
+      return "admin";
+    }
+    return null;
+  }, [existing, protocols.length, mounts.length, models, choose, manage, caps, readOnlyCaps, adminCaps]);
+
+  const applyTemplate = (id: TemplateId) => {
+    if (id === "chat") {
+      setModels(["*"]);
+      setMounts([]);
+      setProtocols([]);
+      setChoose(true);
+      setManage(false);
+      setCaps([]);
+    } else if (id === "readonly") {
+      setModels([]);
+      setMounts([]);
+      setProtocols([]);
+      setChoose(false);
+      setManage(true);
+      setCaps([...readOnlyCaps]);
+    } else {
+      setModels(["*"]);
+      setMounts((routes.data?.mounts.length ?? 0) > 0 ? ["*"] : []);
+      setProtocols([]);
+      setChoose(true);
+      setManage(true);
+      setCaps([...adminCaps]);
+    }
+  };
 
   const create = useMutation({
     mutationFn: async () => {
@@ -342,10 +478,26 @@ function KeyDialog({
         await api.patch(`/keys/${seg(existing.id)}`, body);
         return null;
       }
-      return api.post<{ key: ApiKey; secret: string }>("/keys", body);
+      const createdKey = await api.post<{ key: ApiKey; secret: string }>("/keys", body);
+      const rpmVal = Math.max(0, Math.floor(Number(rpm) || 0));
+      const concVal = Math.max(0, Math.floor(Number(conc) || 0));
+      if (limitsOn && admin && (rpmVal > 0 || concVal > 0)) {
+        try {
+          await api.put(`/keys/${seg(createdKey.key.id)}/limits`, {
+            rpm: rpmVal,
+            concurrent: concVal,
+            warn_at: 0,
+            quotas: [],
+          });
+        } catch (limitErr) {
+          toast.error(`Key created, but failed to set limits: ${errorMessage(limitErr)}`);
+        }
+      }
+      return createdKey;
     },
     onSuccess: (r) => {
       qc.invalidateQueries({ queryKey: ["keys"] });
+      if (r) qc.invalidateQueries({ queryKey: ["keys", "limits", r.key.id] });
       onOpenChange(false);
       if (r) onCreated?.(r);
       else toast.success("Key updated. The change applies right away.");
@@ -377,6 +529,31 @@ function KeyDialog({
         }
       >
         <div className="space-y-5">
+          {!existing ? (
+            <Field label="Key template" help="Quickly pre-fill scopes, or customize below.">
+              <div className="flex flex-wrap gap-1.5">
+                {KEY_TEMPLATES.map((t) => {
+                  const active = activeTemplate === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      aria-pressed={active}
+                      title={t.hint}
+                      onClick={() => applyTemplate(t.id)}
+                      className={cn(
+                        "inline-flex h-7 items-center rounded-[3px] border px-2.5 text-[12.5px] font-medium transition-colors",
+                        active ? "border-accent bg-accent-soft text-accent" : "border-line bg-surface text-muted hover:border-line-strong hover:text-fg",
+                      )}
+                    >
+                      {t.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </Field>
+          ) : null}
+
           <Field label="Name" htmlFor="key-name">
             <Input id="key-name" value={name} onChange={(e) => setName(e.target.value)} autoFocus placeholder="My chat app" />
           </Field>
@@ -439,6 +616,17 @@ function KeyDialog({
           <Field label="Only from these addresses (optional)" htmlFor="key-cidr" help="Optional CIDR or IP allowlist (comma-separated).">
             <Input id="key-cidr" value={cidrs} onChange={(e) => setCidrs(e.target.value)} placeholder="192.168.1.0/24" />
           </Field>
+
+          {!existing && limitsOn && admin ? (
+            <div className="grid gap-4 rounded-[3px] border border-line p-3 sm:grid-cols-2">
+              <Field label="Rate limit (RPM)" htmlFor="key-rpm" help="Optional requests per minute.">
+                <Input id="key-rpm" type="number" min={0} step={1} value={rpm} onChange={(e) => setRpm(e.target.value)} placeholder="No limit" />
+              </Field>
+              <Field label="Max concurrent" htmlFor="key-conc" help="Optional max requests running at once.">
+                <Input id="key-conc" type="number" min={0} step={1} value={conc} onChange={(e) => setConc(e.target.value)} placeholder="No limit" />
+              </Field>
+            </div>
+          ) : null}
 
           {mine.length > 0 ? (
             <div className="space-y-2 rounded-[3px] border border-line p-3">

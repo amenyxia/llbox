@@ -1,15 +1,17 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { BarChart3 } from "lucide-react";
+import { BarChart3, Download } from "lucide-react";
 import { api, errorMessage } from "@/lib/api";
 import { usePref } from "@/lib/prefs";
 import { formatNumber } from "@/lib/utils";
 import type { ApiKey } from "@/lib/types";
+import { Button } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
+import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Empty, Skeleton, Table } from "@/components/ui/misc";
 import { Select } from "@/components/ui/select";
-import { type UsageRow } from "./key-detail";
+import { KeyDetailDialog, type UsageRow } from "./key-detail";
 import { ComputerBreakdown, type UsageComputer } from "./computers";
 import { CostSummaryCard } from "./cost-summary";
 import { useFeature } from "@/lib/features";
@@ -26,6 +28,7 @@ function group(rows: UsageRow[], by: "KeyID" | "Target", unit: string) {
 export function UsagePanel() {
   const [from, setFrom] = useState(iso(new Date(Date.now() - 30 * 86400e3)));
   const [to, setTo] = useState(iso(new Date()));
+  const [detailKeyId, setDetailKeyId] = useState<string | null>(null);
   const costs = useFeature("costs");
   const [unit, setUnit] = usePref<string>("usage.unit", "tokens_out");
   const q = useQuery({
@@ -34,12 +37,39 @@ export function UsagePanel() {
     refetchInterval: 15_000,
   });
   const keys = useQuery({ queryKey: ["keys", true], queryFn: async () => (await api.get<{ keys: ApiKey[] }>("/keys", { all: 1 })).keys });
+  const keyMap = useMemo(() => new Map((keys.data ?? []).map((k) => [k.id, k])), [keys.data]);
   const names = useMemo(() => new Map((keys.data ?? []).map((k) => [k.id, k.name])), [keys.data]);
   const rows = q.data?.rows ?? [];
   const computers = q.data?.computers ?? [];
   const perKey = useMemo(() => group(rows, "KeyID", unit), [rows, unit]);
   const perTarget = useMemo(() => group(rows, "Target", unit), [rows, unit]);
   const total = perKey.reduce((a, [, v]) => a + v, 0);
+
+  const exportJson = () => {
+    const summary = {
+      from,
+      to,
+      unit,
+      unit_label: unitLabel(unit),
+      total,
+      by_key: perKey.map(([key_id, amount]) => ({
+        key_id,
+        key_name: names.get(key_id) ?? null,
+        amount,
+      })),
+      by_target: perTarget.map(([target, amount]) => ({
+        target: target || null,
+        amount,
+      })),
+      rows,
+    };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(summary, null, 2)], { type: "application/json" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `llbox-usage-${from}-to-${to}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div className="space-y-4">
@@ -62,9 +92,14 @@ export function UsagePanel() {
           </label>
           <Input id="u-to" type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} className="w-40" />
         </div>
-        <div className="ml-auto text-right">
-          <div className="text-xs text-muted">Total · {unitLabel(unit)}</div>
-          <div className="text-lg font-semibold tabular">{formatNumber(total, 2)}</div>
+        <div className="ml-auto flex items-end gap-3">
+          <div className="text-right">
+            <div className="text-xs text-muted">Total · {unitLabel(unit)}</div>
+            <div className="text-lg font-semibold tabular">{formatNumber(total, 2)}</div>
+          </div>
+          <Button size="sm" variant="outline" onClick={exportJson} disabled={!q.data || q.isLoading}>
+            <Download /> Export JSON
+          </Button>
         </div>
       </div>
       {computers.length > 1 ? <p className="text-[13px] text-muted">Numbers from all your computers, added together.</p> : null}
@@ -82,7 +117,7 @@ export function UsagePanel() {
       ) : (
         <div className="grid items-start gap-4 lg:grid-cols-2">
           <Card>
-            <CardHeader title="By key" description="Who used how much." />
+            <CardHeader title="By key" description="Who used how much. Select a key to inspect details." />
             <Table>
               <thead>
                 <tr>
@@ -91,12 +126,35 @@ export function UsagePanel() {
                 </tr>
               </thead>
               <tbody>
-                {perKey.map(([k, v]) => (
-                  <tr key={k}>
-                    <td className="max-w-56 truncate">{names.get(k) ?? k}</td>
-                    <td className="text-right tabular">{formatNumber(v, 2)}</td>
-                  </tr>
-                ))}
+                {perKey.map(([k, v]) => {
+                  const clickable = Boolean(k);
+                  const label = names.get(k) ?? k;
+                  return (
+                    <tr
+                      key={k}
+                      onClick={clickable ? () => setDetailKeyId(k) : undefined}
+                      className={clickable ? "cursor-pointer" : undefined}
+                    >
+                      <td className="max-w-56 truncate">
+                        {clickable ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setDetailKeyId(k);
+                            }}
+                            className="block max-w-full truncate text-left font-medium text-fg hover:text-accent focus:outline-none focus-visible:underline"
+                          >
+                            {label}
+                          </button>
+                        ) : (
+                          label || "—"
+                        )}
+                      </td>
+                      <td className="text-right tabular">{formatNumber(v, 2)}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </Table>
           </Card>
@@ -122,6 +180,11 @@ export function UsagePanel() {
         </div>
       )}
       {q.data ? <ComputerBreakdown rows={rows} computers={computers} now={q.data.now} unit={unit} /> : null}
+      <Dialog open={!!detailKeyId} onOpenChange={(o) => !o && setDetailKeyId(null)}>
+        {detailKeyId ? (
+          <KeyDetailDialog apiKey={keyMap.get(detailKeyId) ?? ({ id: detailKeyId, name: detailKeyId } as ApiKey)} />
+        ) : null}
+      </Dialog>
     </div>
   );
 }

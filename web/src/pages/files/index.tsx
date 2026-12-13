@@ -24,10 +24,10 @@ export function FilesPage() {
             <Download /> Download
           </TabsTrigger>
         </TabsList>
-        <TabsContent value="files">
-          <FileBrowser path={path} onPath={setPath} onAddModel={(p) => setAdding({ files: [{ path: p, role: /mmproj/i.test(p) ? "mmproj" : "model" }] })} canManage={canManage} />
+        <TabsContent value="files" forceMount className={tab !== "files" ? "hidden" : undefined}>
+          <FileBrowser path={path} onPath={setPath} onAddModel={setAdding} canManage={canManage} />
         </TabsContent>
-        <TabsContent value="download">
+        <TabsContent value="download" forceMount className={tab !== "download" ? "hidden" : undefined}>
           <Downloader
             canManage={canManage}
             onOpenFolder={(p) => {

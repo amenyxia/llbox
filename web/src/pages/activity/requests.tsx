@@ -45,7 +45,27 @@ type Entry = {
   key_name?: string;
 };
 
+type SortKey = "newest" | "slowest" | "ttft" | "tokens";
+
 const RANGES: Record<string, number> = { "1h": 3600e3, "24h": 86400e3, "7d": 7 * 86400e3, all: 0 };
+
+const SORT_OPTIONS: { value: SortKey; label: string }[] = [
+  { value: "newest", label: "Newest" },
+  { value: "slowest", label: "Slowest" },
+  { value: "ttft", label: "Highest TTFT" },
+  { value: "tokens", label: "Most tokens" },
+];
+
+function entryModelTarget(e: Entry): string {
+  return (e.model || e.target || "").trim();
+}
+
+function entryTokens(e: Entry): number {
+  const prompt = e.tokens_in ?? e.prompt_tokens;
+  const completion = e.tokens_out ?? e.completion_tokens;
+  if (prompt == null && completion == null) return -1;
+  return (prompt ?? 0) + (completion ?? 0);
+}
 
 function statusTone(s: number): Tone {
   return s >= 500 ? "bad" : s >= 400 ? "warn" : "ok";
@@ -186,6 +206,8 @@ export function RequestsPanel() {
   const q = text.trim() === "" ? "" : debounced;
   const [actor, setActor] = useState("any");
   const [port, setPort] = useState("any");
+  const [targetFilter, setTargetFilter] = useState("all");
+  const [sort, setSort] = useState<SortKey>("newest");
   const [onlyErrors, setOnlyErrors] = useState(false);
   const [range, setRange] = useState("24h");
   const [limit, setLimit] = useState(100);
@@ -219,73 +241,107 @@ export function RequestsPanel() {
       ).entries,
     refetchInterval: auto ? 5000 : false,
   });
-  const all = query.data ?? [];
-  const rows = all;
+  const all = useMemo(() => query.data ?? [], [query.data]);
+
+  const targetOptions = useMemo(() => {
+    const distinct = new Set<string>();
+    for (const e of all) {
+      const m = entryModelTarget(e);
+      if (m) distinct.add(m);
+    }
+    if (targetFilter !== "all") distinct.add(targetFilter);
+    return [
+      { value: "all", label: "Any model / target" },
+      ...[...distinct].sort((a, b) => a.localeCompare(b)).map((m) => ({ value: m, label: m })),
+    ];
+  }, [all, targetFilter]);
+
+  const rows = useMemo(() => {
+    const filtered = targetFilter === "all" ? all : all.filter((e) => entryModelTarget(e) === targetFilter);
+    if (sort === "newest") return filtered;
+    const sorted = [...filtered];
+    sorted.sort((a, b) => {
+      if (sort === "slowest") return (b.duration_ms ?? 0) - (a.duration_ms ?? 0) || b.ts - a.ts;
+      if (sort === "ttft") return (b.ttft_ms ?? -1) - (a.ttft_ms ?? -1) || b.ts - a.ts;
+      return entryTokens(b) - entryTokens(a) || b.ts - a.ts;
+    });
+    return sorted;
+  }, [all, targetFilter, sort]);
 
   return (
     <div className="space-y-3">
-      <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => e.preventDefault()}>
-        <div className="relative min-w-48 flex-1 sm:max-w-72">
-          <Search className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-faint" />
-          <Input aria-label="Search requests" className="pr-8 pl-8" placeholder="Search requests" value={text} onChange={(e) => setText(e.target.value)} />
-          {text ? (
-            <button
-              type="button"
-              aria-label="Clear search"
-              onClick={() => setText("")}
-              className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-faint hover:bg-raised hover:text-fg"
-            >
-              <X className="size-3.5" />
-            </button>
-          ) : null}
+      <form className="space-y-2.5" onSubmit={(e) => e.preventDefault()}>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-52 flex-1">
+            <Search className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-faint" />
+            <Input aria-label="Search requests" className="pr-8 pl-8" placeholder="Search requests" value={text} onChange={(e) => setText(e.target.value)} />
+            {text ? (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => setText("")}
+                className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded-[2px] p-1 text-faint hover:bg-raised hover:text-fg"
+              >
+                <X className="size-3.5" />
+              </button>
+            ) : null}
+          </div>
+          <div className="w-36">
+            <Select
+              aria-label="Time range"
+              value={range}
+              onChange={setRange}
+              options={[
+                { value: "1h", label: "Last hour" },
+                { value: "24h", label: "Last 24 hours" },
+                { value: "7d", label: "Last 7 days" },
+                { value: "all", label: "All time" },
+              ]}
+            />
+          </div>
+          <div className="w-36">
+            <Select
+              aria-label="Who"
+              value={actor}
+              onChange={setActor}
+              options={[
+                { value: "any", label: "Anyone" },
+                { value: "account", label: "People" },
+                { value: "key", label: "API keys" },
+                { value: "anonymous", label: "Not signed in" },
+              ]}
+            />
+          </div>
+          <div className="w-36">
+            <Select
+              aria-label="Port"
+              value={port}
+              onChange={setPort}
+              options={[
+                { value: "any", label: "Any door" },
+                { value: "llbox", label: "Admin & UI" },
+                { value: "gateway", label: "Model gateway" },
+              ]}
+            />
+          </div>
+          <div className="w-44">
+            <Select aria-label="Model or target" value={targetFilter} onChange={setTargetFilter} options={targetOptions} />
+          </div>
+          <div className="w-36">
+            <Select aria-label="Sort requests" value={sort} onChange={(v) => setSort(v as SortKey)} options={SORT_OPTIONS} />
+          </div>
         </div>
-        <div className="w-36">
-          <Select
-            aria-label="Time range"
-            value={range}
-            onChange={setRange}
-            options={[
-              { value: "1h", label: "Last hour" },
-              { value: "24h", label: "Last 24 hours" },
-              { value: "7d", label: "Last 7 days" },
-              { value: "all", label: "All time" },
-            ]}
-          />
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-line pt-2">
+          <label className="flex items-center gap-2 text-[13px]">
+            <Switch checked={onlyErrors} onChange={setOnlyErrors} label="Only problems" /> Only problems
+          </label>
+          <label className="flex items-center gap-2 text-[13px]">
+            <Switch checked={hideUi} onChange={setHideUi} label="Hide background lookups" /> Hide background lookups
+          </label>
+          <label className="flex items-center gap-2 text-[13px] sm:ml-auto">
+            <Switch checked={auto} onChange={setAuto} label="Auto-refresh" /> Auto-refresh
+          </label>
         </div>
-        <div className="w-36">
-          <Select
-            aria-label="Who"
-            value={actor}
-            onChange={setActor}
-            options={[
-              { value: "any", label: "Anyone" },
-              { value: "account", label: "People" },
-              { value: "key", label: "API keys" },
-              { value: "anonymous", label: "Not signed in" },
-            ]}
-          />
-        </div>
-        <div className="w-36">
-          <Select
-            aria-label="Port"
-            value={port}
-            onChange={setPort}
-            options={[
-              { value: "any", label: "Any door" },
-              { value: "llbox", label: "Admin & UI" },
-              { value: "gateway", label: "Model gateway" },
-            ]}
-          />
-        </div>
-        <label className="flex items-center gap-2 text-[13px]">
-          <Switch checked={onlyErrors} onChange={setOnlyErrors} label="Only problems" /> Only problems
-        </label>
-        <label className="flex items-center gap-2 text-[13px]">
-          <Switch checked={hideUi} onChange={setHideUi} label="Hide background lookups" /> Hide background lookups
-        </label>
-        <label className="ml-auto flex items-center gap-2 text-[13px]">
-          <Switch checked={auto} onChange={setAuto} label="Auto-refresh" /> Auto-refresh
-        </label>
       </form>
       <Card>
         {query.isLoading ? (

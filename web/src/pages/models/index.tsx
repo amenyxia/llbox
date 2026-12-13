@@ -21,16 +21,39 @@ import { PromptTester } from "@/components/prompt-tester";
 import { AddModelDialog } from "./add-dialog";
 import { LoadButton, StateBadge, runOf } from "./common";
 import { ImportDialog } from "./import-dialog";
+import { LayersEditor } from "./layers";
 import { LibraryCard, SaveExportDialog, useActivateLibraryIni, useActiveLibraryIni, useLibraryIni, type LibraryIni } from "./library";
+import { RawIniEditor } from "./raw-ini";
 import { ImportFlow } from "../shared/import-flow";
 
+type ViewMode = "models" | "layers" | "ini";
 type Group = "family" | "install" | "none";
+type QuickFilter = "all" | "loaded" | "vision";
+type SortBy = "name" | "vram" | "engine";
+
+const VIEW_OPTIONS = [
+  { value: "models", label: "Models" },
+  { value: "layers", label: "Layers" },
+  { value: "ini", label: "Raw .ini" },
+] as const;
 
 const GROUP_OPTIONS = [
   { value: "family", label: "By family" },
   { value: "install", label: "By engine" },
   { value: "none", label: "Flat" },
 ] as const;
+
+const SORT_OPTIONS = [
+  { value: "name", label: "Sort: Name" },
+  { value: "vram", label: "Sort: Measured VRAM" },
+  { value: "engine", label: "Sort: Engine" },
+];
+
+function readViewFromUrl(): ViewMode {
+  if (typeof window === "undefined") return "models";
+  const v = new URLSearchParams(window.location.search).get("view");
+  return v === "layers" || v === "ini" ? v : "models";
+}
 
 type MeasuredModel = Model & {
   measured_vram_bytes?: number;
@@ -195,6 +218,7 @@ function PresetSwitcher({
 export function ModelsPage() {
   const models = useModels();
   const installs = useInstalls();
+  const instances = useInstances();
   const libraryIni = useLibraryIni();
   const activeIni = useActiveLibraryIni();
   const activatePreset = useActivateLibraryIni();
@@ -202,10 +226,15 @@ export function ModelsPage() {
   const canSystem = useCan("system.read");
   const hw = useHardware(canSystem);
   const tel = useTelemetry(canSystem);
+  const [viewMode, setViewModeState] = useState<ViewMode>(readViewFromUrl);
   const [q, setQ] = useState("");
+  const [quickFilter, setQuickFilter] = useState<QuickFilter>("all");
+  const [activeTag, setActiveTag] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const [saved, setGroup] = usePref<string>("models.group", "family");
-  const group: Group = saved === "install" || saved === "none" ? saved : "family";
+  const [savedGroup, setGroup] = usePref<string>("models.group", "family");
+  const group: Group = savedGroup === "install" || savedGroup === "none" ? savedGroup : "family";
+  const [savedSort, setSort] = usePref<string>("models.sort", "name");
+  const sortBy: SortBy = savedSort === "vram" || savedSort === "engine" ? savedSort : "name";
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
   const [fromLibrary, setFromLibrary] = useState<{ name: string; text: string } | null>(null);
@@ -215,9 +244,26 @@ export function ModelsPage() {
   const [importingShared, setImportingShared] = useState(false);
   const [testing, setTesting] = useState<Model | null>(null);
 
+  const setViewMode = (next: ViewMode) => {
+    setViewModeState(next);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      if (next === "models") url.searchParams.delete("view");
+      else url.searchParams.set("view", next);
+      window.history.replaceState(null, "", url.toString());
+    }
+  };
+
+  useEffect(() => {
+    const onPop = () => setViewModeState(readViewFromUrl());
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
   // Press `/` anywhere outside an input to focus model search.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (viewMode !== "models") return;
       if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement | null)?.isContentEditable) return;
@@ -226,7 +272,7 @@ export function ModelsPage() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [viewMode]);
 
   const totalGpuVram = useMemo<number | null>(() => {
     const telTotal = (tel.data?.gpus ?? []).reduce((sum, g) => sum + (g.vram_total_bytes || 0), 0);
@@ -236,18 +282,62 @@ export function ModelsPage() {
   }, [tel.data, hw.data]);
 
   const runners = (installs.data ?? []).filter((i) => i.kind === "runner");
+
+  const allTags = useMemo(() => {
+    const set = new Set<string>();
+    for (const m of models.data ?? []) {
+      for (const t of m.tags) if (t) set.add(t);
+    }
+    return [...set].sort((a, b) => a.localeCompare(b));
+  }, [models.data]);
+
   const groups = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    const list = (models.data ?? []).filter(
-      (m) => !needle || [m.id, m.name, m.family, m.install_id, ...m.tags].some((s) => s.toLowerCase().includes(needle)),
-    );
+    const list = (models.data ?? []).filter((m) => {
+      if (needle && ![m.id, m.name, m.family, m.install_id, ...m.tags].some((s) => s.toLowerCase().includes(needle))) {
+        return false;
+      }
+      if (quickFilter === "loaded") {
+        const st = runOf(instances.data, m.id).state;
+        if (st !== "loaded" && st !== "loading" && st !== "idle") return false;
+      } else if (quickFilter === "vision") {
+        const hasVision = m.files.some((f) => f.role === "mmproj") || m.tags.includes("vision");
+        if (!hasVision) return false;
+      }
+      if (activeTag && !m.tags.includes(activeTag)) {
+        return false;
+      }
+      return true;
+    });
+
+    const compare = (a: Model, b: Model) => {
+      if (sortBy === "vram") {
+        const av = (a as MeasuredModel).measured_vram_bytes ?? 0;
+        const bv = (b as MeasuredModel).measured_vram_bytes ?? 0;
+        if (bv !== av) return bv - av;
+      } else if (sortBy === "engine") {
+        const cmp = a.install_id.localeCompare(b.install_id);
+        if (cmp !== 0) return cmp;
+      }
+      return a.name.localeCompare(b.name);
+    };
+
     const map = new Map<string, Model[]>();
     for (const m of list) {
       const k = group === "family" ? m.family || "Other" : group === "install" ? m.install_id : "";
       map.set(k, [...(map.get(k) ?? []), m]);
     }
-    return { total: list.length, entries: [...map.entries()].sort((a, b) => a[0].localeCompare(b[0])) };
-  }, [models.data, q, group]);
+    const entries = [...map.entries()]
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([k, items]): [string, Model[]] => [k, [...items].sort(compare)]);
+    return { total: list.length, entries };
+  }, [models.data, instances.data, q, quickFilter, activeTag, group, sortBy]);
+
+  const pillClass = (active: boolean) =>
+    cn(
+      "inline-flex h-7 items-center gap-1 rounded-[2px] border px-2.5 text-xs font-medium transition-colors",
+      active ? "border-accent/40 bg-accent-soft text-accent" : "border-line bg-surface text-muted hover:border-line-strong hover:text-fg",
+    );
 
   return (
     <div>
@@ -306,89 +396,164 @@ export function ModelsPage() {
         }
       />
 
-      {models.isLoading ? (
-        <div className="space-y-3">
-          <Skeleton className="h-9 w-72" />
-          <Skeleton className="h-40" />
-        </div>
-      ) : models.isError ? (
-        <Card variant="panel" className="p-4 text-[13px] text-bad">Couldn&rsquo;t load models. Try refreshing the page.</Card>
-      ) : (models.data ?? []).length === 0 ? (
-        <Empty
-          icon={<Boxes />}
-          title="No models yet"
-          action={
-            <div className="flex flex-wrap justify-center gap-2">
-              <Link to="/files" className={buttonClass("primary", "md")}>
-                <FolderOpen /> Get models in Files &amp; downloads
-              </Link>
-              {canEdit ? (
-                <Button variant="outline" onClick={() => setAdding(true)}>
-                  <Plus /> Add an existing file
-                </Button>
-              ) : null}
-            </div>
-          }
-        >
-          Download from Files &amp; downloads or register a file on disk.
-        </Empty>
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+        <SegmentedControl label="Models view mode" value={viewMode} onChange={setViewMode} options={VIEW_OPTIONS} />
+        {viewMode === "models" && canEdit && (libraryIni.data?.length ?? 0) > 0 && runners.length > 0 ? (
+          <PresetSwitcher
+            files={libraryIni.data!}
+            active={activeIni.data ?? {}}
+            runners={runners}
+            activating={activatePreset.isPending}
+            onActivate={(name, installId) => activatePreset.mutate({ name, installId })}
+          />
+        ) : null}
+      </div>
+
+      {viewMode === "layers" ? (
+        <LayersEditor />
+      ) : viewMode === "ini" ? (
+        <RawIniEditor />
       ) : (
         <>
-          <div className="mb-4 flex flex-wrap items-center gap-3">
-            <div className="relative w-full max-w-xs">
-              <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-faint" />
-              <Input ref={searchRef} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter models…" aria-label="Search models" className="pr-8 pl-8" />
-              {!q ? (
-                <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2">
-                  <Kbd>/</Kbd>
-                </span>
-              ) : null}
+          {models.isLoading ? (
+            <div className="space-y-3">
+              <Skeleton className="h-9 w-72" />
+              <Skeleton className="h-40" />
             </div>
-            <SegmentedControl label="Group models" value={group} onChange={setGroup} options={GROUP_OPTIONS} />
-            {canEdit && (libraryIni.data?.length ?? 0) > 0 && runners.length > 0 ? (
-              <PresetSwitcher
-                files={libraryIni.data!}
-                active={activeIni.data ?? {}}
-                runners={runners}
-                activating={activatePreset.isPending}
-                onActivate={(name, installId) => activatePreset.mutate({ name, installId })}
-              />
-            ) : null}
-            <span className="font-mono text-xs text-muted tabular">
-              {groups.total} {groups.total === 1 ? "model" : "models"}
-            </span>
-          </div>
-          {groups.total === 0 ? (
-            <Empty icon={<Search />} title="No models match your search">
-              Try a shorter term, or clear the filter box.
+          ) : models.isError ? (
+            <Card variant="panel" className="p-4 text-[13px] text-bad">Couldn&rsquo;t load models. Try refreshing the page.</Card>
+          ) : (models.data ?? []).length === 0 ? (
+            <Empty
+              icon={<Boxes />}
+              title="No models yet"
+              action={
+                <div className="flex flex-wrap justify-center gap-2">
+                  <Link to="/files" className={buttonClass("primary", "md")}>
+                    <FolderOpen /> Get models in Files &amp; downloads
+                  </Link>
+                  {canEdit ? (
+                    <Button variant="outline" onClick={() => setAdding(true)}>
+                      <Plus /> Add an existing file
+                    </Button>
+                  ) : null}
+                </div>
+              }
+            >
+              Download from Files &amp; downloads or register a file on disk.
             </Empty>
           ) : (
-            <div className="space-y-4">
-              {groups.entries.map(([name, list]) => (
-                <Card variant="panel" key={name || "all"} className="overflow-hidden">
-                  {name ? (
-                    <div className="flex items-center justify-between gap-2 border-b border-line bg-raised/45 px-4 py-2">
-                      <h2 className="text-[13px] font-semibold">{name}</h2>
-                      <span className="font-mono text-xs text-muted tabular">{list.length}</span>
-                    </div>
+            <>
+              <div className="mb-3 flex flex-wrap items-center gap-2.5">
+                <div className="relative w-full max-w-xs">
+                  <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-faint" />
+                  <Input ref={searchRef} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter models…" aria-label="Search models" className="pr-8 pl-8" />
+                  {!q ? (
+                    <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2">
+                      <Kbd>/</Kbd>
+                    </span>
                   ) : null}
-                  {list.map((m) => (
-                    <ModelRow
-                      key={m.id}
-                      m={m}
-                      showInstall={group !== "install" && runners.length > 1}
-                      totalGpuVram={totalGpuVram}
-                      onTest={setTesting}
-                    />
+                </div>
+                <SegmentedControl label="Group models" value={group} onChange={setGroup} options={GROUP_OPTIONS} />
+                <div className="w-44">
+                  <Select aria-label="Sort models" value={sortBy} onChange={setSort} options={SORT_OPTIONS} />
+                </div>
+                <span className="ml-auto font-mono text-xs text-muted tabular">
+                  {groups.total} {groups.total === 1 ? "model" : "models"}
+                </span>
+              </div>
+
+              <div className="mb-4 flex flex-wrap items-center gap-1.5" role="group" aria-label="Quick filters">
+                <button
+                  type="button"
+                  aria-pressed={quickFilter === "all" && !activeTag}
+                  onClick={() => {
+                    setQuickFilter("all");
+                    setActiveTag(null);
+                  }}
+                  className={pillClass(quickFilter === "all" && !activeTag)}
+                >
+                  All
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={quickFilter === "loaded"}
+                  onClick={() => setQuickFilter((f) => (f === "loaded" ? "all" : "loaded"))}
+                  className={pillClass(quickFilter === "loaded")}
+                >
+                  Loaded
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={quickFilter === "vision"}
+                  onClick={() => setQuickFilter((f) => (f === "vision" ? "all" : "vision"))}
+                  className={pillClass(quickFilter === "vision")}
+                >
+                  Vision
+                </button>
+                {allTags.length > 0 ? <span className="mx-1 h-4 w-px bg-line" aria-hidden /> : null}
+                {allTags.map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    aria-pressed={activeTag === t}
+                    onClick={() => setActiveTag((cur) => (cur === t ? null : t))}
+                    className={pillClass(activeTag === t)}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </div>
+
+              {groups.total === 0 ? (
+                <Empty
+                  icon={<Search />}
+                  title="No models match your filters"
+                  action={
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setQ("");
+                        setQuickFilter("all");
+                        setActiveTag(null);
+                      }}
+                    >
+                      Clear filters
+                    </Button>
+                  }
+                >
+                  Try a shorter search term or reset the quick filters.
+                </Empty>
+              ) : (
+                <div className="space-y-4">
+                  {groups.entries.map(([name, list]) => (
+                    <Card variant="panel" key={name || "all"} className="overflow-hidden">
+                      {name ? (
+                        <div className="flex items-center justify-between gap-2 border-b border-line bg-raised/45 px-4 py-2">
+                          <h2 className="text-[13px] font-semibold">{name}</h2>
+                          <span className="font-mono text-xs text-muted tabular">{list.length}</span>
+                        </div>
+                      ) : null}
+                      {list.map((m) => (
+                        <ModelRow
+                          key={m.id}
+                          m={m}
+                          showInstall={group !== "install" && runners.length > 1}
+                          totalGpuVram={totalGpuVram}
+                          onTest={setTesting}
+                        />
+                      ))}
+                    </Card>
                   ))}
-                </Card>
-              ))}
-            </div>
+                </div>
+              )}
+            </>
           )}
+
+          <LibraryCard onImport={(f) => { setFromLibrary(f); setImporting(true); }} />
         </>
       )}
 
-      <LibraryCard onImport={(f) => { setFromLibrary(f); setImporting(true); }} />
       <AddModelDialog open={adding} onOpenChange={setAdding} />
       <ImportDialog open={importing} onOpenChange={(o) => { setImporting(o); if (!o) setFromLibrary(null); }} initial={fromLibrary} />
       <SaveExportDialog install={saving} open={!!saving} onOpenChange={(o) => !o && setSaving(null)} />

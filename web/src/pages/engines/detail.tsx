@@ -8,10 +8,11 @@ import { useCan } from "@/lib/auth";
 import { useFeature } from "@/lib/features";
 import { cn, formatBytes, formatDate, timeAgo } from "@/lib/utils";
 import { isLive } from "@/lib/queries";
+import type { Install } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
-import { Confirm } from "@/components/ui/dialog";
+import { Confirm, Dialog, DialogContent } from "@/components/ui/dialog";
 import { Empty, Skeleton, Stat } from "@/components/ui/misc";
 import { Select } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -20,7 +21,8 @@ import { RemoveEngine } from "./remove-dialog";
 import { UpdateEngine, updateLabel } from "./update-dialog";
 import { ActionControl, useActions } from "./actions";
 import { LogView, PanelCard, panelTitle, sizeClass, type PanelDef } from "./panels";
-import { InstallStatus, TaskLog, TaskProgress, instanceTone, mountUrl, useGateway, useInstall, useInstallInstances, useRoutes, useServiceActions } from "./shared";
+import { EngineParamsTab } from "./params-schema";
+import { InstallStatus, TaskLog, TaskProgress, instancePath, instanceTone, mountUrl, useGateway, useInstall, useInstallInstances, useRoutes, useServiceActions } from "./shared";
 
 type PanelRow = PanelDef & { hidden: boolean; pinned: boolean };
 type ConfigFileMeta = { index: number; label: string; path: string; exists: boolean; size: number };
@@ -145,7 +147,7 @@ export function EngineDetailPage({ id }: { id: string }) {
         </div>
       ) : null}
 
-      <Body id={id} />
+      <Body id={id} kind={i.kind} />
     </div>
   );
 }
@@ -158,20 +160,23 @@ function BackLink() {
   );
 }
 
-function Body({ id }: { id: string }) {
+function Body({ id, kind }: { id: string; kind: Install["kind"] }) {
   const [tab, setTab] = useState("overview");
+  const canEditModels = useCan("models.edit");
+  const showParams = kind !== "service";
   const configsQ = useQuery({
     queryKey: ["install", id, "configs"],
     queryFn: async () => (await api.get<{ configs?: ConfigFileMeta[] }>(`/installs/${seg(id)}/configs`)).configs ?? [],
     retry: false,
   });
   const configs = configsQ.data ?? [];
-  const activeTab = tab === "configs" && configs.length === 0 ? "overview" : tab;
+  const activeTab = (tab === "configs" && configs.length === 0) || (tab === "parameters" && !showParams) ? "overview" : tab;
 
   return (
     <Tabs value={activeTab} onValueChange={setTab}>
       <TabsList>
         <TabsTrigger value="overview">Overview</TabsTrigger>
+        {showParams ? <TabsTrigger value="parameters">Parameters</TabsTrigger> : null}
         <TabsTrigger value="actions">Actions</TabsTrigger>
         {configs.length > 0 ? <TabsTrigger value="configs">Configs</TabsTrigger> : null}
         <TabsTrigger value="logs">Logs</TabsTrigger>
@@ -179,6 +184,9 @@ function Body({ id }: { id: string }) {
       </TabsList>
       <div className="pt-5">
         <TabsContent value="overview"><Overview id={id} /></TabsContent>
+        {showParams ? (
+          <TabsContent value="parameters"><EngineParamsTab installId={id} canEdit={canEditModels} /></TabsContent>
+        ) : null}
         <TabsContent value="actions"><ActionsTab id={id} /></TabsContent>
         {configs.length > 0 ? (
           <TabsContent value="configs"><ConfigsTab id={id} configs={configs} /></TabsContent>
@@ -234,7 +242,7 @@ function Overview({ id }: { id: string }) {
   const patch = (idx: number, p: Partial<PanelRow>) => setDraft((l) => l.map((x, j) => (j === idx ? { ...x, ...p } : x)));
 
   if (q.isPending) return <Skeleton className="h-48" />;
-  if (q.isError) return <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] text-bad">{errorMessage(q.error)}</p>;
+  if (q.isError) return <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] text-bad">{errorMessage(q.error)}</p>;
   const shown = editing ? draft : (q.data ?? []).filter((p) => !p.hidden);
   const live = inst.data.filter(isLive);
   const openLinks = mounts.map((m) => ({ m, url: mountUrl(m, gw) })).filter((x) => x.url);
@@ -332,7 +340,7 @@ function ActionsTab({ id }: { id: string }) {
     onError: (e) => toast.error(errorMessage(e)),
   });
   if (q.isPending) return <Skeleton className="h-32" />;
-  if (q.isError) return <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] text-bad">{errorMessage(q.error)}</p>;
+  if (q.isError) return <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] text-bad">{errorMessage(q.error)}</p>;
   const all = q.data ?? [];
   const buttons = all.filter((a) => a.type !== "toggle");
   const toggles = all.filter((a) => a.type === "toggle");
@@ -387,8 +395,12 @@ function ActionsTab({ id }: { id: string }) {
 
 function ConfigsTab({ id, configs }: { id: string; configs: ConfigFileMeta[] }) {
   const canManage = useCan("installs.manage");
+  const canLoad = useCan("models.load");
+  const inst = useInstallInstances(id);
+  const live = inst.data.filter(isLive);
   const qc = useQueryClient();
   const [selectedIdx, setSelectedIdx] = useState<number>(() => configs[0]?.index ?? 0);
+  const [pendingSwitchIdx, setPendingSwitchIdx] = useState<number | null>(null);
   const active = configs.find((c) => c.index === selectedIdx) ?? configs[0];
   const idx = active?.index ?? 0;
 
@@ -426,14 +438,33 @@ function ConfigsTab({ id, configs }: { id: string; configs: ConfigFileMeta[] }) 
     onError: (e) => toast.error(errorMessage(e)),
   });
 
+  const saveAndRestart = useMutation({
+    mutationFn: async () => {
+      await api.put(`/installs/${seg(id)}/configs/${idx}`, { content: draft });
+      qc.setQueryData(["install", id, "config", idx], draft);
+      void qc.invalidateQueries({ queryKey: ["install", id, "configs"] });
+      void qc.invalidateQueries({ queryKey: ["install", id, "config", idx] });
+      await Promise.all(live.map((x) => api.post(`/instances/${instancePath(x.id)}/restart`)));
+    },
+    onSuccess: () => {
+      toast.success(`Saved ${active.label} and restarting…`);
+      void qc.invalidateQueries({ queryKey: ["instances"] });
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+
   const pickFile = (nextIdx: number) => {
     if (nextIdx === idx) return;
-    if (dirty && !window.confirm("Discard unsaved changes to this config file?")) return;
+    if (dirty) {
+      setPendingSwitchIdx(nextIdx);
+      return;
+    }
     setSelectedIdx(nextIdx);
   };
 
   if (!active) return null;
   const language = /\.(ya?ml)$/i.test(active.path || active.label) ? "yaml" : "text";
+  const savingAny = save.isPending || saveAndRestart.isPending;
 
   return (
     <div className="space-y-4">
@@ -448,7 +479,7 @@ function ConfigsTab({ id, configs }: { id: string; configs: ConfigFileMeta[] }) 
                 aria-pressed={on}
                 onClick={() => pickFile(c.index)}
                 className={cn(
-                  "inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-[13px] font-medium transition-colors",
+                  "inline-flex h-8 items-center gap-1.5 rounded-[3px] border px-3 text-[13px] font-medium transition-colors",
                   on ? "border-accent bg-accent-soft text-accent" : "border-line bg-surface text-muted hover:bg-raised hover:text-fg",
                 )}
               >
@@ -476,13 +507,18 @@ function ConfigsTab({ id, configs }: { id: string; configs: ConfigFileMeta[] }) 
             canManage ? (
               <>
                 {dirty ? (
-                  <Button size="sm" variant="ghost" disabled={save.isPending} onClick={() => setDraft(serverContent)}>
+                  <Button size="sm" variant="ghost" disabled={savingAny} onClick={() => setDraft(serverContent)}>
                     <RotateCcw /> Discard
                   </Button>
                 ) : null}
-                <Button size="sm" variant="primary" disabled={!dirty || fileQ.isPending} loading={save.isPending} onClick={() => save.mutate()}>
+                <Button size="sm" variant="primary" disabled={!dirty || fileQ.isPending || saveAndRestart.isPending} loading={save.isPending} onClick={() => save.mutate()}>
                   <Save /> Save
                 </Button>
+                {live.length > 0 && canLoad ? (
+                  <Button size="sm" variant="outline" disabled={!dirty || fileQ.isPending || save.isPending} loading={saveAndRestart.isPending} onClick={() => saveAndRestart.mutate()}>
+                    <RotateCw /> Save &amp; Restart
+                  </Button>
+                ) : null}
               </>
             ) : null
           }
@@ -494,7 +530,7 @@ function ConfigsTab({ id, configs }: { id: string; configs: ConfigFileMeta[] }) 
           {fileQ.isPending ? (
             <Skeleton className="h-[360px]" />
           ) : fileQ.isError ? (
-            <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] text-bad">{errorMessage(fileQ.error)}</p>
+            <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] text-bad">{errorMessage(fileQ.error)}</p>
           ) : (
             <Suspense fallback={<Skeleton className="h-[360px]" />}>
               <LazyCodeEditor
@@ -509,6 +545,29 @@ function ConfigsTab({ id, configs }: { id: string; configs: ConfigFileMeta[] }) 
           <p className="text-xs text-muted">Changes take effect after restarting the service.</p>
         </CardBody>
       </Card>
+
+      <Dialog open={pendingSwitchIdx !== null} onOpenChange={(o) => !o && setPendingSwitchIdx(null)}>
+        <DialogContent
+          title="Discard unsaved changes?"
+          description={`You have unsaved changes in ${active.label}. Switching files will discard them.`}
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setPendingSwitchIdx(null)}>
+                Keep editing
+              </Button>
+              <Button
+                variant="danger"
+                onClick={() => {
+                  if (pendingSwitchIdx !== null) setSelectedIdx(pendingSwitchIdx);
+                  setPendingSwitchIdx(null);
+                }}
+              >
+                Discard &amp; switch
+              </Button>
+            </>
+          }
+        />
+      </Dialog>
     </div>
   );
 }
@@ -570,7 +629,7 @@ function InstallTab({ id }: { id: string }) {
   const updatedAt = validDate(i.updated_at);
   return (
     <div className="space-y-4">
-      {i.error ? <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{i.error}</p> : null}
+      {i.error ? <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{i.error}</p> : null}
       <div className="grid gap-4 lg:grid-cols-2 [&>*]:min-w-0">
         <Card>
           <CardHeader title="Choices made at install" description="What was picked when this was set up." />

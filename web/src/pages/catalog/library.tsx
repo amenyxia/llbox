@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
@@ -14,6 +14,42 @@ import { Skeleton } from "@/components/ui/misc";
 export type LibraryRecipe = { id: string; name: string; version: string; yaml: string; source: string; origin?: string; updated_by: string; updated_at: number };
 
 const idOk = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const BLANK_RUNNER = "__blank_runner__";
+const BLANK_SERVICE = "__blank_service__";
+
+const BLANK_RUNNER_YAML = `recipe: 1
+id: ""
+name: "My Runner"
+version: "1.0.0"
+kind: runner
+description: "Custom model runner"
+
+provides:
+  - protocol: openai
+    features: [chat]
+
+launch:
+  run: ["my-runner", "--host", "127.0.0.1", "--port", "\${{ port }}", "--model", "\${{ model.path }}"]
+  health:
+    http: "http://127.0.0.1:\${{ port }}/health"
+`;
+
+const BLANK_SERVICE_YAML = `recipe: 1
+id: ""
+name: "My Service"
+version: "1.0.0"
+kind: service
+description: "Custom web service"
+
+launch:
+  run: ["my-service", "--host", "127.0.0.1", "--port", "\${{ port }}"]
+  health:
+    http: "http://127.0.0.1:\${{ port }}/"
+
+mount:
+  path: my-service
+  ui: prefix
+`;
 
 /** A top-level `key: value` line of a recipe's YAML ("" when there is none). */
 export function yamlField(text: string, key: string): string {
@@ -65,15 +101,54 @@ export function useDeleteRecipe() {
  * Write a new recipe (starting from a copy of one that exists) or edit one of
  * your shared recipes. `id` null = new. It is saved for every computer.
  */
-export function RecipeEditor({ open, id, starters, onClose }: { open: boolean; id: string | null; starters: Recipe[]; onClose: () => void }) {
+export function RecipeEditor({
+  open,
+  id,
+  starters,
+  initialStarterId,
+  initialStarterCatalog,
+  initialSuggestedId,
+  onClose,
+}: {
+  open: boolean;
+  id: string | null;
+  starters: Recipe[];
+  initialStarterId?: string;
+  initialStarterCatalog?: string;
+  initialSuggestedId?: string;
+  onClose: () => void;
+}) {
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
-      {open ? <Editor id={id} starters={starters} onClose={onClose} /> : null}
+      {open ? (
+        <Editor
+          id={id}
+          starters={starters}
+          initialStarterId={initialStarterId}
+          initialStarterCatalog={initialStarterCatalog}
+          initialSuggestedId={initialSuggestedId}
+          onClose={onClose}
+        />
+      ) : null}
     </Dialog>
   );
 }
 
-function Editor({ id, starters, onClose }: { id: string | null; starters: Recipe[]; onClose: () => void }) {
+function Editor({
+  id,
+  starters,
+  initialStarterId,
+  initialStarterCatalog,
+  initialSuggestedId,
+  onClose,
+}: {
+  id: string | null;
+  starters: Recipe[];
+  initialStarterId?: string;
+  initialStarterCatalog?: string;
+  initialSuggestedId?: string;
+  onClose: () => void;
+}) {
   const editing = id !== null;
   const existing = useQuery({
     queryKey: ["library", "recipe", id],
@@ -81,18 +156,56 @@ function Editor({ id, starters, onClose }: { id: string | null; starters: Recipe
     enabled: editing,
     staleTime: 0,
   });
-  const [start, setStart] = useState(starters.find((r) => r.id === "llama.cpp")?.id ?? starters[0]?.id ?? "");
+  const [start, setStart] = useState(
+    initialStarterId ?? starters.find((r) => r.id === "llama.cpp")?.id ?? starters[0]?.id ?? BLANK_RUNNER,
+  );
   const [text, setText] = useState("");
   const [ready, setReady] = useState(false);
+  const isBlank = start === BLANK_RUNNER || start === BLANK_SERVICE;
+  const starterRecipe = useMemo(() => {
+    if (isBlank) return undefined;
+    if (initialStarterCatalog && start === initialStarterId) {
+      return starters.find((r) => r.id === start && r.catalog_url === initialStarterCatalog) ?? starters.find((r) => r.id === start);
+    }
+    return starters.find((r) => r.id === start);
+  }, [isBlank, starters, start, initialStarterId, initialStarterCatalog]);
+  const starterCatalog = starterRecipe?.catalog_url;
+  const starterOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const list: { value: string; label: string; hint?: string }[] = [];
+    const ordered =
+      initialStarterId && initialStarterCatalog
+        ? [
+            ...starters.filter((r) => r.id === initialStarterId && r.catalog_url === initialStarterCatalog),
+            ...starters.filter((r) => !(r.id === initialStarterId && r.catalog_url === initialStarterCatalog)),
+          ]
+        : starters;
+    for (const r of ordered) {
+      if (seen.has(r.id)) continue;
+      seen.add(r.id);
+      list.push({
+        value: r.id,
+        label: r.source === "builtin" ? r.name : `${r.name} (${r.source})`,
+      });
+    }
+    list.push(
+      { value: BLANK_RUNNER, label: "Blank runner", hint: "Minimal YAML scaffold for a model runner" },
+      { value: BLANK_SERVICE, label: "Blank service", hint: "Minimal YAML scaffold for a web service" },
+    );
+    return list;
+  }, [starters, initialStarterId, initialStarterCatalog]);
   const base = useQuery({
-    queryKey: ["recipe-yaml", start],
-    queryFn: () => api.get<{ yaml: string }>(`/recipes/${seg(start)}`),
-    enabled: !editing && !!start,
+    queryKey: ["recipe-yaml", start, starterCatalog ?? ""],
+    queryFn: () =>
+      api.get<{ yaml: string }>(
+        `/recipes/${seg(start)}${starterCatalog ? `?catalog=${encodeURIComponent(starterCatalog)}` : ""}`,
+      ),
+    enabled: !editing && !!start && !isBlank,
   });
   const save = useSaveRecipe();
   const [broken, setBroken] = useState(false);
 
-  // Fill the editor from the recipe being edited, or from the one being copied.
+  // Fill the editor from the recipe being edited, or from the selected starter/blank scaffold.
   useEffect(() => {
     if (editing && existing.data && !ready) {
       setText(existing.data.yaml);
@@ -100,25 +213,39 @@ function Editor({ id, starters, onClose }: { id: string | null; starters: Recipe
     }
   }, [editing, existing.data, ready]);
   useEffect(() => {
-    if (!editing && base.data) {
-      setText(setYamlField(setYamlField(base.data.yaml, "id", ""), "name", `My ${yamlField(base.data.yaml, "name")}`));
+    if (editing) return;
+    if (start === BLANK_RUNNER) {
+      setText(BLANK_RUNNER_YAML);
+      setReady(true);
+    } else if (start === BLANK_SERVICE) {
+      setText(BLANK_SERVICE_YAML);
       setReady(true);
     }
-  }, [editing, base.data]);
+  }, [editing, start]);
+  useEffect(() => {
+    if (!editing && !isBlank && base.data) {
+      const forked = !!initialStarterId && start === initialStarterId;
+      const nextId = forked ? (initialSuggestedId ?? `${initialStarterId}-custom`) : "";
+      const baseName = yamlField(base.data.yaml, "name") || starterRecipe?.name || start;
+      const nextName = forked ? `${baseName} (Custom)` : `My ${baseName}`;
+      setText(setYamlField(setYamlField(base.data.yaml, "id", nextId), "name", nextName));
+      setReady(true);
+    }
+  }, [editing, isBlank, base.data, start, initialStarterId, initialSuggestedId, starterRecipe?.name]);
 
   const recipeId = yamlField(text, "id");
   const idProblem = !editing && recipeId !== "" && !idOk.test(recipeId) ? "Use lowercase letters, digits, '.', '_' and '-'." : undefined;
   const canSave = ready && recipeId !== "" && !idProblem && text.trim() !== "" && !broken;
-  const loadError = editing ? existing.error : base.error;
+  const loadError = editing ? existing.error : !isBlank ? base.error : null;
 
   return (
     <DialogContent
       wide
-      title={editing ? `Edit ${existing.data?.name ?? id}` : "New recipe"}
+      title={editing ? `Edit ${existing.data?.name ?? id}` : initialStarterId ? `Fork ${starterRecipe?.name ?? initialStarterId}` : "New recipe"}
       description={
         editing
           ? "Saved for all your computers at once. Engines already installed from it keep working as they are; you choose when to update them."
-          : "A recipe tells llbox how to install and run an engine. Start from a copy of one that works, then change it. It's saved for all your computers."
+          : "A recipe tells llbox how to install and run an engine. Start from an existing recipe or a blank scaffold, then customize it. It's saved for all your computers."
       }
       footer={
         <>
@@ -145,9 +272,9 @@ function Editor({ id, starters, onClose }: { id: string | null; starters: Recipe
       }
     >
       <div className="space-y-4">
-        {!editing && starters.length ? (
-          <Field label="Start from" help="A copy of this recipe is the starting point.">
-            <Select value={start} onChange={(v) => { setReady(false); setStart(v); }} options={starters.map((r) => ({ value: r.id, label: r.name }))} />
+        {!editing ? (
+          <Field label="Start from" help="Copy an existing recipe or start from a blank scaffold.">
+            <Select value={start} onChange={(v) => { setReady(false); setStart(v); }} options={starterOptions} />
           </Field>
         ) : null}
         <div className="grid gap-3 sm:grid-cols-2">
@@ -168,7 +295,7 @@ function Editor({ id, starters, onClose }: { id: string | null; starters: Recipe
           </Field>
         </div>
         {loadError ? (
-          <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(loadError)}</p>
+          <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(loadError)}</p>
         ) : !ready ? (
           <Skeleton className="h-64" />
         ) : (
@@ -186,7 +313,7 @@ function Editor({ id, starters, onClose }: { id: string | null; starters: Recipe
             />
           </div>
         )}
-        {save.isError ? <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] break-words whitespace-pre-wrap text-bad">{errorMessage(save.error)}</p> : null}
+        {save.isError ? <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] break-words whitespace-pre-wrap text-bad">{errorMessage(save.error)}</p> : null}
       </div>
     </DialogContent>
   );

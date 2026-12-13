@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ExternalLink, Maximize2, Minimize2, Play, Puzzle, Search } from "lucide-react";
+import { Check, Copy, ExternalLink, Maximize2, Minimize2, Play, Puzzle, Search } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage, getTarget, seg } from "@/lib/api";
 import { useCan } from "@/lib/auth";
@@ -15,6 +15,8 @@ import { Button, buttonClass } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Progress, Skeleton } from "@/components/ui/misc";
+import { SegmentedControl } from "@/components/ui/segmented";
+import { Select } from "@/components/ui/select";
 import { ActionControl, InputFields, missingRequired, RunOutcome, useActions, useRunAction, type RunOut } from "./actions";
 import { DataTable, findNumber, Markdown, ResultView, safeHref } from "./render";
 import { instancePath, instanceTone, mountUrl, stripAnsi, useGateway, useRoutes } from "./shared";
@@ -293,25 +295,60 @@ export function useInstanceLogs(instanceId: string, n: number, running: boolean,
   });
 }
 
+type LogLevel = "all" | "warn" | "error";
+
+const LOG_LEVEL_OPTIONS: { value: LogLevel; label: string }[] = [
+  { value: "all", label: "All" },
+  { value: "warn", label: "Warn" },
+  { value: "error", label: "Error" },
+];
+
+const LOG_COUNT_OPTIONS = [
+  { value: "200", label: "200 lines" },
+  { value: "500", label: "500 lines" },
+  { value: "1000", label: "1000 lines" },
+];
+
+const WARN_LOG_RE = /\b(warn|warning)\b|\[(warn|warning|w)\]/i;
+const ERROR_LOG_RE = /\b(error|err|fatal|panic|critical|exception|traceback)\b|\[(error|err|e)\]/i;
+
 export function LogView({ instanceId, running, compact }: { instanceId: string; running: boolean; compact?: boolean }) {
   const [filter, setFilter] = useState("");
+  const [level, setLevel] = useState<LogLevel>("all");
+  const [lineCount, setLineCount] = useState("200");
   const [follow, setFollow] = useState(true);
   const [selecting, setSelecting] = useState(false);
+  const [copied, setCopied] = useState(false);
   useEffect(() => {
     const onSelect = () => setSelecting(Boolean(window.getSelection()?.toString()));
     document.addEventListener("selectionchange", onSelect);
     return () => document.removeEventListener("selectionchange", onSelect);
   }, []);
-  const q = useInstanceLogs(instanceId, compact ? 60 : 400, running, selecting);
+  const q = useInstanceLogs(instanceId, compact ? 60 : Number(lineCount), running, selecting);
   const box = useRef<HTMLDivElement>(null);
   const lines = useMemo(() => {
     const f = filter.trim().toLowerCase();
-    return (q.data ?? []).map(stripAnsi).filter((l) => !f || l.toLowerCase().includes(f));
-  }, [q.data, filter]);
+    return (q.data ?? []).map(stripAnsi).filter((l) => {
+      if (level === "warn" && !WARN_LOG_RE.test(l)) return false;
+      if (level === "error" && !ERROR_LOG_RE.test(l)) return false;
+      return !f || l.toLowerCase().includes(f);
+    });
+  }, [q.data, filter, level]);
   useEffect(() => {
     const el = box.current;
     if (el && follow && !selecting) el.scrollTop = el.scrollHeight;
   }, [lines, follow, selecting]);
+  const copyLogs = async () => {
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      setCopied(true);
+      toast.success("Copied log lines");
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      toast.error("Couldn't copy to clipboard");
+    }
+  };
+  const hasActiveFilter = Boolean(filter.trim()) || level !== "all";
   return (
     <div className="space-y-2">
       {compact ? null : (
@@ -320,6 +357,12 @@ export function LogView({ instanceId, running, compact }: { instanceId: string; 
             <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-faint" />
             <Input aria-label="Filter log lines" placeholder="Filter lines…" value={filter} onChange={(e) => setFilter(e.target.value)} className="pl-8" />
           </div>
+          <SegmentedControl value={level} onChange={setLevel} options={LOG_LEVEL_OPTIONS} label="Filter by log level" />
+          <Select aria-label="Log line count" value={lineCount} onChange={setLineCount} options={LOG_COUNT_OPTIONS} className="w-28" />
+          <Button variant="outline" onClick={() => void copyLogs()} disabled={lines.length === 0}>
+            {copied ? <Check /> : <Copy />}
+            {copied ? "Copied" : "Copy"}
+          </Button>
           <Button variant={follow ? "secondary" : "outline"} onClick={() => setFollow(!follow)} aria-pressed={follow}>
             Follow latest
           </Button>
@@ -331,7 +374,7 @@ export function LogView({ instanceId, running, compact }: { instanceId: string; 
           <Skeleton className="h-full" />
         ) : (
           <pre className="font-mono text-[12px] leading-relaxed whitespace-pre-wrap break-all">
-            {lines.length ? lines.join("\n") : <span className="text-muted">{filter ? "No lines match." : "No output yet."}</span>}
+            {lines.length ? lines.join("\n") : <span className="text-muted">{hasActiveFilter ? "No lines match." : "No output yet."}</span>}
           </pre>
         )}
       </div>

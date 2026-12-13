@@ -18,7 +18,7 @@ export function LinkDialog({ open, onOpenChange }: { open: boolean; onOpenChange
       {open ? (
         <DialogContent
           title="Link a computer"
-          description="Linking connects two computers so they share accounts, keys and models. It takes a one-time code from one of them."
+          description="Share accounts, keys, and models across computers with a one-time code."
         >
           <Tabs defaultValue="invite">
             <TabsList>
@@ -29,10 +29,10 @@ export function LinkDialog({ open, onOpenChange }: { open: boolean; onOpenChange
                 <LogIn /> Join
               </TabsTrigger>
             </TabsList>
-            <TabsContent value="invite" className="pt-4">
+            <TabsContent value="invite" className="pt-3">
               <Invite />
             </TabsContent>
-            <TabsContent value="join" className="pt-4">
+            <TabsContent value="join" className="pt-3">
               <Join onDone={() => onOpenChange(false)} />
             </TabsContent>
           </Tabs>
@@ -70,7 +70,7 @@ export function JoinLine({ made, worker, label }: { made: Invited; worker?: bool
     <div className="space-y-2">
       <CopyBox value={line} label={label ?? "Line to run on the new machine"} />
       <p className="text-xs text-muted tabular">
-        Works once, for {Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")} more. Only share it with {worker ? "the machine you are adding" : "a computer you own"}.
+        Single-use · expires in {Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")} · share only with {worker ? "the worker machine" : "your own computer"}.
       </p>
     </div>
   );
@@ -103,50 +103,47 @@ function Invite() {
   });
   const reset = () => make.reset();
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
+      <p className="text-[13px] text-muted">Generate a one-time command and run it in a terminal on the target machine.</p>
       {workersOn ? (
-      <fieldset className="space-y-2">
+      <fieldset className="space-y-1.5">
         <legend className="sr-only">What kind of computer</legend>
         {[
-          { value: false, title: "One of my computers", body: "It shares your accounts, keys and settings." },
+          { value: false, title: "One of my computers", body: "Shares accounts, keys, and settings." },
           {
             value: true,
-            title: "A worker (a machine I don't fully trust, like a rented server)",
-            body: "It can run models and recipes for you, but gets no accounts, keys or settings, can't reach your other computers, and has no web interface; you manage it from here.",
+            title: "Worker (untrusted machine)",
+            body: "Runs models only — no accounts, keys, or web UI.",
           },
         ].map((o) => (
-          <label key={String(o.value)} className="flex cursor-pointer items-start gap-2 rounded-[3px] border border-line p-3 text-[13px]">
+          <label key={String(o.value)} className="flex cursor-pointer items-start gap-2 rounded-[3px] border border-line px-3 py-2 text-[13px]">
             <input type="radio" name="link-kind" className="mt-1" checked={worker === o.value} onChange={() => { setWorker(o.value); reset(); }} />
             <span>
               <span className="block font-medium">{o.title}</span>
-              <span className="block text-muted">{o.body}</span>
+              <span className="block text-xs text-muted">{o.body}</span>
             </span>
           </label>
         ))}
       </fieldset>
       ) : null}
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Name (optional)" htmlFor="link-name" help="Letters, digits, dashes and underscores.">
+        <Field label="Name (optional)" htmlFor="link-name" help="Letters, digits, dashes, underscores.">
           <Input id="link-name" value={name} placeholder={worker ? suggested : "its own name"} autoComplete="off" onChange={(e) => { setName(e.target.value); reset(); }} />
         </Field>
         <Field
-          label="Address your computers use to reach it (optional)"
+          label="Address (optional)"
           htmlFor="link-address"
-          help={worker ? "Leave empty to use the address it connects from." : "Leave empty if it can't be reached from outside; it connects to your computers instead."}
+          help={worker ? "Uses incoming address if blank." : "Connects outbound if blank."}
         >
           <Input id="link-address" value={address} placeholder="203.0.113.5" spellCheck={false} autoComplete="off" onChange={(e) => { setAddress(e.target.value); reset(); }} />
         </Field>
         {!worker ? (
-          <Field label="Web page on the new computer" htmlFor="link-web-page" help="Who can open llbox's web page on it.">
+          <Field label="Web UI on new computer" htmlFor="link-web-page" help="Who can open llbox there.">
             <Select id="link-web-page" value={webPage} onChange={(v) => { setWebPage(v); reset(); }} options={WEB_PAGE_OPTIONS} />
           </Field>
         ) : null}
       </div>
-      <ol className="space-y-1.5 text-[13px] text-muted">
-        <li>1. Create the line here.</li>
-        <li>2. Paste it into a terminal on the new machine. That's all: it sets itself up, starts and links.</li>
-      </ol>
-      {make.isError ? <p className="rounded-lg bg-warn-soft px-3 py-2 text-[13px] break-words text-warn">{errorMessage(make.error)}</p> : null}
+      {make.isError ? <p className="rounded-[3px] bg-warn-soft px-3 py-2 text-[13px] break-words text-warn">{errorMessage(make.error)}</p> : null}
       {make.data ? <JoinLine made={make.data} worker={worker} /> : null}
       <Button variant={make.data ? "ghost" : "primary"} loading={make.isPending} onClick={() => make.mutate()}>
         {make.data ? "Create a new line" : "Create the line"}
@@ -170,22 +167,22 @@ function Join({ onDone }: { onDone: () => void }) {
     },
   });
   return (
-    <div className="space-y-4">
-      <p className="text-[13px] text-muted">This is for a computer that is already running llbox. On a new machine, run the one line that Add another computer gives you instead: it sets everything up. To use a code here, make it on the other computer under Link a computer → Add another computer (the part after <code>llbox join</code>), then paste it here.</p>
+    <div className="space-y-3">
+      <p className="text-[13px] text-muted">
+        Paste an invite code or full <code className="font-mono text-[12px]">llbox join</code> command from the other computer.
+      </p>
       <Field label="Code" htmlFor="join-code">
-        <Textarea id="join-code" rows={3} value={code} spellCheck={false} autoComplete="off" className="font-mono text-[12.5px] break-all" onChange={(e) => setCode(e.target.value)} placeholder="Paste the code…" />
+        <Textarea id="join-code" rows={2} value={code} spellCheck={false} autoComplete="off" className="font-mono text-[12.5px] break-all" onChange={(e) => setCode(e.target.value)} placeholder="Paste the code…" />
       </Field>
-      <div className="flex items-start gap-2 rounded-[3px] border border-warn/30 bg-warn-soft p-3 text-[13px] text-warn">
-        <TriangleAlert className="mt-0.5 size-4 shrink-0" />
-        <p>
-          This computer will use the accounts, keys and settings of the computers you join. Its own accounts are replaced. You'll sign in again with an account from the other computer.
-        </p>
+      <div className="flex items-center gap-2 rounded-[3px] border border-warn/30 bg-warn-soft px-3 py-2 text-[13px] text-warn">
+        <TriangleAlert className="size-4 shrink-0" />
+        <p>Joining replaces this computer's local accounts, keys, and settings.</p>
       </div>
       <label className="flex cursor-pointer items-start gap-2.5 text-[13px]">
         <input type="checkbox" checked={ok} onChange={(e) => setOk(e.target.checked)} className="mt-0.5 size-4 accent-[var(--color-accent)]" />
         <span>I understand, replace this computer's accounts</span>
       </label>
-      {join.isError ? <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(join.error)}</p> : null}
+      {join.isError ? <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(join.error)}</p> : null}
       <Button variant="primary" loading={join.isPending} disabled={!code.trim() || !ok} onClick={() => join.mutate()}>
         Join
       </Button>

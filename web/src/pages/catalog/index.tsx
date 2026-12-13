@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { ArrowRight, Boxes, ExternalLink, FilePlus, FileUp, Globe, Layers, Pencil, Server, Share2, Store, Trash2 } from "lucide-react";
+import { ArrowRight, Boxes, ExternalLink, FilePlus, FileUp, GitFork, Globe, Layers, Pencil, Search, Server, Share2, Store, Trash2, X } from "lucide-react";
 import { api, errorMessage } from "@/lib/api";
 import { useQuery } from "@tanstack/react-query";
 import { useCan } from "@/lib/auth";
@@ -9,7 +9,9 @@ import type { Recipe } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { Empty, PageHeader, Skeleton } from "@/components/ui/misc";
+import { SegmentedControl } from "@/components/ui/segmented";
 import { Tooltip } from "@/components/ui/tooltip";
 import { Select } from "@/components/ui/select";
 import { Confirm } from "@/components/ui/dialog";
@@ -18,6 +20,14 @@ import { ImportFlow } from "../shared/import-flow";
 import { InstallDialog, type RecipeRef } from "./install-dialog";
 import { RecipeEditor, useDeleteRecipe } from "./library";
 
+const KIND_OPTIONS = [
+  { value: "all", label: "All" },
+  { value: "runner", label: "Runners" },
+  { value: "service", label: "Services" },
+] as const;
+
+type KindFilter = (typeof KIND_OPTIONS)[number]["value"];
+
 export function CatalogPage() {
   const q = useQuery({ queryKey: ["recipes"], queryFn: async () => (await api.get<{ recipes: Recipe[] }>("/recipes")).recipes, staleTime: 60_000 });
   const installs = useInstalls().data ?? [];
@@ -25,14 +35,44 @@ export function CatalogPage() {
   const [target, setTarget] = useState<RecipeRef | null>(null);
   const [importing, setImporting] = useState(false);
   const [source, setSource] = useState("all");
-  const [editing, setEditing] = useState<{ id: string | null } | null>(null);
+  const [kind, setKind] = useState<KindFilter>("all");
+  const [search, setSearch] = useState("");
+  const [editing, setEditing] = useState<{ id: string | null; starterId?: string; starterCatalog?: string; suggestedId?: string } | null>(null);
   const del = useDeleteRecipe();
   const all = q.data ?? [];
   const sources = useMemo(() => [...new Set(all.map((r) => r.source))], [all]);
   const rank = (x: string) => (x === "library" ? 0 : x === "builtin" ? 1 : 2);
-  const shown = (source === "all" ? all : all.filter((r) => r.source === source)).slice().sort((a, b) => rank(a.source) - rank(b.source) || a.source.localeCompare(b.source) || a.name.localeCompare(b.name));
+  const shown = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    return all
+      .filter((r) => (source === "all" ? true : r.source === source))
+      .filter((r) => (kind === "all" ? true : r.kind === kind))
+      .filter((r) => {
+        if (!needle) return true;
+        return (
+          r.name.toLowerCase().includes(needle) ||
+          r.id.toLowerCase().includes(needle) ||
+          r.description.toLowerCase().includes(needle) ||
+          (r.tags ?? []).some((t) => t.toLowerCase().includes(needle))
+        );
+      })
+      .slice()
+      .sort((a, b) => rank(a.source) - rank(b.source) || a.source.localeCompare(b.source) || a.name.localeCompare(b.name));
+  }, [all, source, kind, search]);
   const mine = shown.filter((r) => r.source === "library");
   const rest = shown.filter((r) => r.source !== "library");
+  const hasFilters = search.trim() !== "" || kind !== "all" || source !== "all";
+
+  const forkId = (baseId: string) => {
+    const taken = new Set(all.map((x) => x.id));
+    const suffix = "-custom";
+    let candidate = `${baseId.slice(0, 64 - suffix.length)}${suffix}`;
+    for (let n = 2; taken.has(candidate); n++) {
+      const tail = `-custom-${n}`;
+      candidate = `${baseId.slice(0, 64 - tail.length)}${tail}`;
+    }
+    return candidate;
+  };
 
   const card = (r: Recipe) => {
     // Only count an install as "this" recipe when it came from the same kind of source.
@@ -88,11 +128,25 @@ export function CatalogPage() {
                 onConfirm={() => del.mutateAsync(r.id).catch(() => undefined)}
               />
             </div>
-          ) : r.homepage && safeHref(r.homepage) ? (
-            <a href={safeHref(r.homepage) ?? undefined} target="_blank" rel="noopener noreferrer" className="ml-auto inline-flex items-center gap-1 text-xs text-muted hover:text-fg">
-              Website <ExternalLink className="size-3" />
-            </a>
-          ) : null}
+          ) : (
+            <div className="ml-auto flex items-center gap-2">
+              {canManage ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`Fork and customize ${r.name}`}
+                  onClick={() => setEditing({ id: null, starterId: r.id, starterCatalog: r.catalog_url, suggestedId: forkId(r.id) })}
+                >
+                  <GitFork /> Fork
+                </Button>
+              ) : null}
+              {r.homepage && safeHref(r.homepage) ? (
+                <a href={safeHref(r.homepage) ?? undefined} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-muted hover:text-fg">
+                  Website <ExternalLink className="size-3" />
+                </a>
+              ) : null}
+            </div>
+          )}
         </div>
       </Card>
     );
@@ -116,13 +170,42 @@ export function CatalogPage() {
           ) : undefined
         }
       />
-      {sources.length > 1 ? (
-        <div className="mb-4 flex max-w-xs items-center gap-2">
-          <Select
-            value={source}
-            onChange={setSource}
-            options={[{ value: "all", label: "All sources" }, ...sources.map((x) => ({ value: x, label: x === "builtin" ? "Built in" : x === "library" ? "Your recipes" : x }))]}
-          />
+      {!q.isPending && !q.isError && all.length > 0 ? (
+        <div className="mb-5 flex flex-wrap items-center gap-2.5">
+          <div className="relative w-full max-w-xs">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-faint" />
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filter recipes…"
+              aria-label="Search recipes"
+              className="pr-8 pl-8"
+            />
+            {search ? (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => setSearch("")}
+                className="absolute top-1/2 right-2 -translate-y-1/2 rounded-[2px] p-0.5 text-muted hover:text-fg"
+              >
+                <X className="size-3.5" />
+              </button>
+            ) : null}
+          </div>
+          <SegmentedControl label="Filter by kind" value={kind} onChange={setKind} options={KIND_OPTIONS} />
+          {sources.length > 1 ? (
+            <div className="w-44">
+              <Select
+                aria-label="Filter by source"
+                value={source}
+                onChange={setSource}
+                options={[{ value: "all", label: "All sources" }, ...sources.map((x) => ({ value: x, label: x === "builtin" ? "Built in" : x === "library" ? "Your recipes" : x }))]}
+              />
+            </div>
+          ) : null}
+          <span className="font-mono text-xs text-muted tabular">
+            {shown.length} {shown.length === 1 ? "recipe" : "recipes"}
+          </span>
         </div>
       ) : null}
       {q.isPending ? (
@@ -130,9 +213,31 @@ export function CatalogPage() {
           {[0, 1, 2].map((k) => <Skeleton key={k} className="h-44" />)}
         </div>
       ) : q.isError ? (
-        <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] text-bad">{errorMessage(q.error)}</p>
-      ) : !shown.length ? (
+        <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] text-bad">{errorMessage(q.error)}</p>
+      ) : !all.length ? (
         <Card><Empty icon={<Store />} title="Nothing here yet">Use Import to add an engine from a code, file or link, or add a catalog in Settings.</Empty></Card>
+      ) : !shown.length ? (
+        <Empty
+          icon={<Search />}
+          title="No matching recipes"
+          action={
+            hasFilters ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setSearch("");
+                  setKind("all");
+                  setSource("all");
+                }}
+              >
+                Clear filters
+              </Button>
+            ) : undefined
+          }
+        >
+          Try a different search term or reset your filters.
+        </Empty>
       ) : (
         <div className="space-y-8">
           {mine.length ? (
@@ -157,7 +262,15 @@ export function CatalogPage() {
 
       <ImportFlow open={importing} onOpenChange={setImporting} />
 
-      <RecipeEditor open={!!editing} id={editing?.id ?? null} starters={all.filter((r) => r.source === "builtin")} onClose={() => setEditing(null)} />
+      <RecipeEditor
+        open={!!editing}
+        id={editing?.id ?? null}
+        starters={all.filter((r) => r.source !== "library")}
+        initialStarterId={editing?.starterId}
+        initialStarterCatalog={editing?.starterCatalog}
+        initialSuggestedId={editing?.suggestedId}
+        onClose={() => setEditing(null)}
+      />
     </>
   );
 }
