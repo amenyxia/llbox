@@ -89,7 +89,9 @@ func (a *API) createAccount(w http.ResponseWriter, r *http.Request, p *auth.Prin
 	a.applyPreset(r.Context(), acc.ID, in.Features)
 	httpx.SetOp(r, "accounts.create", acc.ID)
 	httpx.SetSummary(r, "created account "+acc.Username+" ("+acc.Role+")")
-	a.d.Events.Publish("account.created", toAccount(acc))
+	if a.d.Events != nil {
+		a.d.Events.Publish("account.created", toAccount(acc))
+	}
 	httpx.WriteJSON(w, http.StatusCreated, toAccount(acc))
 }
 
@@ -121,7 +123,9 @@ func (a *API) updateAccount(w http.ResponseWriter, r *http.Request, p *auth.Prin
 		return
 	}
 	httpx.SetSummary(r, summarizeAccountPatch(acc.Username, in.Role, in.Disabled))
-	a.d.Events.Publish("account.updated", toAccount(acc))
+	if a.d.Events != nil {
+		a.d.Events.Publish("account.updated", toAccount(acc))
+	}
 	httpx.WriteJSON(w, http.StatusOK, toAccount(acc))
 }
 
@@ -155,7 +159,9 @@ func (a *API) deleteAccount(w http.ResponseWriter, r *http.Request, p *auth.Prin
 		return
 	}
 	httpx.SetSummary(r, "deleted account "+id)
-	a.d.Events.Publish("account.deleted", map[string]string{"id": id})
+	if a.d.Events != nil {
+		a.d.Events.Publish("account.deleted", map[string]string{"id": id})
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -429,7 +435,9 @@ func (a *API) setKeyPrefix(w http.ResponseWriter, r *http.Request, _ *auth.Princ
 	}
 	pfx := a.d.Auth.KeyPrefix(r.Context())
 	httpx.SetSummary(r, "set API key prefix to "+pfx)
-	a.d.Events.Publish("settings.key_prefix", map[string]string{"prefix": pfx})
+	if a.d.Events != nil {
+		a.d.Events.Publish("settings.key_prefix", map[string]string{"prefix": pfx})
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]string{
 		"prefix":  pfx,
 		"default": auth.DefaultKeyPrefix,

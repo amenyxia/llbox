@@ -1,8 +1,11 @@
 package protocol
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -95,6 +98,114 @@ func TestInspectEmptyObjectSplice(t *testing.T) {
 	out, err := addIncludeUsage([]byte(`{}`), nil)
 	if err != nil || string(out) != `{"stream_options":{"include_usage":true}}` {
 		t.Fatalf("%s %v", out, err)
+	}
+}
+
+func TestInspectRequestMultipart(t *testing.T) {
+	buildBody := func(fields map[string]string, fileField, fileName string, fileData []byte) (string, []byte) {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		if fileField != "" {
+			fw, err := mw.CreateFormFile(fileField, fileName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := fw.Write(fileData); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for k, v := range fields {
+			if err := mw.WriteField(k, v); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := mw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return mw.FormDataContentType(), buf.Bytes()
+	}
+
+	audio := []byte{0x00, 0x01, 0xfe, 0xff, '\r', '\n', 'w', 'a', 'v'}
+	ct, body := buildBody(map[string]string{"model": "whisper-1", "stream": "true"}, "file", "a.wav", audio)
+	r, err := InspectRequest("/v1/audio/transcriptions", ct, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Protocol != OpenAI || r.Path != "/v1/audio/transcriptions" || r.Model != "whisper-1" || !r.Stream {
+		t.Fatalf("unexpected route: %+v", r)
+	}
+	if !bytes.Equal(r.Body, body) {
+		t.Fatal("multipart body was modified")
+	}
+
+	ctNoStream, bodyNoStream := buildBody(map[string]string{"model": "whisper-1"}, "file", "a.wav", audio)
+	r, err = InspectRequest("/v1/images/edits", ctNoStream, bodyNoStream)
+	if err != nil || r.Model != "whisper-1" || r.Stream || !bytes.Equal(r.Body, bodyNoStream) {
+		t.Fatalf("images/edits: r=%+v err=%v", r, err)
+	}
+
+	for _, tc := range []struct {
+		name, path, ct string
+		body           []byte
+	}{
+		{"missing model", "/v1/audio/transcriptions", func() string { c, _ := buildBody(nil, "file", "a.wav", audio); return c }(), func() []byte { _, b := buildBody(nil, "file", "a.wav", audio); return b }()},
+		{"empty model", "/v1/audio/transcriptions", func() string { c, _ := buildBody(map[string]string{"model": "  "}, "", "", nil); return c }(), func() []byte { _, b := buildBody(map[string]string{"model": "  "}, "", "", nil); return b }()},
+		{"bad stream", "/v1/audio/transcriptions", func() string {
+			c, _ := buildBody(map[string]string{"model": "m", "stream": "yes"}, "", "", nil)
+			return c
+		}(), func() []byte { _, b := buildBody(map[string]string{"model": "m", "stream": "yes"}, "", "", nil); return b }()},
+		{"missing boundary", "/v1/audio/transcriptions", "multipart/form-data", body},
+		{"anthropic multipart rejected", "/anthropic/v1/messages", ct, body},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := InspectRequest(tc.path, tc.ct, tc.body)
+			var pe *Error
+			if !errors.As(err, &pe) || pe.Status != 400 || pe.Type != "invalid_request_error" {
+				t.Fatalf("want 400 *Error, got %v", err)
+			}
+		})
+	}
+}
+
+func TestSetModelForMultipart(t *testing.T) {
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, err := mw.CreateFormFile("file", "clip.wav")
+	if err != nil {
+		t.Fatal(err)
+	}
+	audio := []byte{0x00, 0x02, 0xff, '\r', '\n', 'd', 'a', 't', 'a'}
+	fw.Write(audio)
+	mw.WriteField("model", "node1:whisper")
+	mw.WriteField("language", "en")
+	mw.Close()
+
+	ct := mw.FormDataContentType()
+	out, ok := SetModelFor(ct, buf.Bytes(), "whisper")
+	if !ok {
+		t.Fatal("SetModelFor failed")
+	}
+	r, err := InspectRequest("/v1/audio/transcriptions", ct, out)
+	if err != nil || r.Model != "whisper" {
+		t.Fatalf("rewritten inspect: r=%+v err=%v", r, err)
+	}
+	// Verify file bytes and language field were preserved intact.
+	req := httptest.NewRequest(http.MethodPost, "/v1/audio/transcriptions", bytes.NewReader(out))
+	req.Header.Set("Content-Type", ct)
+	if err := req.ParseMultipartForm(1 << 20); err != nil {
+		t.Fatal(err)
+	}
+	if req.FormValue("model") != "whisper" || req.FormValue("language") != "en" {
+		t.Fatalf("fields: model=%q language=%q", req.FormValue("model"), req.FormValue("language"))
+	}
+	f, _, err := req.FormFile("file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gotAudio, _ := io.ReadAll(f)
+	if !bytes.Equal(gotAudio, audio) {
+		t.Fatalf("audio modified: got %x want %x", gotAudio, audio)
 	}
 }
 

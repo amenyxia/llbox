@@ -777,6 +777,7 @@ func (m *Mesh) forgetMesh(ctx context.Context) {
 		"DELETE FROM mesh_counter_origins",
 		"DELETE FROM request_rollups",
 		"DELETE FROM mesh_pairing",
+		"DELETE FROM mesh_replaced",
 	} {
 		if _, err := m.db.ExecContext(ctx, q); err != nil {
 			m.log.Warn("mesh: leaving the mesh", "err", err)

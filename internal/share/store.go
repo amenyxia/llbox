@@ -346,11 +346,46 @@ func (s *Store) Revoke(ctx context.Context, id, by string, any bool) error {
 // Prune deletes shares that ended more than PruneAfter ago.
 func (s *Store) Prune(ctx context.Context) (int64, error) {
 	cutoff := s.now().Add(-PruneAfter).UnixMilli()
-	res, err := s.db.ExecContext(ctx, `DELETE FROM shares WHERE expires_at < ? OR revoked_at < ?`, cutoff, cutoff)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM shares WHERE expires_at < ? OR revoked_at < ?`, cutoff, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM shares WHERE expires_at < ? OR revoked_at < ?`, cutoff, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	for _, id := range ids {
+		s.changed(id)
+	}
+	return n, nil
 }
 
 // All returns every record (blobs included), for mesh replication.
@@ -380,6 +415,16 @@ func (s *Store) Upsert(ctx context.Context, r Record) (bool, error) {
 	}
 	if sum := sha256.Sum256(r.Blob); hex.EncodeToString(sum[:]) != r.SHA256 {
 		return false, errors.New("share record: sha256 does not match blob")
+	}
+	// Do not re-insert shares that are already past the prune cutoff.
+	cutoff := s.now().Add(-PruneAfter).UnixMilli()
+	if r.ExpiresAt < cutoff || (r.RevokedAt != nil && *r.RevokedAt < cutoff) {
+		var exists int
+		if err := s.db.QueryRowContext(ctx, `SELECT 1 FROM shares WHERE id = ?`, r.ID).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		} else if err != nil {
+			return false, err
+		}
 	}
 	res, err := s.db.ExecContext(ctx, `INSERT INTO shares(`+cols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET token_hash=excluded.token_hash, kind=excluded.kind, title=excluded.title,

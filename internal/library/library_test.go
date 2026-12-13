@@ -178,20 +178,28 @@ func TestINILibrary(t *testing.T) {
 		t.Fatalf("list: %+v", l)
 	}
 	for name, c := range map[string]struct{ name, text string }{
-		"no sections":  {"a", "ctx-size = 4\n"},
-		"empty":        {"a", ""},
-		"bad name":     {"../etc", iniText},
-		"slash":        {"a/b", iniText},
-		"leading dot":  {".hidden", iniText},
-		"trailing sp":  {"a ", iniText},
-		"too big":      {"a", iniText + "# " + strings.Repeat("x", MaxFileBytes)},
-		"binary":       {"a", "[m]\nmodel = \x00\n"},
-		"long name":    {strings.Repeat("a", 81), iniText},
-		"only star":    {"a", "[*]\nctx-size = 1\n"},
-		"bad model id": {"a", "[not a valid id!]\nmodel = x\n"},
+		"no sections":     {"a", "ctx-size = 4\n"},
+		"empty":           {"a", ""},
+		"bad name":        {"../etc", iniText},
+		"slash":           {"a/b", iniText},
+		"leading dot":     {".hidden", iniText},
+		"trailing sp":     {"a ", iniText},
+		"reserved active": {"active", iniText},
+		"reserved ACTIVE": {"ACTIVE", iniText},
+		"reserved deact":  {"Deactivate", iniText},
+		"too big":         {"a", iniText + "# " + strings.Repeat("x", MaxFileBytes)},
+		"binary":          {"a", "[m]\nmodel = \x00\n"},
+		"long name":       {strings.Repeat("a", 81), iniText},
+		"only star":       {"a", "[*]\nctx-size = 1\n"},
+		"bad model id":    {"a", "[not a valid id!]\nmodel = x\n"},
 	} {
 		if _, err := s.PutINI(ctx, c.name, c.text, "", "a", false); !isInvalid(err) {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for _, reserved := range []string{"active", "Active", "ACTIVE", "deactivate", "Deactivate", "DEACTIVATE"} {
+		if ValidName(reserved) {
+			t.Errorf("ValidName(%q) = true, want false", reserved)
 		}
 	}
 	if err := s.DeleteINI(ctx, "home models"); err != nil {

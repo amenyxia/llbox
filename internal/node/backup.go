@@ -20,11 +20,13 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/amenyxia/llbox/internal/api"
+	"github.com/amenyxia/llbox/internal/auth"
 	"github.com/amenyxia/llbox/internal/config"
 	"github.com/amenyxia/llbox/internal/installer"
 	"github.com/amenyxia/llbox/internal/mesh"
 	"github.com/amenyxia/llbox/internal/models"
 	"github.com/amenyxia/llbox/internal/panel"
+	"github.com/amenyxia/llbox/internal/params"
 	"github.com/amenyxia/llbox/internal/recipe"
 	"github.com/amenyxia/llbox/internal/tasks"
 )
@@ -101,8 +103,10 @@ type bundleInstall struct {
 	Library       string   `json:"library,omitempty"`
 }
 
+const activeINIPrefix = "active_ini:"
+
 // backedUpSettings are the node-local settings (not secrets) a bundle keeps.
-var backedUpSettings = []string{schedPolicyKey}
+var backedUpSettings = []string{schedPolicyKey, "key_prefix"}
 
 // buildBundle packs this node's configuration. It returns the document and
 // its gzip.
@@ -190,6 +194,26 @@ func (n *Node) buildBundle(ctx context.Context, at time.Time) (*bundleDoc, []byt
 	for _, k := range backedUpSettings {
 		if v, _ := n.db.Setting(ctx, k); v != "" {
 			d.Settings[k] = v
+		}
+	}
+	for _, pfx := range []string{activeINIPrefix, paramSchemaPrefix} {
+		rows, err := n.db.QueryContext(ctx, `SELECT key, value FROM settings WHERE substr(key, 1, ?) = ? ORDER BY key`, len(pfx), pfx)
+		if err != nil {
+			return nil, nil, err
+		}
+		for rows.Next() {
+			var k, v string
+			if err := rows.Scan(&k, &v); err != nil {
+				rows.Close()
+				return nil, nil, err
+			}
+			if len(k) > len(pfx) && v != "" {
+				d.Settings[k] = v
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, nil, err
 		}
 	}
 	for _, in := range d.Installs {
@@ -632,6 +656,53 @@ func (n *Node) restoreBackup(ctx context.Context, b *mesh.Backup, info *mesh.Rep
 		} else {
 			rep.Restored = append(rep.Restored, "the loading rules and groups")
 		}
+	}
+	if pfx := d.Settings["key_prefix"]; pfx != "" && auth.ValidateKeyPrefix(pfx) == nil && n.auth != nil {
+		if cur, _ := n.db.Setting(ctx, "key_prefix"); cur == "" {
+			if err := n.auth.SetKeyPrefix(ctx, pfx); err == nil {
+				rep.Restored = append(rep.Restored, "the API key prefix")
+			}
+		}
+	}
+	settingKeys := make([]string, 0, len(d.Settings))
+	for k := range d.Settings {
+		settingKeys = append(settingKeys, k)
+	}
+	sort.Strings(settingKeys)
+	inis, schemas := 0, 0
+	for _, k := range settingKeys {
+		v := d.Settings[k]
+		if v == "" {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(k, activeINIPrefix):
+			installID := strings.TrimPrefix(k, activeINIPrefix)
+			if installID != "" && n.library != nil && n.library.SetActiveINI(ctx, installID, v) == nil {
+				inis++
+			}
+		case strings.HasPrefix(k, paramSchemaPrefix):
+			installID := strings.TrimPrefix(k, paramSchemaPrefix)
+			if installID == "" {
+				continue
+			}
+			var overrides []params.CustomParam
+			if err := json.Unmarshal([]byte(v), &overrides); err != nil {
+				rep.Skipped = append(rep.Skipped, fmt.Sprintf("the custom parameter schema for %q (invalid data)", installID))
+				continue
+			}
+			if err := n.SetCustomParams(ctx, installID, overrides); err != nil {
+				rep.Skipped = append(rep.Skipped, fmt.Sprintf("the custom parameter schema for %q (%v)", installID, err))
+				continue
+			}
+			schemas++
+		}
+	}
+	if inis > 0 {
+		rep.Restored = append(rep.Restored, plural(inis, "chosen library preset", "chosen library presets"))
+	}
+	if schemas > 0 {
+		rep.Restored = append(rep.Restored, plural(schemas, "custom parameter schema", "custom parameter schemas"))
 	}
 
 	// A few settings from config.yaml. Never where this computer listens, who

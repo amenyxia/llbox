@@ -76,6 +76,7 @@ type Deps struct {
 	ModelMemoryStatus   func(ctx context.Context) (enabled bool, count int)
 	SetModelMemoryCache func(ctx context.Context, enabled bool) error
 	ClearModelMemory    func(ctx context.Context) error
+	DeleteModelMemory   func(ctx context.Context, modelID string) error
 	// Params returns an install's parameter catalog (nil when its recipe
 	// has none).
 	Params          func(ctx context.Context, installID string) (*params.Catalog, error)

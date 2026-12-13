@@ -289,6 +289,8 @@ func (m *Mesh) serveBackup(w http.ResponseWriter, r *http.Request, c *Caller) {
 		return
 	}
 	if c.Role == RoleWorker {
+		cutoff := m.now().Add(-replaceWindow).UnixMilli()
+		_, _ = m.db.ExecContext(ctx, "DELETE FROM mesh_replaced WHERE at < ?", cutoff)
 		var at int64
 		err := m.db.QueryRowContext(ctx, "SELECT at FROM mesh_replaced WHERE new_id = ? AND old_id = ?", c.Node, id).Scan(&at)
 		if err != nil || m.now().UnixMilli()-at > replaceWindow.Milliseconds() {
@@ -395,6 +397,9 @@ func (m *Mesh) takeOver(ctx context.Context, oldID, newID string, role string) (
 		return nil, errors.New("the code doesn't match the role of the computer it replaces")
 	}
 	if err := m.Remove(ctx, oldID); err != nil {
+		return nil, err
+	}
+	if _, err := m.db.ExecContext(ctx, "DELETE FROM mesh_replaced WHERE at < ?", m.now().Add(-replaceWindow).UnixMilli()); err != nil {
 		return nil, err
 	}
 	if _, err := m.db.ExecContext(ctx, "INSERT OR REPLACE INTO mesh_replaced (new_id, old_id, at) VALUES (?,?,?)", newID, oldID, m.now().UnixMilli()); err != nil {

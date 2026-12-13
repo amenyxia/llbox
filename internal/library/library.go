@@ -283,7 +283,16 @@ var (
 )
 
 // ValidName reports whether name is usable as an .ini file's name.
-func ValidName(name string) bool { return nameRe.MatchString(name) && name == strings.TrimSpace(name) }
+func ValidName(name string) bool {
+	if !nameRe.MatchString(name) || name != strings.TrimSpace(name) {
+		return false
+	}
+	// Reserved so an .ini name can never shadow /api/v2/library/ini/active or /deactivate.
+	if strings.EqualFold(name, "active") || strings.EqualFold(name, "deactivate") {
+		return false
+	}
+	return true
+}
 
 // extractINIRunner reads an optional "# llbox-runner: <id>" or "; llbox-runner: <id>"
 // directive from the leading header of an .ini file (first 15 lines, before the

@@ -3,16 +3,19 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/amenyxia/llbox/internal/auth"
 	"github.com/amenyxia/llbox/internal/events"
 	"github.com/amenyxia/llbox/internal/files"
 	"github.com/amenyxia/llbox/internal/store"
@@ -263,7 +266,7 @@ func TestFileTraversalRejected(t *testing.T) {
 		r := uploadMultipart(t, owner, p, struct{ field, name, data string }{"file", "ok.txt", "x"})
 		owner.expect(r, 400, "invalid")
 	}
-	for _, name := range []string{"../etc/passwd", "../secret.txt", "sub/../../secret.txt", `..\secret.txt`, "..", "."} {
+	for _, name := range []string{"../etc/passwd", "../secret.txt", "sub/../../secret.txt", `..\secret.txt`, "..", ".", ".env", ".hidden", "sub/.gitignore"} {
 		r := uploadMultipart(t, owner, "", struct{ field, name, data string }{"file", name, "x"})
 		owner.expect(r, 400, "invalid")
 	}
@@ -279,6 +282,10 @@ func TestFileTraversalRejected(t *testing.T) {
 		t.Fatalf("outside file altered: %q, err=%v", got, err)
 	}
 }
+
+type silentMesh struct{ fakeMesh }
+
+func (*silentMesh) Forward(http.ResponseWriter, *http.Request, string, string, *auth.Principal) {}
 
 func TestFilePull(t *testing.T) {
 	// Without Mesh/Tasks, /pull returns 503.
@@ -391,5 +398,58 @@ func TestFilePull(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(localDir, "qwen", "missing.gguf")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("dest should not exist after failed pull, err=%v", err)
+	}
+
+	// Forwarded requests cannot initiate another pull (prevents A->B->C relay).
+	fwdAPI := New(Deps{Auth: h.auth, Events: h.events, Files: localFiles, Tasks: tm, Mesh: fm})
+	fwdReq := httptest.NewRequest(http.MethodPost, "/api/v2/files/pull", strings.NewReader(`{"peer_id":"n2","path":"qwen/q4.gguf"}`))
+	fwdRec := httptest.NewRecorder()
+	fwdAPI.ServeAs(fwdRec, fwdReq, &auth.Principal{
+		Kind: "account", AccountID: "acc_1", Username: "alice",
+		Caps: auth.NewCapSet(auth.FilesManage),
+	})
+	if fwdRec.Code != http.StatusBadRequest {
+		t.Fatalf("forwarded pull status = %d, want 400: %s", fwdRec.Code, fwdRec.Body.String())
+	}
+
+	// If Mesh.Forward returns without writing headers, the task fails and never
+	// overwrites an existing destination file with 0 bytes.
+	existing := []byte("keep-existing-weights")
+	if err := os.WriteFile(filepath.Join(localDir, "pulled", "model.gguf"), existing, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	silentAPI := New(Deps{Auth: h.auth, Events: h.events, Files: localFiles, Tasks: tm, Mesh: &silentMesh{}})
+	silentSrv := httptest.NewServer(silentAPI)
+	t.Cleanup(silentSrv.Close)
+	_, keySecret := owner.mintKey("puller", string(auth.FilesManage))
+	silentReq, _ := http.NewRequest(http.MethodPost, silentSrv.URL+"/api/v2/files/pull", strings.NewReader(`{"peer_id":"n2","path":"qwen/q4.gguf","dest":"pulled/model.gguf"}`))
+	silentReq.Header.Set("Authorization", "Bearer "+keySecret)
+	silentReq.Header.Set("Content-Type", "application/json")
+	silentResp, err := silentSrv.Client().Do(silentReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyBytes, _ := io.ReadAll(silentResp.Body)
+	silentResp.Body.Close()
+	if silentResp.StatusCode != http.StatusAccepted {
+		t.Fatalf("silent pull start = %d: %s", silentResp.StatusCode, bodyBytes)
+	}
+	var silentOut struct {
+		Task tasks.Task `json:"task"`
+	}
+	if err := json.Unmarshal(bodyBytes, &silentOut); err != nil {
+		t.Fatal(err)
+	}
+	tm.Wait(silentOut.Task.ID)
+	silentTask, err := tm.Get(ctx, silentOut.Task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if silentTask.Status != tasks.StatusFailed {
+		t.Fatalf("silent pull status = %s, want failed", silentTask.Status)
+	}
+	gotExisting, err := os.ReadFile(filepath.Join(localDir, "pulled", "model.gguf"))
+	if err != nil || !bytes.Equal(gotExisting, existing) {
+		t.Fatalf("existing dest overwritten: %q, err=%v", gotExisting, err)
 	}
 }

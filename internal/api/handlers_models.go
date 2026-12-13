@@ -249,11 +249,15 @@ func (a *API) updateModel(w http.ResponseWriter, r *http.Request, _ *auth.Princi
 }
 
 func (a *API) deleteModel(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
-	if err := a.d.Models.Delete(r.Context(), r.PathValue("id")); err != nil {
+	id := r.PathValue("id")
+	if err := a.d.Models.Delete(r.Context(), id); err != nil {
 		a.writeModelsErr(w, err)
 		return
 	}
-	httpx.SetSummary(r, "deleted model "+r.PathValue("id"))
+	if a.d.DeleteModelMemory != nil {
+		_ = a.d.DeleteModelMemory(r.Context(), id)
+	}
+	httpx.SetSummary(r, "deleted model "+id)
 	w.WriteHeader(http.StatusNoContent)
 }
 

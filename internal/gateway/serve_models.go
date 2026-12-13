@@ -84,7 +84,7 @@ func (g *Gateway) serveModel(w http.ResponseWriter, r *http.Request, proto strin
 		protocol.WriteError(w, proto, http.StatusBadRequest, "invalid_request_error", "failed to read request body", 0)
 		return
 	}
-	route, err := protocol.Inspect(r.URL.Path, body)
+	route, err := protocol.InspectRequest(r.URL.Path, r.Header.Get("Content-Type"), body)
 	if err != nil {
 		var pe *protocol.Error
 		if errors.As(err, &pe) {
@@ -114,19 +114,26 @@ func (g *Gateway) serveModel(w http.ResponseWriter, r *http.Request, proto strin
 		pin, plain = dir.Parse(route.Model)
 	}
 	forwardBody := body
+	ct := r.Header.Get("Content-Type")
+	rewriteModel := func(target string) bool {
+		var rewritten bool
+		if route.Body, rewritten = protocol.SetModelFor(ct, route.Body, target); !rewritten {
+			protocol.WriteError(w, proto, http.StatusBadRequest, "invalid_request_error", "could not read the model in the request", 0)
+			return false
+		}
+		forwardBody, _ = protocol.SetModelFor(ct, body, target)
+		route.Model = target
+		return true
+	}
 	if pin != nil {
 		if p.Grants == nil || !p.Grants.CanChooseComputer() || !g.allowed(p, dir, pin.Computer, plain, proto) {
 			notFound()
 			return
 		}
 		// The engine, and the computer behind it, know the plain name.
-		var rewritten bool
-		if route.Body, rewritten = protocol.SetModel(route.Body, plain); !rewritten {
-			protocol.WriteError(w, proto, http.StatusBadRequest, "invalid_request_error", "could not read the model in the request", 0)
+		if !rewriteModel(plain) {
 			return
 		}
-		forwardBody, _ = protocol.SetModel(body, plain)
-		route.Model = plain
 	}
 	// "name:cheap" / "name:fast" on a plain name: the engine and the other
 	// computers are sent the plain name. Without the costs feature the suffix
@@ -134,13 +141,10 @@ func (g *Gateway) serveModel(w http.ResponseWriter, r *http.Request, proto strin
 	choice := ""
 	if pin == nil && !fwd {
 		if name, ch := SplitChoice(route.Model); ch != "" && !g.servedAs(ctx, route.Model) {
-			var rewritten bool
-			if route.Body, rewritten = protocol.SetModel(route.Body, name); !rewritten {
-				protocol.WriteError(w, proto, http.StatusBadRequest, "invalid_request_error", "could not read the model in the request", 0)
+			if !rewriteModel(name) {
 				return
 			}
-			forwardBody, _ = protocol.SetModel(body, name)
-			plain, route.Model = name, name
+			plain = name
 			if g.costsOn(ctx) {
 				choice = ch
 			}
@@ -318,7 +322,7 @@ func (g *Gateway) admit(w http.ResponseWriter, r *http.Request, proto, keyID, ta
 		return nil, true // the member counted and limited this request; (*Admission).Done on nil is a no-op
 	}
 	if g.d.Meter == nil {
-		return &usage.Admission{}, true
+		return nil, true
 	}
 	adm, err := g.d.Meter.Admit(r.Context(), keyID, target)
 	if err != nil {

@@ -28,6 +28,7 @@ type HandoffEntry struct {
 	Port      int          `json:"port"`
 	PID       int          `json:"pid"`
 	Started   time.Time    `json:"started"`
+	LogPath   string       `json:"log_path,omitempty"`
 	Req       StartRequest `json:"req"`
 }
 
@@ -74,6 +75,7 @@ func (m *Manager) SaveHandoff(path string) error {
 			Port:      x.Port,
 			PID:       x.PID,
 			Started:   x.Started,
+			LogPath:   x.logPath,
 			Req:       cloneStartRequest(x.req),
 		})
 	}
@@ -221,6 +223,11 @@ func (m *Manager) AdoptHandoff(ctx context.Context, path string) (int, error) {
 			req.Model = cloneModel(entry.Model)
 		}
 
+		logPath := entry.LogPath
+		if logPath == "" && m.logDir != "" {
+			logPath = filepath.Join(m.logDir, sanitize(entry.ID)+".log")
+		}
+
 		m.mu.Lock()
 		if cur, exists := m.instances[entry.ID]; exists && (cur.State == StateStarting || cur.State == StateReady || cur.State == StateStopping) {
 			m.mu.Unlock()
@@ -237,6 +244,7 @@ func (m *Manager) AdoptHandoff(ctx context.Context, path string) (int, error) {
 			Started:   entry.Started,
 			Ready:     time.Now(),
 			proc:      nil,
+			logPath:   logPath,
 			recipe:    r,
 			env:       env,
 			req:       req,

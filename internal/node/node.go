@@ -402,6 +402,7 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 		ModelMemoryStatus:   n.ModelMemoryStatus,
 		SetModelMemoryCache: n.SetModelMemoryCacheEnabled,
 		ClearModelMemory:    n.ClearModelMemory,
+		DeleteModelMemory:   n.DeleteModelMemory,
 		Exposure:           n.exposure,
 		Hotswap:            n.Hotswap,
 		Self:               func() []string { return []string{n.mesh.Name(), n.mesh.ID.ID} },
@@ -503,8 +504,14 @@ func (n *Node) llboxHandler(ip *httpx.ClientIP) http.Handler {
 	}
 	// Forwarded gateway traffic carries the mounted app's own headers;
 	// the admin UI's CSP would break it on the forwarding node.
-	isMeshGateway := func(r *http.Request) bool { return strings.HasPrefix(r.URL.Path, "/mesh/gateway/") }
-	isMesh := func(r *http.Request) bool { return strings.HasPrefix(r.URL.Path, "/mesh/") }
+	isMeshGateway := func(r *http.Request) bool {
+		p := path.Clean("/" + r.URL.Path)
+		return p == "/mesh/gateway" || strings.HasPrefix(p, "/mesh/gateway/")
+	}
+	isMesh := func(r *http.Request) bool {
+		p := path.Clean("/" + r.URL.Path)
+		return p == "/mesh" || strings.HasPrefix(p, "/mesh/")
+	}
 	return httpx.Chain(mux,
 		httpx.WithRequestInfo(ip, "llbox"),
 		httpx.WithHistory(noiseFilter{n.history}, skipHistory),

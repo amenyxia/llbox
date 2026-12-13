@@ -49,13 +49,7 @@ func writeCheck(w http.ResponseWriter, probs []problem.Problem, ids []string) {
 	if probs == nil {
 		probs = []problem.Problem{}
 	}
-	ok := true
-	for _, p := range probs {
-		if p.Severity == problem.Error {
-			ok = false
-		}
-	}
-	httpx.WriteJSON(w, http.StatusOK, checkResult{OK: ok, Problems: probs, Models: ids})
+	httpx.WriteJSON(w, http.StatusOK, checkResult{OK: !hasError(probs), Problems: probs, Models: ids})
 }
 
 func (a *API) readCheck(w http.ResponseWriter, r *http.Request) (checkInput, bool) {

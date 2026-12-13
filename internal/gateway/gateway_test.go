@@ -1,10 +1,12 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -487,5 +489,142 @@ func TestDrain(t *testing.T) {
 	f.drain(context.Background(), "b", 20*time.Millisecond)
 	if time.Since(start) > time.Second {
 		t.Fatal("drain ignored its limit")
+	}
+}
+
+func TestMeterNilNoPanic(t *testing.T) {
+	e := newEnv(t)
+	k := e.key(auth.Grants{Models: []string{"*"}})
+	gw := New(Deps{
+		Auth:    e.auth,
+		Runtime: e.rt,
+		Meter:   nil,
+		Config:  e.gw.d.Config,
+		Source:  e.gw.d.Source,
+	})
+	srv := httptest.NewServer(httpx.Chain(gw, httpx.WithRequestInfo(httpx.NewClientIP(nil), "gateway")))
+	t.Cleanup(srv.Close)
+
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/chat/completions", strings.NewReader(`{"model":"Qwen-9B","messages":[]}`))
+	req.Header.Set("Authorization", "Bearer "+k)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || !strings.Contains(string(body), `"path":"/v1/chat/completions"`) {
+		t.Fatalf("meter nil request: %d %s", res.StatusCode, body)
+	}
+	e.upstream()
+}
+
+func TestMultipartModelRoutes(t *testing.T) {
+	e := newEnv(t)
+	k := e.key(auth.Grants{Models: []string{"Qwen-*"}})
+	audio := []byte{0x00, 0x01, 0xff, '\r', '\n', 'R', 'I', 'F', 'F'}
+
+	makeMultipart := func(model string) (string, []byte) {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		fw, err := mw.CreateFormFile("file", "audio.wav")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fw.Write(audio); err != nil {
+			t.Fatal(err)
+		}
+		if model != "" {
+			if err := mw.WriteField("model", model); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := mw.WriteField("language", "en"); err != nil {
+			t.Fatal(err)
+		}
+		if err := mw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return mw.FormDataContentType(), buf.Bytes()
+	}
+
+	// Valid multipart request routes to upstream with exact original bytes intact.
+	ct, rawBody := makeMultipart("Qwen-9B")
+	req, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/v1/audio/transcriptions", bytes.NewReader(rawBody))
+	req.Header.Set("Authorization", "Bearer "+k)
+	req.Header.Set("Content-Type", ct)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resBody, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("multipart transcription: %d %s", res.StatusCode, resBody)
+	}
+	up := e.upstream()
+	upBody, _ := io.ReadAll(up.Body)
+	if up.URL.Path != "/v1/audio/transcriptions" {
+		t.Fatalf("upstream path = %q", up.URL.Path)
+	}
+	if up.Header.Get("Content-Type") != ct {
+		t.Fatalf("upstream content-type = %q, want %q", up.Header.Get("Content-Type"), ct)
+	}
+	if !bytes.Equal(upBody, rawBody) {
+		t.Fatalf("multipart body altered upstream: got %d bytes, want %d bytes", len(upBody), len(rawBody))
+	}
+
+	// Choice suffix rewrite works cleanly on multipart requests too.
+	ctChoice, choiceBody := makeMultipart("Qwen-9B:cheap")
+	reqChoice, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/v1/audio/transcriptions", bytes.NewReader(choiceBody))
+	reqChoice.Header.Set("Authorization", "Bearer "+k)
+	reqChoice.Header.Set("Content-Type", ctChoice)
+	resChoice, err := http.DefaultClient.Do(reqChoice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resChoice.Body.Close()
+	if resChoice.StatusCode != http.StatusOK {
+		t.Fatalf("multipart choice: %d", resChoice.StatusCode)
+	}
+	upChoice := e.upstream()
+	if err := upChoice.ParseMultipartForm(1 << 20); err != nil {
+		t.Fatal(err)
+	}
+	if upChoice.FormValue("model") != "Qwen-9B" {
+		t.Fatalf("rewritten model = %q", upChoice.FormValue("model"))
+	}
+
+	// Missing model field returns 400 invalid_request_error.
+	ctMissing, missingBody := makeMultipart("")
+	reqMissing, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/v1/audio/transcriptions", bytes.NewReader(missingBody))
+	reqMissing.Header.Set("Authorization", "Bearer "+k)
+	reqMissing.Header.Set("Content-Type", ctMissing)
+	resMissing, err := http.DefaultClient.Do(reqMissing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missingResp, _ := io.ReadAll(resMissing.Body)
+	resMissing.Body.Close()
+	if resMissing.StatusCode != http.StatusBadRequest || !strings.Contains(string(missingResp), "invalid_request_error") {
+		t.Fatalf("missing model: %d %s", resMissing.StatusCode, missingResp)
+	}
+}
+
+func TestGateLogoutBodyLimit(t *testing.T) {
+	e := newEnv(t)
+	oversized := "mount=" + strings.Repeat("a", 5<<10)
+	req, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/_llbox/gate/logout", strings.NewReader(oversized))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized logout: %d %s", res.StatusCode, body)
 	}
 }

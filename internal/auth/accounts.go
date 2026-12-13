@@ -261,6 +261,14 @@ func (s *Service) DeleteAccount(ctx context.Context, id string) error {
 		keyIDs = append(keyIDs, k)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, k := range keyIDs {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM key_limits WHERE key_id = ?`, k); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM accounts WHERE id = ?`, id); err != nil {
 		return err
 	}
@@ -268,6 +276,7 @@ func (s *Service) DeleteAccount(ctx context.Context, id string) error {
 		return err
 	}
 	for _, k := range keyIDs {
+		s.changed("key_limits", k)
 		s.changed("key", k)
 	}
 	s.changed("account", id)

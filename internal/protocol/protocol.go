@@ -7,7 +7,11 @@ package protocol
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"strconv"
 	"strings"
@@ -50,13 +54,21 @@ func badRequest(msg string) *Error {
 	return &Error{Status: http.StatusBadRequest, Type: "invalid_request_error", Message: msg}
 }
 
-// Inspect parses an inference request. reqPath is the gateway path
+// Inspect parses a JSON inference request. See InspectRequest for requests
+// that may carry a Content-Type such as multipart/form-data.
+func Inspect(reqPath string, body []byte) (*Route, error) {
+	return InspectRequest(reqPath, "", body)
+}
+
+// InspectRequest parses an inference request. reqPath is the gateway path
 // (/v1/... for openai, /anthropic/v1/... for anthropic). Why it rewrites at
 // all: OpenAI streams only carry token usage when the client asks for it, and
 // metering needs it, so for streaming chat/completions we add
-// stream_options.include_usage when the client did not say. Every other body
-// is passed through byte-for-byte.
-func Inspect(reqPath string, body []byte) (*Route, error) {
+// stream_options.include_usage when the client did not say. For OpenAI
+// multipart/form-data routes (such as /v1/audio/transcriptions), it parses a
+// copy of body to extract "model" and optional "stream" while leaving body
+// unchanged. Every other body is passed through byte-for-byte.
+func InspectRequest(reqPath, contentType string, body []byte) (*Route, error) {
 	r := &Route{Body: body}
 	switch {
 	case reqPath == anthropicPrefix+"/v1" || strings.HasPrefix(reqPath, anthropicPrefix+"/v1/"):
@@ -75,6 +87,13 @@ func Inspect(reqPath string, body []byte) (*Route, error) {
 		}
 	default:
 		return nil, &Error{Status: http.StatusNotFound, Type: "not_found_error", Message: "unknown path " + reqPath}
+	}
+
+	if r.Protocol == OpenAI && isMultipartContentType(contentType) {
+		if err := inspectMultipart(r, contentType, body); err != nil {
+			return nil, err
+		}
+		return r, nil
 	}
 
 	var req struct {
@@ -117,6 +136,125 @@ func Inspect(reqPath string, body []byte) (*Route, error) {
 		}
 	}
 	return r, nil
+}
+
+func isMultipartContentType(ct string) bool {
+	ct = strings.TrimSpace(ct)
+	const prefix = "multipart/form-data"
+	if len(ct) < len(prefix) || !strings.EqualFold(ct[:len(prefix)], prefix) {
+		return false
+	}
+	if len(ct) == len(prefix) {
+		return true
+	}
+	next := ct[len(prefix)]
+	return next == ';' || next == ' ' || next == '\t'
+}
+
+func inspectMultipart(r *Route, contentType string, body []byte) error {
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err != nil || mediaType != "multipart/form-data" {
+		return badRequest("invalid multipart Content-Type")
+	}
+	boundary := params["boundary"]
+	if boundary == "" {
+		return badRequest("missing multipart boundary")
+	}
+	mr := multipart.NewReader(bytes.NewReader(body), boundary)
+	for {
+		part, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return badRequest("invalid multipart body: " + err.Error())
+		}
+		name := part.FormName()
+		if name != "model" && name != "stream" {
+			_ = part.Close()
+			continue
+		}
+		valBytes, err := io.ReadAll(io.LimitReader(part, 1<<16))
+		_ = part.Close()
+		if err != nil {
+			return badRequest("invalid multipart field " + name)
+		}
+		val := strings.TrimSpace(string(valBytes))
+		switch name {
+		case "model":
+			r.Model = val
+		case "stream":
+			if val != "" {
+				b, err := strconv.ParseBool(val)
+				if err != nil {
+					return badRequest("\"stream\" must be a boolean")
+				}
+				r.Stream = b
+			}
+		}
+	}
+	if r.Model == "" {
+		return badRequest("missing required field \"model\"")
+	}
+	return nil
+}
+
+// SetModelFor rewrites the request's model field for JSON or multipart/form-data
+// bodies. For JSON, it delegates to SetModel.
+func SetModelFor(contentType string, body []byte, model string) (out []byte, ok bool) {
+	if isMultipartContentType(contentType) {
+		return setMultipartModel(contentType, body, model)
+	}
+	return SetModel(body, model)
+}
+
+func setMultipartModel(contentType string, body []byte, model string) ([]byte, bool) {
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err != nil || mediaType != "multipart/form-data" || params["boundary"] == "" {
+		return body, false
+	}
+	boundary := params["boundary"]
+	mr := multipart.NewReader(bytes.NewReader(body), boundary)
+	var out bytes.Buffer
+	mw := multipart.NewWriter(&out)
+	if err := mw.SetBoundary(boundary); err != nil {
+		return body, false
+	}
+	found := false
+	for {
+		part, err := mr.NextRawPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return body, false
+		}
+		if part.FormName() == "model" {
+			delete(part.Header, "Content-Transfer-Encoding")
+		}
+		pw, err := mw.CreatePart(part.Header)
+		if err != nil {
+			_ = part.Close()
+			return body, false
+		}
+		if part.FormName() == "model" {
+			_, err = pw.Write([]byte(model))
+			found = true
+		} else {
+			_, err = io.Copy(pw, part)
+		}
+		_ = part.Close()
+		if err != nil {
+			return body, false
+		}
+	}
+	if !found {
+		return body, false
+	}
+	if err := mw.Close(); err != nil {
+		return body, false
+	}
+	return out.Bytes(), true
 }
 
 // SetModel returns body with its top-level "model" set to model. ok is false

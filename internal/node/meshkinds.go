@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/amenyxia/llbox/internal/auth"
 	"github.com/amenyxia/llbox/internal/catalog"
 	"github.com/amenyxia/llbox/internal/config"
 	"github.com/amenyxia/llbox/internal/library"
@@ -124,8 +125,7 @@ func (n *Node) meshKinds() []*sqlKind {
 				'disabled', disabled, 'created_at', created_at) FROM accounts WHERE id = ?`,
 			apply: func(ctx context.Context, tx *sql.Tx, id string, d json.RawMessage, deleted bool) error {
 				if deleted {
-					_, err := tx.ExecContext(ctx, `DELETE FROM accounts WHERE id = ?`, id)
-					return err
+					return deleteAccountAndDependents(ctx, tx, id)
 				}
 				var a struct {
 					Username     string `json:"username"`
@@ -148,8 +148,27 @@ func (n *Node) meshKinds() []*sqlKind {
 				}
 				// The same username created on two nodes at once: the
 				// winning record takes it.
-				if _, err := tx.ExecContext(ctx, `DELETE FROM accounts WHERE username = ? COLLATE NOCASE AND id <> ?`, a.Username, id); err != nil {
+				rows, err := tx.QueryContext(ctx, `SELECT id FROM accounts WHERE username = ? COLLATE NOCASE AND id <> ?`, a.Username, id)
+				if err != nil {
 					return err
+				}
+				var conflictIDs []string
+				for rows.Next() {
+					var cid string
+					if err := rows.Scan(&cid); err != nil {
+						rows.Close()
+						return err
+					}
+					conflictIDs = append(conflictIDs, cid)
+				}
+				rows.Close()
+				if err := rows.Err(); err != nil {
+					return err
+				}
+				for _, cid := range conflictIDs {
+					if err := deleteAccountAndDependents(ctx, tx, cid); err != nil {
+						return err
+					}
 				}
 				now := store.Now()
 				if _, err := tx.ExecContext(ctx, `INSERT INTO accounts (id, username, password_hash, role, disabled, created_at, updated_at)
@@ -181,6 +200,9 @@ func (n *Node) meshKinds() []*sqlKind {
 				FROM api_keys WHERE id = ?`,
 			apply: func(ctx context.Context, tx *sql.Tx, id string, d json.RawMessage, deleted bool) error {
 				if deleted {
+					if _, err := tx.ExecContext(ctx, `DELETE FROM key_limits WHERE key_id = ?`, id); err != nil {
+						return err
+					}
 					_, err := tx.ExecContext(ctx, `DELETE FROM api_keys WHERE id = ?`, id)
 					return err
 				}
@@ -281,6 +303,19 @@ func (n *Node) meshKinds() []*sqlKind {
 	}
 }
 
+// deleteAccountAndDependents removes an account along with its keys'
+// limits and per-account preferences inside tx.
+func deleteAccountAndDependents(ctx context.Context, tx *sql.Tx, id string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM key_limits WHERE key_id IN (SELECT id FROM api_keys WHERE owner_id = ?)`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, prefsPrefix+id); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM accounts WHERE id = ?`, id)
+	return err
+}
+
 // shareKind replicates share records so any node (e.g. the one with a
 // public URL) serves /s/ links created on another. The download count is
 // node-local and left out.
@@ -337,6 +372,7 @@ func (k shareKind) Apply(ctx context.Context, id string, data json.RawMessage, d
 // replicatedSettings are the settings that are mesh-wide.
 var replicatedSettings = map[string]bool{
 	catalog.SettingKey: true, NetPublicURLKey: true, pricingKey: true, currencyKey: true,
+	"key_prefix": true,
 }
 
 // replicatedPrefixes are families of replicated settings: one key per
@@ -424,8 +460,18 @@ func (k settingKind) Apply(ctx context.Context, key string, data json.RawMessage
 		}
 		v = clean
 	}
+	if key == "key_prefix" && v != "" && auth.ValidateKeyPrefix(v) != nil {
+		return nil
+	}
 	if err := k.n.db.SetSetting(ctx, key, v); err != nil {
 		return err
+	}
+	if key == "key_prefix" {
+		pfx := auth.DefaultKeyPrefix
+		if k.n.auth != nil {
+			pfx = k.n.auth.KeyPrefix(ctx)
+		}
+		k.n.events.Publish("settings.key_prefix", map[string]string{"prefix": pfx})
 	}
 	if key == pricingKey {
 		go k.n.migratePricing(context.Background()) // an older computer's single price list

@@ -271,6 +271,34 @@ func (m *Manager) cleanFile(rel string) (string, error) {
 	return c, nil
 }
 
+// Open opens a regular file inside the root for reading. The caller must
+// close the returned *os.File.
+func (m *Manager) Open(rel string) (*os.File, os.FileInfo, error) {
+	c, err := m.cleanFile(rel)
+	if err != nil {
+		return nil, nil, err
+	}
+	r, err := m.root()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer r.Close()
+	f, err := r.Open(c)
+	if err != nil {
+		return nil, nil, mapErr(err)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, mapErr(err)
+	}
+	if info.IsDir() {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("%w: path is a directory", ErrInvalid)
+	}
+	return f, info, nil
+}
+
 // ReadText reads up to maxBytes from a regular file inside the root.
 func (m *Manager) ReadText(rel string, maxBytes int64) ([]byte, error) {
 	c, err := m.cleanFile(rel)

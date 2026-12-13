@@ -412,3 +412,52 @@ func TestMemberCodeOptions(t *testing.T) {
 		t.Fatalf("worker web interface: %q", ws.Ui)
 	}
 }
+
+func TestMeshReplacedPruningAndForgetMesh(t *testing.T) {
+	ctx := context.Background()
+	a := newTestNode(t, "alpha")
+	now := time.Now()
+	a.m.d.Now = func() time.Time { return now }
+
+	// Seed an expired mesh_replaced row (> replaceWindow old) and a fresh worker replacement.
+	staleAt := now.Add(-replaceWindow - time.Hour).UnixMilli()
+	if _, err := a.m.db.ExecContext(ctx, `INSERT INTO mesh_replaced (new_id, old_id, at) VALUES ('stale_new', 'stale_old', ?)`, staleAt); err != nil {
+		t.Fatal(err)
+	}
+	w := newTestNode(t, "vps")
+	pairWorker(t, a, w)
+	if _, err := a.m.db.ExecContext(ctx, `INSERT INTO mesh_replaced (new_id, old_id, at) VALUES (?, 'some_old', ?)`, w.m.ID.ID, now.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+
+	// serveBackup prunes expired rows when checking replacements.
+	pa, _ := w.m.Peer(ctx, a.m.ID.ID)
+	_, _ = w.m.FetchBackup(ctx, pa, "some_old")
+	var cnt int
+	a.m.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM mesh_replaced WHERE new_id = 'stale_new'`).Scan(&cnt)
+	if cnt != 0 {
+		t.Fatalf("stale mesh_replaced row not pruned in serveBackup: %d", cnt)
+	}
+
+	// takeOver also prunes expired rows when recording a replacement.
+	if _, err := a.m.db.ExecContext(ctx, `INSERT INTO mesh_replaced (new_id, old_id, at) VALUES ('stale_new2', 'stale_old2', ?)`, staleAt); err != nil {
+		t.Fatal(err)
+	}
+	w2 := newTestNode(t, "vps2")
+	pairWorker(t, a, w2)
+	a.m.db.ExecContext(ctx, `UPDATE mesh_peers SET last_seen = ? WHERE id = ?`, now.Add(-time.Hour).UnixMilli(), w2.m.ID.ID)
+	if _, err := a.m.takeOver(ctx, w2.m.ID.ID, "fresh_worker", RoleWorker); err != nil {
+		t.Fatal(err)
+	}
+	a.m.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM mesh_replaced WHERE new_id = 'stale_new2'`).Scan(&cnt)
+	if cnt != 0 {
+		t.Fatalf("stale mesh_replaced row not pruned in takeOver: %d", cnt)
+	}
+
+	// forgetMesh clears mesh_replaced.
+	a.m.forgetMesh(ctx)
+	a.m.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM mesh_replaced`).Scan(&cnt)
+	if cnt != 0 {
+		t.Fatalf("forgetMesh left %d mesh_replaced rows", cnt)
+	}
+}

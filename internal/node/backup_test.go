@@ -19,6 +19,7 @@ import (
 	"github.com/amenyxia/llbox/internal/mesh"
 	"github.com/amenyxia/llbox/internal/models"
 	"github.com/amenyxia/llbox/internal/panel"
+	"github.com/amenyxia/llbox/internal/params"
 	"github.com/amenyxia/llbox/internal/tasks"
 )
 
@@ -861,5 +862,63 @@ func TestReplaceCodeRefusedWhenTheOldOneIsBack(t *testing.T) {
 		if p.ID == bid && p.RevokedAt != nil {
 			t.Fatal("the computer that was back was removed")
 		}
+	}
+}
+
+func TestBackupAndRestoreSettingsEntries(t *testing.T) {
+	ctx := context.Background()
+	src := openOnly(t, "src")
+	if err := src.auth.SetKeyPrefix(ctx, "org_"); err != nil {
+		t.Fatal(err)
+	}
+	if err := src.library.SetActiveINI(ctx, "eng", "fast"); err != nil {
+		t.Fatal(err)
+	}
+	if err := src.SetCustomParams(ctx, "eng", []params.CustomParam{{Key: "threads", Label: "Threads", Default: "8"}}); err != nil {
+		t.Fatal(err)
+	}
+	_, gz, err := src.buildBundle(ctx, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, d, err := decodeBundle(gz, src.mesh.ID.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Settings["key_prefix"] != "org_" || d.Settings["active_ini:eng"] != "fast" || d.Settings["param_schema:eng"] == "" {
+		t.Fatalf("settings not backed up: %+v", d.Settings)
+	}
+
+	// Restore onto a fresh node: key_prefix, active_ini:*, and param_schema:* are restored.
+	dst := openOnly(t, "dst")
+	rep, err := dst.restoreBackup(ctx, &mesh.Backup{Data: gz}, &mesh.ReplaceInfo{Node: src.mesh.ID.ID, Name: "src"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := dst.auth.KeyPrefix(ctx); got != "org_" {
+		t.Fatalf("key_prefix after restore = %q, want org_", got)
+	}
+	inis, err := dst.library.ActiveINIs(ctx)
+	if err != nil || inis["eng"] != "fast" {
+		t.Fatalf("active_ini after restore = %v (%v)", inis, err)
+	}
+	cp, err := dst.CustomParams(ctx, "eng")
+	if err != nil || len(cp) != 1 || cp[0].Key != "threads" || cp[0].Default != "8" {
+		t.Fatalf("param_schema after restore = %+v (%v)", cp, err)
+	}
+	if len(rep.Restored) == 0 {
+		t.Fatalf("expected non-empty Restored report: %+v", rep)
+	}
+
+	// Existing key_prefix (e.g. from mesh adoption) is not overwritten by an older backup.
+	dst2 := openOnly(t, "dst2")
+	if err := dst2.auth.SetKeyPrefix(ctx, "mesh_"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dst2.restoreBackup(ctx, &mesh.Backup{Data: gz}, &mesh.ReplaceInfo{Node: src.mesh.ID.ID, Name: "src"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := dst2.auth.KeyPrefix(ctx); got != "mesh_" {
+		t.Fatalf("existing key_prefix overwritten: %q", got)
 	}
 }

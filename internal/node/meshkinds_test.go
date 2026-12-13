@@ -91,10 +91,13 @@ func TestMeshKindsRoundTrip(t *testing.T) {
 	if err := a.db.SetSetting(ctx, catalog.SettingKey, `["https://example.com/c.json"]`); err != nil {
 		t.Fatal(err)
 	}
+	if err := a.auth.SetKeyPrefix(ctx, "acme_"); err != nil {
+		t.Fatal(err)
+	}
 
 	cases := []struct{ kind, id string }{
 		{"role", role.Name}, {"account", acct.ID}, {"key", key.ID}, {"key_limits", key.ID},
-		{"share", rec.ID}, {"setting", catalog.SettingKey},
+		{"share", rec.ID}, {"setting", catalog.SettingKey}, {"setting", "key_prefix"},
 	}
 	// Order matters: foreign keys.
 	for _, c := range cases {
@@ -288,6 +291,94 @@ func TestMeshAccountApplyRules(t *testing.T) {
 				t.Error("session survived")
 			}
 		})
+	}
+}
+
+func TestMeshAccountAndKeyDeleteCleanUpDependents(t *testing.T) {
+	ctx := context.Background()
+	a := openOnly(t, "a")
+	k := kindMap(a)
+
+	acct1, err := a.auth.CreateAccount(ctx, "frank", "correct horse battery", "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	creator := &auth.Principal{Kind: "account", AccountID: acct1.ID, Role: "operator", Caps: auth.NewCapSet(auth.ModelsRead)}
+	_, key1, err := a.auth.CreateKey(ctx, creator, auth.NewKey{Name: "k1", Grants: auth.Grants{Capabilities: []auth.Capability{auth.ModelsRead}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.meter.SetLimits(ctx, key1.ID, usage.Limits{RPM: 10}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.db.SetSetting(ctx, prefsPrefix+acct1.ID, `{"features":{"x":true}}`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Username-conflict replacement must clean up the losing account's key_limits and prefs.<id>.
+	winner, _ := json.Marshal(map[string]any{"username": "FRANK", "password_hash": "h", "role": "operator", "disabled": 0, "created_at": 1})
+	if err := k["account"].Apply(ctx, "acc_winner", winner, false); err != nil {
+		t.Fatal(err)
+	}
+	var cnt int
+	a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM key_limits WHERE key_id = ?`, key1.ID).Scan(&cnt)
+	if cnt != 0 {
+		t.Fatalf("username-conflict delete left %d key_limits rows", cnt)
+	}
+	if v, _ := a.db.Setting(ctx, prefsPrefix+acct1.ID); v != "" {
+		t.Fatalf("username-conflict delete left prefs setting: %q", v)
+	}
+
+	// Tombstoned account apply must clean up key_limits and prefs.<id>.
+	_, key2, err := a.auth.CreateKey(ctx, &auth.Principal{Kind: "account", AccountID: "acc_winner", Role: "operator", Caps: auth.NewCapSet(auth.ModelsRead)},
+		auth.NewKey{Name: "k2", Grants: auth.Grants{Capabilities: []auth.Capability{auth.ModelsRead}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.meter.SetLimits(ctx, key2.ID, usage.Limits{RPM: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.db.SetSetting(ctx, prefsPrefix+"acc_winner", `{"features":{"y":true}}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := k["account"].Apply(ctx, "acc_winner", nil, true); err != nil {
+		t.Fatal(err)
+	}
+	a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM key_limits WHERE key_id = ?`, key2.ID).Scan(&cnt)
+	if cnt != 0 {
+		t.Fatalf("account delete left %d key_limits rows", cnt)
+	}
+	if v, _ := a.db.Setting(ctx, prefsPrefix+"acc_winner"); v != "" {
+		t.Fatalf("account delete left prefs setting: %q", v)
+	}
+
+	// Tombstoned key apply must clean up key_limits.
+	acct2, err := a.auth.CreateAccount(ctx, "grace", "correct horse battery", "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, key3, err := a.auth.CreateKey(ctx, &auth.Principal{Kind: "account", AccountID: acct2.ID, Role: "operator", Caps: auth.NewCapSet(auth.ModelsRead)},
+		auth.NewKey{Name: "k3", Grants: auth.Grants{Capabilities: []auth.Capability{auth.ModelsRead}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.meter.SetLimits(ctx, key3.ID, usage.Limits{RPM: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if err := k["key"].Apply(ctx, key3.ID, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM key_limits WHERE key_id = ?`, key3.ID).Scan(&cnt)
+	if cnt != 0 {
+		t.Fatalf("key delete left %d key_limits rows", cnt)
+	}
+
+	// Invalid key_prefix from a peer is ignored.
+	if err := k["setting"].Apply(ctx, "key_prefix", json.RawMessage(`"bad prefix!"`), false); err != nil {
+		t.Fatalf("invalid key_prefix error: %v", err)
+	}
+	if got := a.auth.KeyPrefix(ctx); got != auth.DefaultKeyPrefix {
+		t.Fatalf("invalid key_prefix applied: %q", got)
 	}
 }
 

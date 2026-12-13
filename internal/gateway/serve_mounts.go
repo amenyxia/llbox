@@ -388,7 +388,18 @@ func (g *Gateway) gateLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	mount := r.URL.Query().Get("mount")
 	if mount == "" {
-		_ = r.ParseForm()
+		if r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+		}
+		if err := r.ParseForm(); err != nil {
+			var mbe *http.MaxBytesError
+			if errors.As(err, &mbe) {
+				httpx.WriteError(w, http.StatusRequestEntityTooLarge, "invalid", "request body too large")
+				return
+			}
+			httpx.WriteError(w, http.StatusBadRequest, "invalid", "bad form")
+			return
+		}
 		mount = r.PostForm.Get("mount")
 	}
 	sub, isSub := g.subdomain(r)

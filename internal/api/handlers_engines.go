@@ -4,14 +4,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -511,6 +512,9 @@ func (a *API) deleteInstall(w http.ResponseWriter, r *http.Request, _ *auth.Prin
 	if a.d.SetCustomParams != nil {
 		note("its custom parameter schema", a.d.SetCustomParams(ctx, id, nil))
 	}
+	if a.d.Library != nil {
+		note("its active preset", a.d.Library.ClearActiveINI(ctx, id))
+	}
 	if a.d.Tasks != nil {
 		_, err := a.d.Tasks.DeleteFinished(ctx, id, "install", "update", "action")
 		note("its install history", err)
@@ -576,22 +580,61 @@ func resolveConfigPath(instDir, cfgPath string) (string, error) {
 	if strings.TrimSpace(cfgPath) == "" || strings.ContainsRune(cfgPath, 0) {
 		return "", fmt.Errorf("invalid config path %q", cfgPath)
 	}
+	base, err := filepath.Abs(instDir)
+	if err != nil {
+		return "", fmt.Errorf("invalid install directory %q: %w", instDir, err)
+	}
+	resolvedBase, err := resolveWithExistingAncestor(base)
+	if err != nil {
+		return "", fmt.Errorf("invalid install directory %q: %w", instDir, err)
+	}
+	var candidate string
 	if filepath.IsAbs(cfgPath) {
-		return filepath.Clean(cfgPath), nil
-	}
-	norm := strings.ReplaceAll(cfgPath, "\\", "/")
-	for _, seg := range strings.Split(norm, "/") {
-		if seg == ".." {
-			return "", fmt.Errorf("invalid config path %q", cfgPath)
+		candidate = filepath.Clean(cfgPath)
+	} else {
+		norm := strings.ReplaceAll(cfgPath, "\\", "/")
+		for _, seg := range strings.Split(norm, "/") {
+			if seg == ".." {
+				return "", fmt.Errorf("invalid config path %q", cfgPath)
+			}
 		}
+		candidate = filepath.Join(base, filepath.FromSlash(norm))
 	}
-	base := filepath.Clean(instDir)
-	joined := filepath.Join(base, cfgPath)
-	rel, err := filepath.Rel(base, joined)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	resolvedTarget, err := resolveWithExistingAncestor(candidate)
+	if err != nil {
 		return "", fmt.Errorf("invalid config path %q", cfgPath)
 	}
-	return joined, nil
+	rel, err := filepath.Rel(resolvedBase, resolvedTarget)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("invalid config path %q", cfgPath)
+	}
+	return resolvedTarget, nil
+}
+
+func resolveWithExistingAncestor(p string) (string, error) {
+	cur := filepath.Clean(p)
+	var tail []string
+	for {
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return resolved, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		if _, lerr := os.Lstat(cur); lerr == nil {
+			return "", fmt.Errorf("dangling symlink %q", cur)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", err
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
 }
 
 func (a *API) selectInstallConfig(w http.ResponseWriter, r *http.Request) (*installer.Install, recipe.ConfigFile, string, bool) {
@@ -907,6 +950,8 @@ func (a *API) getCustomParams(w http.ResponseWriter, r *http.Request, _ *auth.Pr
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"overrides": overrides})
 }
 
+var customParamKeyRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
 func (a *API) putCustomParams(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
 	ctx := r.Context()
 	id := r.PathValue("id")
@@ -923,19 +968,46 @@ func (a *API) putCustomParams(w http.ResponseWriter, r *http.Request, _ *auth.Pr
 	if in.Overrides == nil {
 		in.Overrides = []params.CustomParam{}
 	}
+	seen := make(map[string]bool, len(in.Overrides))
 	for i := range in.Overrides {
-		in.Overrides[i].Key = strings.TrimSpace(in.Overrides[i].Key)
-		if in.Overrides[i].Key == "" {
+		o := &in.Overrides[i]
+		o.Key = strings.TrimSpace(o.Key)
+		if o.Key == "" {
 			httpx.WriteError(w, http.StatusBadRequest, "invalid", "each override must have a non-empty key")
 			return
 		}
-		if in.Overrides[i].Type != "" {
-			switch in.Overrides[i].Type {
+		if !customParamKeyRe.MatchString(o.Key) {
+			httpx.WriteError(w, http.StatusBadRequest, "invalid", fmt.Sprintf("invalid key %q: must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", o.Key))
+			return
+		}
+		if seen[o.Key] {
+			httpx.WriteError(w, http.StatusBadRequest, "invalid", fmt.Sprintf("duplicate key %q", o.Key))
+			return
+		}
+		seen[o.Key] = true
+		if o.Type != "" {
+			switch o.Type {
 			case params.TypeInt, params.TypeFloat, params.TypeBool, params.TypeString, params.TypePath, params.TypeChoice:
 			default:
-				httpx.WriteError(w, http.StatusBadRequest, "invalid", fmt.Sprintf("unknown type %q for key %q", in.Overrides[i].Type, in.Overrides[i].Key))
+				httpx.WriteError(w, http.StatusBadRequest, "invalid", fmt.Sprintf("unknown type %q for key %q", o.Type, o.Key))
 				return
 			}
+		}
+		if o.Type == params.TypeChoice && len(o.Options) == 0 {
+			httpx.WriteError(w, http.StatusBadRequest, "invalid", fmt.Sprintf("choice key %q must have non-empty options", o.Key))
+			return
+		}
+		if o.Min != nil && (math.IsNaN(*o.Min) || math.IsInf(*o.Min, 0)) {
+			httpx.WriteError(w, http.StatusBadRequest, "invalid", fmt.Sprintf("min for key %q must be finite", o.Key))
+			return
+		}
+		if o.Max != nil && (math.IsNaN(*o.Max) || math.IsInf(*o.Max, 0)) {
+			httpx.WriteError(w, http.StatusBadRequest, "invalid", fmt.Sprintf("max for key %q must be finite", o.Key))
+			return
+		}
+		if o.Min != nil && o.Max != nil && *o.Min > *o.Max {
+			httpx.WriteError(w, http.StatusBadRequest, "invalid", fmt.Sprintf("min (%v) must be <= max (%v) for key %q", *o.Min, *o.Max, o.Key))
+			return
 		}
 	}
 	if a.d.SetCustomParams == nil {
@@ -977,5 +1049,3 @@ func (a *API) cancelTask(w http.ResponseWriter, r *http.Request, _ *auth.Princip
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
-
-var _ = json.Marshal

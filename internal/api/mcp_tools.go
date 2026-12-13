@@ -288,7 +288,11 @@ func mcpModelTools() []mcpTool {
 				if err != nil {
 					return nil, err
 				}
-				return "Unloaded " + id + ".", s.call(http.MethodPost, "/api/v2/instances/"+inst+"/stop", nil, nil)
+				instPath, err := escPathSegments(inst)
+				if err != nil {
+					return nil, err
+				}
+				return "Unloaded " + id + ".", s.call(http.MethodPost, "/api/v2/instances/"+instPath+"/stop", nil, nil)
 			}},
 
 		// ---- testing ----
@@ -390,10 +394,14 @@ func mcpEngineTools() []mcpTool {
 					return nil, err
 				}
 				inst := s.resolveInstance(target)
+				instPath, err := escPathSegments(inst)
+				if err != nil {
+					return nil, err
+				}
 				var l struct {
 					Lines []string `json:"lines"`
 				}
-				if err := s.call(http.MethodGet, "/api/v2/instances/"+inst+"/logs?n="+strconv.Itoa(a.num("lines", 100)), nil, &l); err != nil {
+				if err := s.call(http.MethodGet, "/api/v2/instances/"+instPath+"/logs?n="+strconv.Itoa(a.num("lines", 100)), nil, &l); err != nil {
 					return nil, err
 				}
 				if c := strings.ToLower(a.str("contains")); c != "" {
@@ -507,6 +515,22 @@ func mcpFileTools() []mcpTool {
 	}
 }
 
+// escPathSegments escapes each "/" segment of an instance or target id and
+// rejects empty or dot/dot-dot traversal segments.
+func escPathSegments(s string) (string, error) {
+	if s == "" || strings.ContainsRune(s, 0) {
+		return "", fmt.Errorf("invalid target %q", s)
+	}
+	parts := strings.Split(s, "/")
+	for i, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			return "", fmt.Errorf("invalid target %q", s)
+		}
+		parts[i] = url.PathEscape(part)
+	}
+	return strings.Join(parts, "/"), nil
+}
+
 // resolveInstance turns a model id into its instance id; anything else
 // (an instance or service install id) is used as given.
 func (s *mcpSession) resolveInstance(target string) string {
@@ -526,8 +550,12 @@ func (s *mcpSession) diagnose(target string) (any, error) {
 		return nil, fmt.Errorf("argument %q is required", "target")
 	}
 	inst := s.resolveInstance(target)
+	instPath, err := escPathSegments(inst)
+	if err != nil {
+		return nil, err
+	}
 	out := map[string]any{"instance": inst}
-	if v, err := s.get("/api/v2/instances/" + inst); err == nil {
+	if v, err := s.get("/api/v2/instances/" + instPath); err == nil {
 		out["state"] = v
 	} else {
 		out["state"] = "never started on this node since llbox started (" + err.Error() + ")"
@@ -535,7 +563,7 @@ func (s *mcpSession) diagnose(target string) (any, error) {
 	var l struct {
 		Lines []string `json:"lines"`
 	}
-	if s.call(http.MethodGet, "/api/v2/instances/"+inst+"/logs?n=400", nil, &l) == nil {
+	if s.call(http.MethodGet, "/api/v2/instances/"+instPath+"/logs?n=400", nil, &l) == nil {
 		var bad []string
 		for _, line := range l.Lines {
 			if problemLine.MatchString(line) {

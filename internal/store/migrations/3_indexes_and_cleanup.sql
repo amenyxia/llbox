@@ -1,0 +1,10 @@
+CREATE INDEX IF NOT EXISTS mesh_counters_key_day ON mesh_counters(key_id, day);
+CREATE INDEX IF NOT EXISTS usage_daily_key_day ON usage_daily(key_id, day);
+CREATE INDEX IF NOT EXISTS tasks_status_started ON tasks(status, started_at DESC);
+CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires_at);
+CREATE INDEX IF NOT EXISTS sessions_last_seen ON sessions(last_seen_at);
+CREATE INDEX IF NOT EXISTS gateway_sessions_account ON gateway_sessions(account_id);
+CREATE INDEX IF NOT EXISTS shares_revoked ON shares(revoked_at);
+CREATE INDEX IF NOT EXISTS shares_created_by ON shares(created_by);
+CREATE INDEX IF NOT EXISTS request_history_actor_id ON request_history(actor_id, id DESC);
+CREATE INDEX IF NOT EXISTS request_history_port ON request_history(port, id DESC);

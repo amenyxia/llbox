@@ -327,26 +327,24 @@ func (a *API) writeFile(w http.ResponseWriter, r *http.Request, _ *auth.Principa
 
 func (a *API) downloadFile(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
 	rel := r.URL.Query().Get("path")
-	abs, cleanRel, err := a.normalizeFileRel(rel)
+	_, cleanRel, err := a.normalizeFileRel(rel)
 	if err != nil {
 		a.writeFilesErr(w, err)
 		return
 	}
-	e, err := a.d.Files.Stat(cleanRel)
+	f, fi, err := a.d.Files.Open(cleanRel)
 	if err != nil {
 		a.writeFilesErr(w, err)
 		return
 	}
-	if e.Dir {
-		httpx.WriteError(w, http.StatusBadRequest, "invalid", "cannot download a directory")
-		return
-	}
+	defer f.Close()
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
-	if e.Name != "" {
-		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": e.Name}))
+	name := filepath.Base(cleanRel)
+	if name != "" && name != "." {
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
 	}
-	httpx.SetOp(r, "files.download", e.Path)
-	http.ServeFile(w, r, abs)
+	httpx.SetOp(r, "files.download", cleanRel)
+	http.ServeContent(w, r, name, fi.ModTime(), f)
 }
 
 type uploadedFile struct {
@@ -398,8 +396,8 @@ func sanitizeUploadName(raw string) (string, error) {
 		return "", fmt.Errorf("%w: invalid filename %q", files.ErrInvalid, raw)
 	}
 	norm := strings.ReplaceAll(raw, `\`, "/")
-	base := filepath.Base(norm)
-	if base == "" || base == "." || base == ".." || base == "/" {
+	base := path.Base(norm)
+	if base == "" || base == "." || base == ".." || base == "/" || strings.HasPrefix(base, ".") {
 		return "", fmt.Errorf("%w: invalid filename %q", files.ErrInvalid, raw)
 	}
 	return base, nil
@@ -486,6 +484,10 @@ func (a *API) uploadFiles(w http.ResponseWriter, r *http.Request, _ *auth.Princi
 }
 
 func (a *API) pullFile(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
+	if forwardedPrincipal(r) != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid", "file pull cannot be forwarded through another node")
+		return
+	}
 	if a.d.Mesh == nil || a.d.Tasks == nil {
 		httpx.WriteError(w, http.StatusServiceUnavailable, "unavailable", "mesh or task manager is not configured")
 		return
@@ -563,7 +565,7 @@ func (a *API) runPullTask(run *tasks.Run, peerID, srcRel, destRel string, p *aut
 			}
 		}()
 		a.d.Mesh.Forward(rw, req, peerID, "files/download", p)
-		rw.finish()
+		rw.finish(run.Context().Err())
 	}()
 
 	select {
@@ -675,10 +677,14 @@ func (w *pipeResponseWriter) Flush() {
 	}
 }
 
-func (w *pipeResponseWriter) finish() {
+func (w *pipeResponseWriter) finish(ctxErr error) {
+	if ctxErr != nil {
+		w.abort(ctxErr)
+		return
+	}
 	if !w.wroteHeader {
-		w.status = http.StatusOK
-		w.wroteHeader = true
+		w.abort(errors.New("peer closed connection without a response"))
+		return
 	}
 	w.readyOnce.Do(func() { close(w.ready) })
 	_ = w.pw.Close()

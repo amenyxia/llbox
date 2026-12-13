@@ -659,3 +659,54 @@ func TestSuccessDoesNotResetIPCounter(t *testing.T) {
 		t.Fatal("interleaved successful logins kept the IP from ever being locked")
 	}
 }
+
+func TestDeleteAccountCleansKeyLimitsAndEmitsChanges(t *testing.T) {
+	s, _ := newTestService(t)
+	mustAccount(t, s, "owner1", "owner")
+	u := mustAccount(t, s, "alice", "operator")
+	p := &Principal{Kind: "account", AccountID: u.ID, Username: u.Username, Role: u.Role, Caps: NewCapSet(ModelsRead)}
+	_, k1, err := s.CreateKey(bg, p, NewKey{Name: "k1", Grants: Grants{Capabilities: []Capability{ModelsRead}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, k2, err := s.CreateKey(bg, p, NewKey{Name: "k2", Grants: Grants{Capabilities: []Capability{ModelsRead}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kid := range []string{k1.ID, k2.ID} {
+		if _, err := s.db.ExecContext(bg, `INSERT INTO key_limits(key_id, limits, updated_at) VALUES(?, '{}', 1)`, kid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var events []string
+	s.SetOnChange(func(kind, id string) {
+		events = append(events, kind+":"+id)
+	})
+	if err := s.DeleteAccount(bg, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	var remaining int
+	if err := s.db.QueryRowContext(bg, `SELECT COUNT(*) FROM key_limits WHERE key_id IN (?, ?)`, k1.ID, k2.ID).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 0 {
+		t.Fatalf("orphaned key_limits left behind: %d", remaining)
+	}
+	want := map[string]bool{
+		"key_limits:" + k1.ID: false,
+		"key_limits:" + k2.ID: false,
+		"key:" + k1.ID:        false,
+		"key:" + k2.ID:        false,
+		"account:" + u.ID:     false,
+	}
+	for _, ev := range events {
+		if _, ok := want[ev]; ok {
+			want[ev] = true
+		}
+	}
+	for ev, seen := range want {
+		if !seen {
+			t.Errorf("missing OnChange event %q in %v", ev, events)
+		}
+	}
+}

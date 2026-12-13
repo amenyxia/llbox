@@ -31,7 +31,6 @@ import (
 	"github.com/amenyxia/llbox/internal/installer"
 	"github.com/amenyxia/llbox/internal/proc"
 	"github.com/amenyxia/llbox/internal/recipe"
-	"gopkg.in/yaml.v3"
 )
 
 // Instance states.
@@ -74,6 +73,7 @@ type Instance struct {
 	Freed     bool      `json:"freed,omitempty"` // free action ran; process still up
 
 	proc      *proc.Process
+	logPath   string
 	recipe    *recipe.Recipe
 	env       expr.Env
 	req       StartRequest
@@ -284,19 +284,20 @@ func (m *Manager) Start(ctx context.Context, installID string, req StartRequest)
 	if err := os.MkdirAll(m.logDir, 0o700); err != nil {
 		return nil, m.fail(x, err)
 	}
+	logPath := filepath.Join(m.logDir, sanitize(id)+".log")
 	m.log.Info("starting", "instance", id, "port", port, "argv", argv)
 	p, err := proc.Start(proc.Spec{
 		Name:    id,
 		Argv:    argv,
 		Env:     environ,
 		Dir:     in.Dir,
-		LogPath: filepath.Join(m.logDir, sanitize(id)+".log"),
+		LogPath: logPath,
 	})
 	if err != nil {
 		return nil, m.fail(x, err)
 	}
 	m.mu.Lock()
-	x.proc, x.PID = p, p.PID()
+	x.proc, x.PID, x.logPath = p, p.PID(), logPath
 	aborted := x.State == StateStopping
 	m.mu.Unlock()
 	if aborted {
@@ -758,14 +759,79 @@ func (m *Manager) Logs(id string, n int) ([]string, error) {
 	m.mu.Lock()
 	x, ok := m.instances[id]
 	var p *proc.Process
+	var logPath string
 	if ok {
 		p = x.proc
+		logPath = x.logPath
 	}
 	m.mu.Unlock()
-	if !ok || p == nil {
+	if !ok {
 		return nil, ErrNotFound
 	}
-	return p.Tail(n), nil
+	if p != nil {
+		return p.Tail(n), nil
+	}
+	if logPath == "" {
+		return nil, ErrNotFound
+	}
+	return tailLogFile(logPath, n)
+}
+
+const maxLogTailBytes = 2 << 20
+
+func tailLogFile(path string, n int) ([]string, error) {
+	if n == 0 {
+		return []string{}, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return []string{}, nil
+		}
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	truncated := false
+	if size := fi.Size(); size > maxLogTailBytes {
+		if _, err := f.Seek(size-maxLogTailBytes, io.SeekStart); err != nil {
+			return nil, err
+		}
+		truncated = true
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxLogTailBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxLogTailBytes {
+		data = data[len(data)-maxLogTailBytes:]
+		truncated = true
+	}
+	if truncated {
+		if idx := bytes.IndexByte(data, '\n'); idx >= 0 {
+			data = data[idx+1:]
+		}
+	}
+	text := string(data)
+	if text == "" {
+		return []string{}, nil
+	}
+	text = strings.TrimSuffix(text, "\n")
+	lines := strings.Split(text, "\n")
+	for i := range lines {
+		lines[i] = strings.TrimSuffix(lines[i], "\r")
+	}
+	const maxRing = 1000
+	if len(lines) > maxRing {
+		lines = lines[len(lines)-maxRing:]
+	}
+	if n > 0 && n < len(lines) {
+		lines = lines[len(lines)-n:]
+	}
+	return lines, nil
 }
 
 // Running reports whether any instance of install id is up.
@@ -859,7 +925,7 @@ func cloneStartRequest(req StartRequest) StartRequest {
 
 func (m *Manager) snapshotLocked(x *Instance) *Instance {
 	c := *x
-	c.proc, c.recipe, c.env, c.done, c.req = nil, nil, nil, nil, StartRequest{}
+	c.proc, c.logPath, c.recipe, c.env, c.done, c.req = nil, "", nil, nil, nil, StartRequest{}
 	c.cleanedUp = false
 	return &c
 }
@@ -873,5 +939,3 @@ func (m *Manager) publish(x *Instance) {
 func sanitize(id string) string {
 	return strings.NewReplacer("/", "__", `\`, "__", ":", "_").Replace(id)
 }
-
-var _ = yaml.Node{} // lifecycle.free is a yaml.Node in the recipe

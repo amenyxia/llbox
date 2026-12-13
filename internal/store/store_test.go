@@ -41,3 +41,34 @@ func TestOpenMigratesAndReopens(t *testing.T) {
 		t.Fatal("foreign keys not enabled")
 	}
 }
+
+func TestMigration3IndexesExist(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(ctx, filepath.Join(t.TempDir(), "idx.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	v, err := db.SchemaVersion(ctx)
+	if err != nil || v < 3 {
+		t.Fatalf("schema version = %d (%v), want >= 3", v, err)
+	}
+	want := []string{
+		"mesh_counters_key_day",
+		"usage_daily_key_day",
+		"tasks_status_started",
+		"sessions_expires",
+		"sessions_last_seen",
+		"gateway_sessions_account",
+		"shares_revoked",
+		"shares_created_by",
+		"request_history_actor_id",
+		"request_history_port",
+	}
+	for _, idx := range want {
+		var name string
+		if err := db.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?`, idx).Scan(&name); err != nil {
+			t.Errorf("index %s missing: %v", idx, err)
+		}
+	}
+}

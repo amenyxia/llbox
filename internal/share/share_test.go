@@ -330,14 +330,38 @@ func TestStoreLifecycle(t *testing.T) {
 		}
 	}
 
-	// Prune keeps recent ends, drops old ones.
+	// Prune keeps recent ends, drops old ones, and notifies OnChange for each pruned ID.
+	var pruned []string
+	s.OnChange = func(id string) { pruned = append(pruned, id) }
 	*now = now.Add(PruneAfter + 25*time.Hour)
 	n, err := s.Prune(ctx)
 	if err != nil || n < 2 {
 		t.Fatalf("prune %d %v", n, err)
 	}
+	if int64(len(pruned)) != n {
+		t.Fatalf("OnChange called %d times, want %d: %v", len(pruned), n, pruned)
+	}
 	if l, _ := s.List(ctx, ""); len(l) != 0 {
 		t.Fatalf("after prune %d", len(l))
+	}
+	// Upsert must not re-insert a share already past PruneAfter.
+	s.OnChange = nil
+	oldPeer := Record{
+		ID: "shr_expiredold0001", TokenHash: HashToken("old"), Kind: KindRecipe, Title: "old", Blob: blob,
+		SHA256: rec.SHA256, CreatedBy: "alice", CreatedAt: 1,
+		ExpiresAt: now.Add(-PruneAfter - time.Hour).UnixMilli(), HLC: "999999999999999-00000", Origin: "n2",
+	}
+	if ok, err := s.Upsert(ctx, oldPeer); err != nil || ok {
+		t.Fatalf("expired peer share re-inserted: ok=%v err=%v", ok, err)
+	}
+	revAt := now.Add(-PruneAfter - time.Hour).UnixMilli()
+	oldRevoked := oldPeer
+	oldRevoked.ID = "shr_revokedold0001"
+	oldRevoked.TokenHash = HashToken("oldrev")
+	oldRevoked.ExpiresAt = now.Add(time.Hour).UnixMilli()
+	oldRevoked.RevokedAt = &revAt
+	if ok, err := s.Upsert(ctx, oldRevoked); err != nil || ok {
+		t.Fatalf("revoked peer share re-inserted: ok=%v err=%v", ok, err)
 	}
 }
 

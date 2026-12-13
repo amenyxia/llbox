@@ -67,6 +67,15 @@ func (n *Node) ClearModelMemory(ctx context.Context) error {
 	return err
 }
 
+// DeleteModelMemory removes a single model's cached memory measurement from SQLite.
+func (n *Node) DeleteModelMemory(ctx context.Context, modelID string) error {
+	if n == nil || n.db == nil || modelID == "" {
+		return nil
+	}
+	_, err := n.db.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, modelMemPrefix+modelID)
+	return err
+}
+
 // ModelMemoryStatus returns whether model memory caching is enabled and how
 // many cached model entries are currently stored.
 func (n *Node) ModelMemoryStatus(ctx context.Context) (bool, int) {

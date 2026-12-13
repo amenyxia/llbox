@@ -359,9 +359,15 @@ func (a *API) putUI(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]string{"mode": in.Mode})
 }
 
+var hotswapInFlight atomic.Bool
+
 func (a *API) hotswap(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
 	if a.d.Hotswap == nil {
 		httpx.WriteError(w, http.StatusNotImplemented, "unsupported", "hotswap is not available on this node")
+		return
+	}
+	if !hotswapInFlight.CompareAndSwap(false, true) {
+		httpx.WriteError(w, http.StatusConflict, "conflict", "hotswap is already in progress")
 		return
 	}
 	httpx.SetSummary(r, "trigger binary hotswap")
@@ -373,8 +379,11 @@ func (a *API) hotswap(w http.ResponseWriter, r *http.Request, _ *auth.Principal)
 	log := a.log
 	go func() {
 		time.Sleep(100 * time.Millisecond)
-		if err := fn(); err != nil && log != nil {
-			log.Error("hotswap failed", "err", err)
+		if err := fn(); err != nil {
+			hotswapInFlight.Store(false)
+			if log != nil {
+				log.Error("hotswap failed", "err", err)
+			}
 		}
 	}()
 }
