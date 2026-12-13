@@ -1,4 +1,10 @@
-# llbox
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo-light.svg">
+    <img alt="llbox — local AI engine & gateway manager" src="docs/assets/logo-dark.svg" width="380">
+  </picture>
+</p>
 
 Self-hosted, single-binary manager for local AI engines and services: install
 and build engines from shareable recipes, run models and web apps on demand,
@@ -16,7 +22,41 @@ accounts, API keys, usage stats, and MCP.
 
 See [DESIGN.md](DESIGN.md) for the full architecture.
 
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%">
+      <strong>Overview &amp; Live Telemetry</strong><br>
+      <img src="docs/assets/screenshot-home.png" alt="llbox Overview with GPU/CPU telemetry, scheduler budget, and active workloads">
+    </td>
+    <td width="50%">
+      <strong>Models &amp; Per-Engine Presets</strong><br>
+      <img src="docs/assets/screenshot-models.png" alt="llbox Models and per-engine .ini presets with one-click switching">
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <strong>Activity → Stats</strong><br>
+      <img src="docs/assets/screenshot-stats.png" alt="llbox Activity Stats with hourly token/request charts and per-model throughput breakdown">
+    </td>
+    <td width="50%">
+      <strong>Settings → Features (Simple vs. Advanced)</strong><br>
+      <img src="docs/assets/screenshot-features.png" alt="llbox Settings Features split into Your view and Server-wide toggles">
+    </td>
+  </tr>
+</table>
+
 ## Quick start
+
+### Prebuilt binary (Linux / macOS)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/amenyxia/llbox/main/scripts/install.sh | bash
+llbox                      # runs the node; prints a one-time setup code
+```
+
+### Build from source
 
 ```sh
 scripts/build.sh           # builds the web UI, then ./llbox

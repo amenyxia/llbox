@@ -1,0 +1,54 @@
+name: Bug report
+description: Report a bug in llbox (daemon, gateway, mesh, web UI, or CLI)
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please include enough detail to reproduce it.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Exact commands, UI actions, or API calls to reproduce the issue.
+      placeholder: |
+        1. Run `llbox serve`
+        2. Open Models → Presets
+        3. Click ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: llbox version
+      description: Output of `llbox version` (or commit hash if built from source).
+      placeholder: v0.9.0
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system & architecture
+      options:
+        - Linux (amd64)
+        - Linux (arm64)
+        - macOS (Apple Silicon / arm64)
+        - macOS (Intel / amd64)
+        - Windows (amd64)
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or browser console output
+      description: Please redact any API keys or private hostnames.
+      render: shell

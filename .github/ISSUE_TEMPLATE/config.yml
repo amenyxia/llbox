@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Documentation & Guides
+    url: https://github.com/amenyxia/llbox#readme
+    about: Read the README and built-in documentation for setup and configuration help.

@@ -1,0 +1,35 @@
+name: Engine recipe request
+description: Suggest a new built-in runner or service recipe for llbox
+title: "[recipe]: "
+labels: ["recipe"]
+body:
+  - type: input
+    id: project
+    attributes:
+      label: Engine or service name
+      placeholder: e.g., KoboldCpp, ExLlamaV3, Whisper.cpp, Kokoro-FastAPI
+    validations:
+      required: true
+  - type: input
+    id: url
+    attributes:
+      label: Upstream repository / homepage
+      placeholder: https://github.com/...
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      options:
+        - Runner (loads models on demand, OpenAI/Anthropic/Ollama compatible)
+        - Service (persistent companion tool or API)
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Install & launch details
+      description: How is it typically installed (binary release, Python venv, build from source) and what endpoints/flags does it expose?
+    validations:
+      required: true

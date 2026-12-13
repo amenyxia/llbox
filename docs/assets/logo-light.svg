@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 64" width="380" height="64" fill="none">
+  <g transform="translate(0, 10)">
+    <rect x="1" y="1" width="42" height="42" rx="5" fill="#111418" stroke="#1E252E" stroke-width="1.5"/>
+    <rect x="8.5" y="9.5" width="27" height="6" rx="1.25" fill="#F8FAFC"/>
+    <rect x="8.5" y="19" width="18" height="6" rx="1.25" fill="#CBD5E1"/>
+    <rect x="29.5" y="19" width="6" height="6" rx="1.25" fill="#14B8A6"/>
+    <rect x="8.5" y="28.5" width="27" height="6" rx="1.25" fill="#64748B"/>
+  </g>
+  <text x="58" y="34" fill="#0F172A" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="26" font-weight="700" letter-spacing="-0.03em">llbox</text>
+  <text x="58" y="51" fill="#475569" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" letter-spacing="0.01em">local AI engine &amp; gateway manager</text>
+</svg>
