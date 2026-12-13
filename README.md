@@ -1,13 +1,20 @@
 # llbox
 
-Self-hosted manager for local AI engines and services: install and build
-engines from shareable recipes, run models and apps on demand, and serve them
-through one gateway with accounts, API keys, and limits.
+Self-hosted, single-binary manager for local AI engines and services: install
+and build engines from shareable recipes, run models and web apps on demand,
+and serve them across one or more machines through a unified gateway with
+accounts, API keys, usage stats, and MCP.
 
-> **Status: early development.** Recipes and installs, models and profiles,
-> Hugging Face downloads, scheduling, the gateway with keys and limits,
-> actions and panels, MCP, the web UI, linking computers (mesh), sharing
-> and recipe catalogs are in place — see [DESIGN.md](DESIGN.md).
+## Highlights
+
+- **Single static binary:** Go backend + embedded React UI + pure-Go SQLite (no CGO, no Docker required).
+- **Multi-engine & non-LLM services:** Built-in recipes for `llama.cpp`, `vLLM`, `SGLang`, `KTransformers`, `ComfyUI`, `Unsloth Studio`, and custom shareable recipes.
+- **Models, presets & layers:** Manage models by tag, edit per-model settings or raw `.ini` presets with per-engine preset switching, and download directly from Hugging Face.
+- **Unified gateway & MCP:** OpenAI (`/v1/*`) and Anthropic (`/anthropic/*`) endpoints, custom API key prefixes, rate/spend limits, Activity Stats charts, and built-in Streamable HTTP + stdio MCP (`llbox mcp`).
+- **Multi-computer mesh:** Link your own computers (and untrusted worker nodes) with Ed25519-signed requests, automatic LAN/VPN failover, and live 0-downtime binary hotswap.
+- **Simple by default:** Starts with just the basics; personal and server-wide advanced toggles live in **Settings → Features**, and full in-app docs live under **Docs**.
+
+See [DESIGN.md](DESIGN.md) for the full architecture.
 
 ## Quick start
 
@@ -342,7 +349,7 @@ llbox cost C 0.50/h      set what computer C costs per hour (--watts N --kwh P f
 llbox ui [on|local|off]  show or set who can open the web interface
 llbox setup-code         print a fresh first-run setup code
 llbox reset-password U   reset an account's password (needs access to the data dir)
-llbox mcp                MCP over stdio for desktop AI clients ($LLBOX_API_KEY)
+llbox mcp                MCP over stdio for desktop AI clients ($LLBOX_API_KEY, $LLBOX_URL)
 llbox version
 ```
 
@@ -389,3 +396,7 @@ go test -race ./...
 for os in linux darwin windows; do for arch in amd64 arm64; do
   GOOS=$os GOARCH=$arch go build -o /dev/null ./cmd/llbox; done; done
 ```
+
+## License
+
+[MIT](LICENSE)
