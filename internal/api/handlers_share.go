@@ -379,7 +379,7 @@ func (a *API) importModels(w http.ResponseWriter, r *http.Request, _ *auth.Princ
 			continue
 		}
 		m := models.Model{
-			InstallID: in.InstallID, Name: mc.Name, Family: mc.Family, Params: canonParams(cat, mc.Params),
+			InstallID: in.InstallID, Name: mc.Name, Params: canonParams(cat, mc.Params),
 			Tags: mc.Tags, Notes: mc.Notes,
 		}
 		for _, f := range mc.Files {

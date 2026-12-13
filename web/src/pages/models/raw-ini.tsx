@@ -252,9 +252,8 @@ function LiveIniEditor() {
         errorLabel="models.ini"
         description={
           <>
-            Live <code className="text-fg">models.ini</code> for this engine. Supports engine defaults <code className="text-fg">[*]</code>, family layers{" "}
-            <code className="text-fg">[family.&lt;name&gt;]</code>, tag layers <code className="text-fg">[tag.&lt;name&gt;]</code>, and model sections{" "}
-            <code className="text-fg">[&lt;model-id&gt;]</code>.
+            Live <code className="text-fg">models.ini</code> for this engine. Supports engine defaults <code className="text-fg">[*]</code>, tag layers{" "}
+            <code className="text-fg">[tag.&lt;name&gt;]</code>, and model sections <code className="text-fg">[&lt;model-id&gt;]</code>.
           </>
         }
         text={text}

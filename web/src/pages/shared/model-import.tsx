@@ -6,7 +6,7 @@ import { useCan } from "@/lib/auth";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
-export type ModelConfig = { id: string; name?: string; family?: string };
+export type ModelConfig = { id: string; name?: string };
 export type Bundle = { version: number; kind: string; recipe?: string; models?: ModelConfig[]; profiles?: Record<string, Record<string, string>>; note?: string };
 type Result = { created: string[]; skipped: string[]; renamed: { from: string; to: string }[]; profiles_created: string[]; warnings: string[] };
 

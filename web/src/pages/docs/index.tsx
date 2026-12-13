@@ -193,7 +193,7 @@ export function DocsPage({ topic }: { topic?: string }) {
       {/* Mobile topic search + strips */}
       <div className="mb-4 space-y-2 lg:hidden">
         <DocsSearchInput value={query} onChange={setQuery} />
-        <div className="flex gap-1.5 overflow-x-auto pb-1" role="navigation" aria-label="Documentation topics">
+        <div className="flex gap-2 overflow-x-auto pb-1" role="navigation" aria-label="Documentation topics">
           {filteredEntries.length > 0 ? (
             filteredEntries.map(({ topic: t, subdocs }) => {
               const on = t.id === activeId;
@@ -228,7 +228,7 @@ export function DocsPage({ topic }: { topic?: string }) {
         </div>
 
         {current.subdocs.length > 1 ? (
-          <div className="flex gap-1.5 overflow-x-auto pb-1" role="navigation" aria-label="Topic sections">
+          <div className="mt-2 flex gap-2 overflow-x-auto pb-1" role="navigation" aria-label="Topic sections">
             {current.subdocs.map((s) => {
               const subOn = s.id === activeSubId;
               return (
@@ -253,16 +253,16 @@ export function DocsPage({ topic }: { topic?: string }) {
       <div className="grid gap-6 lg:grid-cols-[240px_minmax(0,1fr)]">
         {/* Desktop topic -> subdoc sidebar tree */}
         <nav aria-label="Documentation topics" className="hidden lg:block">
-          <div className="sticky top-20 space-y-2 rounded-[3px] border border-line bg-surface p-2">
-            <DocsSearchInput value={query} onChange={setQuery} />
-            <div className="flex flex-col gap-0.5">
+          <div className="sticky top-20 rounded-[3px] border border-line bg-surface p-3">
+            <DocsSearchInput value={query} onChange={setQuery} className="mb-3" />
+            <div className="flex flex-col gap-1.5">
               {filteredEntries.length > 0 ? (
                 filteredEntries.map(({ topic: t, subdocs }) => {
                   const on = t.id === activeId;
                   const showSubdocs = hasQuery ? subdocs.length > 0 : on && t.subdocs.length > 0;
                   const hasMultipleSubdocs = t.subdocs.length > 1;
                   return (
-                    <div key={t.id} className="space-y-0.5">
+                    <div key={t.id}>
                       <Link
                         to="/docs/$topic"
                         params={{ topic: t.id }}
@@ -277,7 +277,7 @@ export function DocsPage({ topic }: { topic?: string }) {
                           }
                         }}
                         className={cn(
-                          "flex h-8.5 items-center gap-2 rounded-r-[3px] rounded-l-none border-l-2 px-2.5 text-[13.5px] font-medium transition-colors [&_svg]:size-4",
+                          "flex h-9 items-center gap-2.5 rounded-r-[3px] rounded-l-none border-l-2 px-3 text-[13.5px] font-medium transition-colors [&_svg]:size-4",
                           on ? "border-accent bg-raised/70 text-fg" : "border-transparent text-muted hover:bg-raised/50 hover:text-fg",
                         )}
                       >
@@ -291,7 +291,7 @@ export function DocsPage({ topic }: { topic?: string }) {
                       </Link>
 
                       {showSubdocs ? (
-                        <div className="ml-3 flex flex-col gap-0.5 border-l border-line pl-2">
+                        <div className="mt-1.5 mb-1 ml-3.5 flex flex-col gap-1 border-l border-line pl-2.5">
                           {subdocs.map((s) => {
                             const subOn = on && s.id === activeSubId;
                             if (on) {
@@ -302,7 +302,7 @@ export function DocsPage({ topic }: { topic?: string }) {
                                   onClick={() => selectSubdoc(s.id)}
                                   aria-current={subOn ? "page" : undefined}
                                   className={cn(
-                                    "flex min-h-7 w-full items-center rounded-r-[3px] rounded-l-none border-l-2 px-2 py-1 text-left text-[12.5px] transition-colors",
+                                    "flex w-full items-center rounded-r-[3px] rounded-l-none border-l-2 px-2.5 py-1.5 text-left text-[12.5px] leading-snug transition-colors",
                                     subOn
                                       ? "border-accent bg-raised/70 font-medium text-fg"
                                       : "border-transparent text-muted hover:bg-raised/50 hover:text-fg",
@@ -320,7 +320,7 @@ export function DocsPage({ topic }: { topic?: string }) {
                                 onClick={() => {
                                   pendingSubRef.current = { topicId: t.id, subId: s.id };
                                 }}
-                                className="flex min-h-7 items-center rounded-r-[3px] rounded-l-none border-l-2 border-transparent px-2 py-1 text-[12.5px] text-muted transition-colors hover:bg-raised/50 hover:text-fg"
+                                className="flex items-center rounded-r-[3px] rounded-l-none border-l-2 border-transparent px-2.5 py-1.5 text-[12.5px] leading-snug text-muted transition-colors hover:bg-raised/50 hover:text-fg"
                               >
                                 <span className="truncate">{s.title}</span>
                               </Link>

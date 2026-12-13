@@ -14,7 +14,6 @@ const model: Model = {
   id: "qwen3",
   install_id: "llama",
   name: "Qwen 3",
-  family: "qwen",
   files: [],
   params: { "ctx-size": "8192", "custom-flag": "42" },
   tags: [],

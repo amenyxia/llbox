@@ -81,8 +81,8 @@ func TestFeaturesInUsePerFeature(t *testing.T) {
 	}
 
 	// macros
-	if _, err := a.n.db.ExecContext(ctx, `INSERT INTO models(id, install_id, name, family, params, created_at, updated_at)
-		VALUES ('m1', 'i', 'm1', 'f', '{"ctx-size":"${{ 4096 }}"}', 1, 1)`); err != nil {
+	if _, err := a.n.db.ExecContext(ctx, `INSERT INTO models(id, install_id, name, params, created_at, updated_at)
+		VALUES ('m1', 'i', 'm1', '{"ctx-size":"${{ 4096 }}"}', 1, 1)`); err != nil {
 		t.Fatal(err)
 	}
 	f = getFeatures(t, a)

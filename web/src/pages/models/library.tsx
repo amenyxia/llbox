@@ -45,7 +45,7 @@ export function parseIniSections(content: string): string[] {
     const end = line.indexOf("]");
     if (end <= 1) continue;
     const name = line.slice(1, end).trim();
-    if (!name || name.toUpperCase() === "DEFAULT" || name === "*" || name.startsWith("family.")) continue;
+    if (!name || name.toUpperCase() === "DEFAULT" || name === "*" || name.startsWith("tag.")) continue;
     if (!seen.has(name)) {
       seen.add(name);
       out.push(name);
@@ -682,8 +682,8 @@ function NewPresetDialog({ existingNames, onClose }: { existingNames: string[]; 
 
         <div className="space-y-2">
           <p className="text-xs text-muted">
-            Include at least one <code className="text-fg">[model-id]</code> section alongside optional <code className="text-fg">[*]</code> defaults,{" "}
-            <code className="text-fg">[family.*]</code>, or <code className="text-fg">[tag.*]</code> layers.
+            Include at least one <code className="text-fg">[model-id]</code> section alongside optional <code className="text-fg">[*]</code> defaults{" "}
+            or <code className="text-fg">[tag.*]</code> layers.
           </p>
           {source === "engine" && seedQ.isPending ? (
             <Skeleton className="h-60" />

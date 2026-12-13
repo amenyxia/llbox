@@ -49,7 +49,7 @@ func TestCRUDAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.Name != "Qwen-27B" || m.Family != "Qwen" || m.Tags == nil || m.CreatedAt.IsZero() {
+	if m.Name != "Qwen-27B" || m.Tags == nil || m.CreatedAt.IsZero() {
 		t.Fatalf("defaults: %+v", m)
 	}
 	if _, err := s.Create(ctx, Model{ID: "Qwen-27B", InstallID: "llama"}); !errors.Is(err, ErrExists) {
@@ -118,18 +118,10 @@ func TestCRUDAndValidation(t *testing.T) {
 	}
 }
 
-func TestDefaultFamily(t *testing.T) {
-	for id, want := range map[string]string{"Qwen-27B-V": "Qwen", "Gemma4-12B": "Gemma4", "solo": "solo", "a.b-c": "a.b"} {
-		if got := DefaultFamily(id); got != want {
-			t.Errorf("DefaultFamily(%q) = %q, want %q", id, got, want)
-		}
-	}
-}
-
 func TestLayersAndProfiles(t *testing.T) {
 	ctx := context.Background()
 	s := newStore(t)
-	for _, sc := range []string{"", "bogus", "install:", "family:x", "family:x/", "family:/x", "tag:", "tag:x", "tag:x/", "tag:/x", "profile:"} {
+	for _, sc := range []string{"", "bogus", "install:", "family:x/y", "tag:", "tag:x", "tag:x/", "tag:/x", "profile:"} {
 		if err := s.SetLayer(ctx, sc, map[string]string{"a": "1"}); err == nil {
 			t.Errorf("scope %q accepted", sc)
 		}
@@ -202,14 +194,14 @@ func TestLayersAndProfiles(t *testing.T) {
 func TestResolve(t *testing.T) {
 	ctx := context.Background()
 	s := newStore(t)
-	m, err := s.Create(ctx, Model{ID: "Qwen-1", InstallID: "ll", Params: map[string]string{"c": "8192", "temp": "0.5", "jinja": ""}})
+	m, err := s.Create(ctx, Model{ID: "Qwen-1", InstallID: "ll", Tags: []string{"Qwen"}, Params: map[string]string{"c": "8192", "temp": "0.5", "jinja": ""}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.SetLayer(ctx, "install:ll", map[string]string{"ctx-size": "2048", "flash-attn": "true", "ngl": "99"})
-	s.SetLayer(ctx, "family:ll/Qwen", map[string]string{"temp": "0.7", "top-p": "0.9"})
-	s.SetLayer(ctx, "family:ll/Other", map[string]string{"zzz": "1"})
-	s.SetLayer(ctx, "family:other/Qwen", map[string]string{"yyy": "1"})
+	s.SetLayer(ctx, "tag:ll/Qwen", map[string]string{"temp": "0.7", "top-p": "0.9"})
+	s.SetLayer(ctx, "tag:ll/Other", map[string]string{"zzz": "1"})
+	s.SetLayer(ctx, "tag:other/Qwen", map[string]string{"yyy": "1"})
 	s.SetLayer(ctx, "profile:fast", map[string]string{"c": "1024", "top-p": "0.5"})
 	s.SetActiveProfile(ctx, "ll", "fast")
 
@@ -242,7 +234,7 @@ func TestResolve(t *testing.T) {
 			if c.Value != "1024" || c.Source != "profile:fast" || !reflect.DeepEqual(c.Overridden, []string{"install", "model"}) {
 				t.Fatalf("ctx-size = %+v", c)
 			}
-			if e := get(t, eff, "temp"); e.Value != "0.5" || e.Source != "model" || !reflect.DeepEqual(e.Overridden, []string{"family"}) {
+			if e := get(t, eff, "temp"); e.Value != "0.5" || e.Source != "model" || !reflect.DeepEqual(e.Overridden, []string{"tag:Qwen"}) {
 				t.Fatalf("temp = %+v", e)
 			}
 			if e := get(t, eff, "top-p"); e.Value != "0.5" || e.Source != "profile:fast" {
@@ -270,7 +262,7 @@ func TestResolve(t *testing.T) {
 			if e := get(t, eff, "ctx-size"); e.Value != "8192" || e.Source != "model" {
 				t.Fatalf("ctx-size = %+v", e)
 			}
-			if e := get(t, eff, "temp"); e.Source != "request" || !reflect.DeepEqual(e.Overridden, []string{"family", "model"}) {
+			if e := get(t, eff, "temp"); e.Source != "request" || !reflect.DeepEqual(e.Overridden, []string{"tag:Qwen", "model"}) {
 				t.Fatalf("temp = %+v", e)
 			}
 		}},
@@ -308,11 +300,11 @@ func TestImportFixture(t *testing.T) {
 	if !reflect.DeepEqual(inst, want) {
 		t.Fatalf("install layer = %v", inst)
 	}
-	if fam, _ := s.GetLayer(ctx, "family:llama/Qwen"); fam["temp"] != "0.7" || fam["top-p"] != "0.95" {
-		t.Fatalf("family = %v", fam)
+	if tag, _ := s.GetLayer(ctx, "tag:llama/Qwen"); tag["temp"] != "0.7" || tag["top-p"] != "0.95" {
+		t.Fatalf("tag = %v", tag)
 	}
 	l, _ := s.Get(ctx, "Laguna-S-2.1-118B-A8B")
-	if l.Family != "Laguna" || l.Params["ctx-size"] != "8192" || l.Params["n-gpu-layers"] != "48" || l.Params["split-mode"] != "tensor" || l.Params["spec-type"] != "draft-dflash" {
+	if l.Params["ctx-size"] != "8192" || l.Params["n-gpu-layers"] != "48" || l.Params["split-mode"] != "tensor" || l.Params["spec-type"] != "draft-dflash" {
 		t.Fatalf("laguna = %+v", l)
 	}
 	wantFiles := []File{{Path: "/srv/models/laguna/S-2.1/laguna-s-2.1-Q4_K_M.gguf", Role: "model"}, {Path: "/srv/models/laguna/S-2.1/laguna-s-2.1-DFlash-BF16.gguf", Role: "draft"}}
@@ -332,11 +324,11 @@ func TestImportFixture(t *testing.T) {
 	} else if _, ok := g.Params["kv-unified"]; !ok {
 		t.Fatal("bare flag missing")
 	}
-	// Alias resolution: Qwen-27B inherits family temp overridden by its own.
+	// Alias resolution: Qwen-27B inherits tag:Qwen temp overridden by its own.
 	q, _ := s.Get(ctx, "Qwen-27B")
 	eff, _ := s.Resolve(ctx, q, testAliases, "", nil)
 	for _, e := range eff {
-		if e.Key == "temp" && e.Value != "1" {
+		if e.Key == "temp" && (e.Value != "1" || !reflect.DeepEqual(e.Overridden, []string{"tag:Qwen"})) {
 			t.Fatalf("temp = %+v", e)
 		}
 		if e.Key == "jinja" && e.Source != "install" {
@@ -439,9 +431,9 @@ func TestExportRoundTrip(t *testing.T) {
 	if _, err := s.ImportINI(ctx, "llama", fixture(t), testAliases, false, nil); err != nil {
 		t.Fatal(err)
 	}
-	// A model whose family is not the ID default must survive too.
-	s.Create(ctx, Model{ID: "Custom-1", InstallID: "llama", Family: "Special", Files: []File{{Path: "rel/x.gguf", Role: "model"}}})
-	s.SetLayer(ctx, "family:llama/Special", map[string]string{"temp": "0.1"})
+	// A model with explicit tags and tag layer must survive too.
+	s.Create(ctx, Model{ID: "Custom-1", InstallID: "llama", Tags: []string{"Special"}, Files: []File{{Path: "rel/x.gguf", Role: "model"}}})
+	s.SetLayer(ctx, "tag:llama/Special", map[string]string{"temp": "0.1"})
 	out1, err := s.ExportINI(ctx, "llama", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -450,15 +442,15 @@ func TestExportRoundTrip(t *testing.T) {
 	if !strings.HasPrefix(text, "[*]\n") {
 		t.Fatalf("export should start with [*]:\n%s", text)
 	}
-	iStar, iFam, iModel := strings.Index(text, "[*]"), strings.Index(text, "[family."), strings.Index(text, "[Custom-1]")
-	if !(iStar < iFam && iFam < iModel) {
+	iStar, iTag, iModel := strings.Index(text, "[*]"), strings.Index(text, "[tag."), strings.Index(text, "[Custom-1]")
+	if !(iStar < iTag && iTag < iModel) {
 		t.Fatalf("section order wrong:\n%s", text)
 	}
 	if !strings.Contains(text, "\nkv-unified\n") || !strings.Contains(text, "model-draft = /srv/models/gemma-4/12B-QAT-GGUF/mtp-gemma-4-12B-it.gguf") {
 		t.Fatalf("bare flag / draft missing:\n%s", text)
 	}
-	if strings.Contains(text, "[family.Gemma4]") {
-		t.Fatal("unexpected family section")
+	if strings.Contains(text, "[tag.Gemma4]") {
+		t.Fatal("unexpected tag section")
 	}
 	out2, _ := s.ExportINI(ctx, "llama", nil)
 	if !bytes_equal(out1, out2) {
@@ -481,7 +473,7 @@ func TestExportRoundTrip(t *testing.T) {
 	m2, _ := s2.List(ctx, "llama")
 	for i := range m1 {
 		a, b := m1[i], m2[i]
-		if a.ID != b.ID || a.Family != b.Family || !reflect.DeepEqual(a.Files, b.Files) || !reflect.DeepEqual(a.Params, b.Params) {
+		if a.ID != b.ID || !reflect.DeepEqual(a.Tags, b.Tags) || !reflect.DeepEqual(a.Files, b.Files) || !reflect.DeepEqual(a.Params, b.Params) {
 			t.Fatalf("model %s differs: %+v vs %+v", a.ID, a, b)
 		}
 	}
@@ -575,9 +567,8 @@ func TestResolveTagPrecedence(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.SetLayer(ctx, InstallScope("ll"), map[string]string{"temp": "0.1", "top-p": "0.5", "threads": "4", "c": "2048"})
-	s.SetLayer(ctx, FamilyScope("ll", "Qwen"), map[string]string{"temp": "0.2", "top-p": "0.6", "top-k": "20"})
 	s.SetLayer(ctx, TagScope("ll", "vision"), map[string]string{"temp": "0.3", "top-p": "0.7", "image-max-tokens": "1120"})
-	s.SetLayer(ctx, TagScope("ll", "reasoning"), map[string]string{"temp": "0.4", "image-max-tokens": "2048"})
+	s.SetLayer(ctx, TagScope("ll", "reasoning"), map[string]string{"temp": "0.4", "image-max-tokens": "2048", "top-k": "20"})
 	s.SetLayer(ctx, TagScope("ll", "unused"), map[string]string{"threads": "99"})
 	s.SetLayer(ctx, ProfileScope("fast"), map[string]string{"c": "32768", "batch-size": "512"})
 	s.SetActiveProfile(ctx, "ll", "fast")
@@ -590,20 +581,20 @@ func TestResolveTagPrecedence(t *testing.T) {
 	for _, e := range eff {
 		byKey[e.Key] = e
 	}
-	// install < family < tag:vision < tag:reasoning < model < profile:fast < request
+	// install < tag:vision < tag:reasoning < model < profile:fast < request
 	if e := byKey["threads"]; e.Value != "4" || e.Source != "install" || len(e.Overridden) != 0 {
 		t.Fatalf("threads = %+v", e)
 	}
-	if e := byKey["top-k"]; e.Value != "20" || e.Source != "family" || len(e.Overridden) != 0 {
+	if e := byKey["top-k"]; e.Value != "20" || e.Source != "tag:reasoning" || len(e.Overridden) != 0 {
 		t.Fatalf("top-k = %+v", e)
 	}
-	if e := byKey["top-p"]; e.Value != "0.7" || e.Source != "tag:vision" || !reflect.DeepEqual(e.Overridden, []string{"install", "family"}) {
+	if e := byKey["top-p"]; e.Value != "0.7" || e.Source != "tag:vision" || !reflect.DeepEqual(e.Overridden, []string{"install"}) {
 		t.Fatalf("top-p = %+v", e)
 	}
 	if e := byKey["image-max-tokens"]; e.Value != "2048" || e.Source != "tag:reasoning" || !reflect.DeepEqual(e.Overridden, []string{"tag:vision"}) {
 		t.Fatalf("image-max-tokens = %+v", e)
 	}
-	if e := byKey["temp"]; e.Value != "0.9" || e.Source != "model" || !reflect.DeepEqual(e.Overridden, []string{"install", "family", "tag:vision", "tag:reasoning"}) {
+	if e := byKey["temp"]; e.Value != "0.9" || e.Source != "model" || !reflect.DeepEqual(e.Overridden, []string{"install", "tag:vision", "tag:reasoning"}) {
 		t.Fatalf("temp = %+v", e)
 	}
 	if e := byKey["ctx-size"]; e.Value != "32768" || e.Source != "profile:fast" || !reflect.DeepEqual(e.Overridden, []string{"install", "model"}) {
@@ -620,7 +611,7 @@ func TestTagINIImportExport(t *testing.T) {
 	ini := `[*]
 flash-attn = true
 
-[family.Qwen]
+[tag.Qwen]
 top-p = 0.95
 
 [tag.zeta]
@@ -688,11 +679,11 @@ model = qwen.gguf
 	}
 	text := string(exported)
 	iStar := strings.Index(text, "[*]")
-	iFam := strings.Index(text, "[family.Qwen]")
+	iTagQ := strings.Index(text, "[tag.Qwen]")
 	iTagA := strings.Index(text, "[tag.alpha]")
 	iTagZ := strings.Index(text, "[tag.zeta]")
 	iModel := strings.Index(text, "[Qwen-1]")
-	if !(0 == iStar && iStar < iFam && iFam < iTagA && iTagA < iTagZ && iTagZ < iModel) {
+	if !(0 == iStar && iStar < iTagQ && iTagQ < iTagA && iTagA < iTagZ && iTagZ < iModel) {
 		t.Fatalf("section order wrong:\n%s", text)
 	}
 

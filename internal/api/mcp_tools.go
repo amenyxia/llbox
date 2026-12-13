@@ -161,7 +161,7 @@ func mcpModelTools() []mcpTool {
 				return s.get("/api/v2/models?install=" + url.QueryEscape(a.str("install")))
 			}},
 		{name: "get_model", title: "Get a model", cap: auth.ModelsRead, readOnly: true,
-			desc:     "A model's files and settings, plus its effective parameters and which layer (install, family, model, profile) each value comes from.",
+			desc:     "A model's files and settings, plus its effective parameters and which layer (install, tag, model, profile) each value comes from.",
 			props:    map[string]any{"id": str("model id")},
 			required: []string{"id"},
 			run: func(s *mcpSession, a args) (any, error) {

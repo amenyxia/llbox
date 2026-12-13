@@ -139,7 +139,6 @@ type modelInput struct {
 	ID        string            `json:"id"`
 	InstallID string            `json:"install_id"`
 	Name      *string           `json:"name"`
-	Family    *string           `json:"family"`
 	Files     *[]models.File    `json:"files"`
 	Params    map[string]string `json:"params"`
 	Tags      *[]string         `json:"tags"`
@@ -176,9 +175,6 @@ func (a *API) createModel(w http.ResponseWriter, r *http.Request, _ *auth.Princi
 	m := models.Model{ID: in.ID, InstallID: in.InstallID, Params: canonParams(cat, in.Params)}
 	if in.Name != nil {
 		m.Name = *in.Name
-	}
-	if in.Family != nil {
-		m.Family = *in.Family
 	}
 	if in.Files != nil {
 		m.Files = *in.Files
@@ -230,7 +226,7 @@ func (a *API) updateModel(w http.ResponseWriter, r *http.Request, _ *auth.Princi
 		a.writeModelsErr(w, err)
 		return
 	}
-	patch := models.Patch{Name: in.Name, Family: in.Family, Files: in.Files, Tags: in.Tags, Notes: in.Notes}
+	patch := models.Patch{Name: in.Name, Files: in.Files, Tags: in.Tags, Notes: in.Notes}
 	if in.Params != nil {
 		cat, err := a.catalogFor(ctx, cur.InstallID)
 		if err != nil {
@@ -342,8 +338,6 @@ func (a *API) putLayer(w http.ResponseWriter, r *http.Request, _ *auth.Principal
 	switch {
 	case strings.HasPrefix(scope, "install:"):
 		installID = strings.TrimPrefix(scope, "install:")
-	case strings.HasPrefix(scope, "family:"):
-		installID, _, _ = strings.Cut(strings.TrimPrefix(scope, "family:"), "/")
 	case strings.HasPrefix(scope, "tag:"):
 		installID, _, _ = strings.Cut(strings.TrimPrefix(scope, "tag:"), "/")
 	}

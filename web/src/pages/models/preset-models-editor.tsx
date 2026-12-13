@@ -34,7 +34,7 @@ export type SectionFilter = "models" | "layers" | "all";
 
 function classifySectionKind(name: string): IniSection["kind"] {
   if (name === "*" || name.toUpperCase() === "DEFAULT") return "global";
-  if (name.startsWith("family.") || name.startsWith("tag.")) return "layer";
+  if (name.startsWith("tag.")) return "layer";
   return "model";
 }
 
@@ -398,16 +398,16 @@ const ADD_SECTION_COPY: Record<
   },
   layers: {
     title: "Add layer",
-    description: "Add [*] global defaults or a [family.*] / [tag.*] parameter layer.",
-    placeholder: "e.g. family.qwen, tag.vision, or *",
-    help: "Examples: family.qwen, tag.vision, or *.",
+    description: "Add [*] global defaults or a [tag.*] parameter layer.",
+    placeholder: "e.g. tag.vision or *",
+    help: "Examples: tag.vision or *.",
     submitLabel: "Add layer",
   },
   all: {
     title: "Add section",
-    description: "Add a [model] section, a [family.*] or [tag.*] layer, or [*] global defaults.",
+    description: "Add a [model] section, a [tag.*] layer, or [*] global defaults.",
     placeholder: "e.g. Qwen-27B",
-    help: "Examples: Qwen-27B, family.qwen, tag.vision, or *.",
+    help: "Examples: Qwen-27B, tag.vision, or *.",
     submitLabel: "Add section",
   },
 };
@@ -835,7 +835,7 @@ export function PresetModelsEditor({
               ) : undefined
             }
           >
-            Add <code className="text-fg">[*]</code> global defaults or a <code className="text-fg">[family.*]</code> /{" "}
+            Add <code className="text-fg">[*]</code> global defaults or a{" "}
             <code className="text-fg">[tag.*]</code> layer to share parameters across models in this preset.
           </Empty>
         ) : filteredLayers.length === 0 ? (
@@ -903,7 +903,7 @@ export function PresetModelsEditor({
                   {defaultSections.length}
                 </Badge>
                 <span className="hidden truncate text-xs text-muted sm:inline">
-                  Shared [*], [family.*], and [tag.*] settings
+                  Shared [*] and [tag.*] settings
                 </span>
               </button>
 

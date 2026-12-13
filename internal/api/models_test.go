@@ -48,7 +48,7 @@ func TestModelsAPI(t *testing.T) {
 	owner.expect(r, 201, "")
 	var m models.Model
 	r.decode(t, &m)
-	if m.Family != "Qwen" || m.Params["ctx-size"] != "8192" || m.Params["n-gpu-layers"] != "99" {
+	if m.Params["ctx-size"] != "8192" || m.Params["n-gpu-layers"] != "99" {
 		t.Fatalf("created = %+v", m)
 	}
 	owner.expect(owner.post("/api/v2/models", map[string]any{"id": "Qwen-9B", "install_id": "llama"}), 409, "exists")

@@ -25,15 +25,9 @@ const EDITOR_MODES: readonly { value: EditorMode; label: string }[] = [
   { value: "raw", label: "Raw key = value" },
 ];
 
-function scopeMeta(scope: string): { kind: "install" | "family" | "tag" | "profile"; title: string; iniTag: string } {
+function scopeMeta(scope: string): { kind: "install" | "tag" | "profile"; title: string; iniTag: string } {
   if (scope.startsWith("install:")) {
     return { kind: "install", title: "Engine default", iniTag: "[*]" };
-  }
-  if (scope.startsWith("family:")) {
-    const rest = scope.slice("family:".length);
-    const slash = rest.indexOf("/");
-    const fam = slash >= 0 ? rest.slice(slash + 1) : rest;
-    return { kind: "family", title: fam, iniTag: `[family.${fam}]` };
   }
   if (scope.startsWith("tag:")) {
     const rest = scope.slice("tag:".length);
@@ -202,23 +196,12 @@ export function LayersEditor() {
     // If switching engine while viewing another engine's scope, switch to the new engine's default.
     if (selectedScope.startsWith("install:") && selectedScope !== `install:${effectiveInstall}`) {
       setSelectedScope(`install:${effectiveInstall}`);
-    } else if (selectedScope.startsWith("family:") && !selectedScope.startsWith(`family:${effectiveInstall}/`)) {
-      setSelectedScope(`install:${effectiveInstall}`);
     } else if (selectedScope.startsWith("tag:") && !selectedScope.startsWith(`tag:${effectiveInstall}/`)) {
       setSelectedScope(`install:${effectiveInstall}`);
     }
   }, [effectiveInstall, selectedScope]);
 
-  const familyPrefix = `family:${effectiveInstall}/`;
   const tagPrefix = `tag:${effectiveInstall}/`;
-
-  const familyScopes = useMemo(() => {
-    if (!effectiveInstall) return [];
-    const set = new Set<string>();
-    for (const l of storedLayers) if (l.scope.startsWith(familyPrefix)) set.add(l.scope);
-    for (const s of pendingScopes) if (s.startsWith(familyPrefix)) set.add(s);
-    return [...set].sort();
-  }, [effectiveInstall, familyPrefix, storedLayers, pendingScopes]);
 
   const tagScopes = useMemo(() => {
     if (!effectiveInstall) return [];
@@ -235,16 +218,7 @@ export function LayersEditor() {
     return [...set].sort();
   }, [storedLayers, pendingScopes]);
 
-  // Suggestions for families/tags already used on models of this engine without a layer yet.
-  const suggestedFamilies = useMemo(() => {
-    const used = new Set<string>();
-    for (const m of models.data ?? []) {
-      if (m.install_id === effectiveInstall && m.family) used.add(m.family);
-    }
-    for (const sc of familyScopes) used.delete(sc.slice(familyPrefix.length));
-    return [...used].sort();
-  }, [models.data, effectiveInstall, familyScopes, familyPrefix]);
-
+  // Suggestions for tags already used on models of this engine without a layer yet.
   const suggestedTags = useMemo(() => {
     const used = new Set<string>();
     for (const m of models.data ?? []) {
@@ -267,7 +241,6 @@ export function LayersEditor() {
 
   const catalogInstall = useMemo(() => {
     if (activeScope.startsWith("install:")) return activeScope.slice("install:".length);
-    if (activeScope.startsWith("family:")) return activeScope.slice("family:".length).split("/")[0];
     if (activeScope.startsWith("tag:")) return activeScope.slice("tag:".length).split("/")[0];
     return effectiveInstall;
   }, [activeScope, effectiveInstall]);
@@ -439,7 +412,7 @@ export function LayersEditor() {
   if (runners.length === 0 && profileScopes.length === 0) {
     return (
       <Empty icon={<LayersIcon />} title="No runner engines installed">
-        Install an engine first to configure engine, family, or tag parameter layers, or add a profile below.
+        Install an engine first to configure engine or tag parameter layers, or add a profile below.
       </Empty>
     );
   }
@@ -474,35 +447,6 @@ export function LayersEditor() {
                 active={activeScope === `install:${effectiveInstall}`}
                 onSelect={setSelectedScope}
               />
-            </div>
-          ) : null}
-
-          {effectiveInstall ? (
-            <div className="p-1.5">
-              <div className="px-2 py-1 text-[11px] font-semibold tracking-wider text-faint uppercase">Families [family.*]</div>
-              {familyScopes.length === 0 ? (
-                <p className="px-2.5 py-1 text-xs text-faint">None yet</p>
-              ) : (
-                familyScopes.map((sc) => (
-                  <ScopeItem
-                    key={sc}
-                    scope={sc}
-                    label={sc.slice(familyPrefix.length)}
-                    count={Object.keys(storedMap.get(sc) ?? {}).length}
-                    unsaved={!storedMap.has(sc)}
-                    active={activeScope === sc}
-                    onSelect={setSelectedScope}
-                  />
-                ))
-              )}
-              {canEdit ? (
-                <AddScopeInline
-                  label="Add family"
-                  placeholder="e.g. qwen"
-                  suggestions={suggestedFamilies}
-                  onAdd={(name) => addScope(`${familyPrefix}${name}`)}
-                />
-              ) : null}
             </div>
           ) : null}
 
@@ -568,7 +512,7 @@ export function LayersEditor() {
       <div className="min-w-0 space-y-4">
         {!activeScope || !meta ? (
           <Empty icon={<LayersIcon />} title="Select a layer">
-            Choose an engine default, family, tag, or profile on the left to edit its parameters.
+            Choose an engine default, tag, or profile on the left to edit its parameters.
           </Empty>
         ) : (
           <Card variant="panel" className="overflow-hidden">
@@ -585,7 +529,6 @@ export function LayersEditor() {
                 <p className="mt-0.5 text-xs text-muted">
                   Scope: <code className="text-fg">{activeScope}</code>
                   {meta.kind === "install" ? " — inherited by every model on this engine." : null}
-                  {meta.kind === "family" ? " — overrides engine defaults for models in this family." : null}
                   {meta.kind === "tag" ? " — applied to models carrying this tag (in tag order)." : null}
                   {meta.kind === "profile" ? " — applied on top of models when this profile is active." : null}
                 </p>

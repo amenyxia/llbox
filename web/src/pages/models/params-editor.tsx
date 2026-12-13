@@ -46,7 +46,6 @@ export function parseIniLines(text: string): Params {
 
 function sourceLabel(s: string): string {
   if (s === "install") return "from the engine's shared settings";
-  if (s === "family") return "from the family settings";
   if (s === "model") return "set on this model";
   if (s === "request") return "from the request";
   if (s.startsWith("tag:")) return `from tag "${s.slice(4)}"`;

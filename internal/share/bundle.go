@@ -48,7 +48,6 @@ type Bundle struct {
 type ModelConfig struct {
 	ID     string            `json:"id" yaml:"id"`
 	Name   string            `json:"name,omitempty" yaml:"name,omitempty"`
-	Family string            `json:"family,omitempty" yaml:"family,omitempty"`
 	Files  []FileRef         `json:"files,omitempty" yaml:"files,omitempty"`
 	Params map[string]string `json:"params,omitempty" yaml:"params,omitempty"`
 	Tags   []string          `json:"tags,omitempty" yaml:"tags,omitempty"`
@@ -167,8 +166,8 @@ func (m *ModelConfig) validate() error {
 	if !models.ValidID(m.ID) {
 		return fmt.Errorf("invalid id %q", m.ID)
 	}
-	if len(m.Name) > 256 || len(m.Family) > 256 || strings.ContainsAny(m.Name+m.Family, "\r\n/[]") {
-		return errors.New("invalid name or family")
+	if len(m.Name) > 256 || strings.ContainsAny(m.Name, "\r\n/[]") {
+		return errors.New("invalid name")
 	}
 	if len(m.Notes) > 8192 || len(m.Tags) > 64 {
 		return errors.New("notes or tags too large")

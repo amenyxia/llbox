@@ -33,7 +33,7 @@ const secretRecipe = "recipe: 1\nid: needs-key\nname: Needs a key\nversion: \"1\
 func seedConfiguration(t *testing.T, n *Node) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := n.models.Create(ctx, models.Model{ID: "qwen", InstallID: "eng", Name: "Qwen", Family: "qwen",
+	if _, err := n.models.Create(ctx, models.Model{ID: "qwen", InstallID: "eng", Name: "Qwen",
 		Files: []models.File{{Path: "q/qwen.gguf", Role: "model", Source: "hf://org/qwen/qwen.gguf"}}, Params: map[string]string{"ctx-size": "4096"}, Tags: []string{"chat"}, Notes: "mine"}); err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func TestBackupPublishesOnChange(t *testing.T) {
 		t.Fatalf("an unchanged configuration was published again: %+v", m)
 	}
 	// A change is.
-	if _, err := a.n.models.Create(ctx, models.Model{ID: "m1", InstallID: "eng", Name: "M1", Family: "f"}); err != nil {
+	if _, err := a.n.models.Create(ctx, models.Model{ID: "m1", InstallID: "eng", Name: "M1"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.n.PublishBackup(ctx); err != nil {
@@ -582,7 +582,7 @@ func TestReplaceRestoresAWorker(t *testing.T) {
 		t.Fatalf("join: %d %s", st, out)
 	}
 	wid := w.n.mesh.ID.ID
-	if _, err := w.n.models.Create(ctx, models.Model{ID: "wmodel", InstallID: "eng", Name: "W", Family: "f"}); err != nil {
+	if _, err := w.n.models.Create(ctx, models.Model{ID: "wmodel", InstallID: "eng", Name: "W"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.n.mesh.SetPrefix(ctx, wid, "vv"); err != nil {

@@ -178,7 +178,6 @@ export type Model = {
   id: string;
   install_id: string;
   name: string;
-  family: string;
   files: ModelFile[];
   params: Record<string, string>;
   tags: string[];

@@ -9,12 +9,11 @@ const MINIMAL_PRESET_INI = `# Global defaults — apply to every model in this p
 ctx-size = 8192
 flash-attn = true
 
-# Family layer — applies to models in family "qwen"
-[family.qwen]
+# Tag layers — apply to models carrying those tags (in listed order)
+[tag.qwen]
 jinja = true
 cache-type-k = q8_0
 
-# Tag layers — apply to models carrying those tags
 [tag.vision]
 image-min-tokens = 1024
 
@@ -25,25 +24,18 @@ temp = 0.2
 [Qwen-27B]
 model = Qwen3-27B-Q4_K_M.gguf
 mmproj = mmproj-Qwen3-27B-F16.gguf
-llbox-family = qwen
-llbox-tags = vision, coding
+llbox-tags = qwen, vision, coding
 ctx-size = 32768`;
 
 const LAYER_GLOBAL_SYNTAX = `[*]
 ctx-size = 8192
 flash-attn = true`;
 
-const LAYER_FAMILY_SYNTAX = `# Layer definition
-[family.qwen]
+const LAYER_TAG_SYNTAX = `# Tag definitions
+[tag.qwen]
 jinja = true
 cache-type-k = q8_0
 
-# Inside a model section (or its Raw parameters box) to override ID-derived family:
-[My-Custom-Model]
-model = custom-qwen.gguf
-llbox-family = qwen`;
-
-const LAYER_TAG_SYNTAX = `# Tag definitions
 [tag.vision]
 temp = 0.4
 image-min-tokens = 1024
@@ -54,14 +46,14 @@ temp = 0.2
 # Attach one or multiple tags in order (later tags win on conflicts):
 [Qwen-27B]
 model = Qwen3-27B-Q4_K_M.gguf
-llbox-tags = vision, coding, reasoning`;
+llbox-tags = qwen, vision, coding`;
 
 const WORKED_PRECEDENCE_INI = `[*]
 ctx-size = 8192
 flash-attn = true
 temp = 0.7
 
-[family.qwen]
+[tag.qwen]
 jinja = true
 cache-type-k = q8_0
 
@@ -76,8 +68,7 @@ temp = 0.2
 model = Qwen/Qwen3-27B-Q4_K_M.gguf
 mmproj = Qwen/mmproj-Qwen3-27B-F16.gguf
 model-draft = Qwen/Qwen3-0.6B-Q8_0.gguf
-llbox-family = qwen
-llbox-tags = vision, coding
+llbox-tags = qwen, vision, coding
 ctx-size = 32768
 env.CUDA_VISIBLE_DEVICES = 0,1`;
 
@@ -217,9 +208,9 @@ export const CORE_TOPICS: TopicDef[] = [
                     "A saved .ini collection of models and shared rules tied to a runner engine, letting you switch entire setups (e.g. coding vs. vision) in one click.",
                 },
                 {
-                  term: "Layer ([*], [family.*], [tag.*])",
+                  term: "Layer ([*], [tag.*])",
                   meaning:
-                    "A reusable block of settings inherited by multiple models at once—globally [*], by architecture [family.*], or by label [tag.*].",
+                    "A reusable block of settings inherited by multiple models at once—[*] global defaults and [tag.*] tag layers.",
                 },
                 {
                   term: "VRAM vs. RAM",
@@ -328,7 +319,7 @@ export const CORE_TOPICS: TopicDef[] = [
   {
     id: "models",
     title: "Models & Presets",
-    summary: "Presets & .ini swapping, families/tags/layers, exact precedence order, env.* variables, and mesh routing.",
+    summary: "Presets & .ini swapping, tags & layers, exact precedence order, env.* variables, and mesh routing.",
     icon: <Boxes />,
     appRoute: { to: "/models", label: "Open Models" },
     keywords: [
@@ -337,12 +328,10 @@ export const CORE_TOPICS: TopicDef[] = [
       "presets",
       "ini",
       "layers",
-      "family",
-      "families",
-      "llbox-family",
       "tag",
       "tags",
       "llbox-tags",
+      "by tag",
       "profile",
       "precedence",
       "params",
@@ -402,8 +391,8 @@ export const CORE_TOPICS: TopicDef[] = [
                 <div className="rounded-[3px] border border-line bg-raised/35 p-3">
                   <div className="text-[13px] font-semibold text-fg">Layers view</div>
                   <p className="mt-1 text-[12.5px] leading-relaxed text-muted">
-                    Click any <code className="text-fg">[*]</code>, <code className="text-fg">[family.*]</code>, or{" "}
-                    <code className="text-fg">[tag.*]</code> section to manage shared rules inherited by matching models.
+                    Click any <code className="text-fg">[*]</code> or <code className="text-fg">[tag.*]</code> section to manage shared
+                    rules inherited by matching models.
                   </p>
                 </div>
                 <div className="rounded-[3px] border border-line bg-raised/35 p-3">
@@ -420,10 +409,10 @@ export const CORE_TOPICS: TopicDef[] = [
         ),
       },
       {
-        id: "families-and-tags",
-        title: "Families, tags & layers",
-        summary: "Define [*], [family.*], and [tag.*] layers, override llbox-family, attach ordered llbox-tags, and use profiles.",
-        keywords: ["family", "llbox-family", "tag", "llbox-tags", "layers", "global", "profile", "long-context", "low-vram"],
+        id: "tags-and-layers",
+        title: "Tags & layers",
+        summary: "Define [*] global defaults and [tag.*] layers, attach ordered llbox-tags, group models by tag, and use profiles.",
+        keywords: ["tag", "tags", "llbox-tags", "by tag", "layers", "global", "profile", "long-context", "low-vram"],
         render: () => (
           <>
             <Section
@@ -438,42 +427,8 @@ export const CORE_TOPICS: TopicDef[] = [
             </Section>
 
             <Section
-              title="Families ([family.<name>])"
-              description="Share architecture-wide flags like chat templates or KV-cache types across related models."
-            >
-              <p className="text-muted">
-                If you don&apos;t explicitly set a family, llbox automatically derives it from the text before the first{" "}
-                <code className="text-fg">-</code> in the model ID (for example, <code className="text-fg">Qwen-27B</code> → family{" "}
-                <code className="text-fg">Qwen</code>, <code className="text-fg">Llama-3-8B</code> → family{" "}
-                <code className="text-fg">Llama</code>).
-              </p>
-              <BulletList
-                items={[
-                  {
-                    label: "Override in .ini / Raw parameters box",
-                    text: (
-                      <>
-                        Add <code className="text-fg">llbox-family = qwen</code> inside the model&apos;s <code className="text-fg">[section]</code>{" "}
-                        or in its Raw parameters textbox.
-                      </>
-                    ),
-                  },
-                  {
-                    label: "Override in the Model Detail UI",
-                    text: (
-                      <>
-                        Go to <strong className="text-fg">Models → click model → Details tab → Family</strong> and enter the family name.
-                      </>
-                    ),
-                  },
-                ]}
-              />
-              <CodeBlock title="Family layer & override syntax" code={LAYER_FAMILY_SYNTAX} />
-            </Section>
-
-            <Section
               title="Tags ([tag.<name>]) & multiple tags"
-              description="Attach reusable capability labels across families—and control precedence by tag order."
+              description="Share architecture or capability settings with reusable tags—and control precedence by tag order."
             >
               <BulletList
                 items={[
@@ -481,7 +436,7 @@ export const CORE_TOPICS: TopicDef[] = [
                     label: "Set tags in .ini / Raw parameters box",
                     text: (
                       <>
-                        Use a comma-separated list: <code className="text-fg">llbox-tags = vision, coding, reasoning</code>.
+                        Use a comma-separated list: <code className="text-fg">llbox-tags = qwen, vision, coding</code>.
                       </>
                     ),
                   },
@@ -490,17 +445,26 @@ export const CORE_TOPICS: TopicDef[] = [
                     text: (
                       <>
                         Open <strong className="text-fg">Models → click model → Details tab → Tags</strong> and enter comma-separated tags (e.g.{" "}
-                        <code className="text-fg">vision, coding, reasoning</code>).
+                        <code className="text-fg">qwen, vision, coding</code>).
                       </>
                     ),
                   },
                   {
-                    label: "Order matters when tags overlap",
+                    label: "Left-to-right precedence when tags overlap",
                     text: (
                       <>
-                        Tags are applied left-to-right in the exact order listed. If two tags set the same key, later tags win over earlier
+                        Tags are applied left-to-right in the exact order listed. If multiple tags set the same key, later tags win over earlier
                         tags (below, <code className="text-fg">[tag.coding]</code> overrides <code className="text-fg">temp</code> from{" "}
                         <code className="text-fg">[tag.vision]</code>).
+                      </>
+                    ),
+                  },
+                  {
+                    label: "Group models on the Models list (By tag)",
+                    text: (
+                      <>
+                        Switch the Models list grouping to <strong className="text-fg">By tag</strong> to organize models by their unique tag
+                        combination (for example, grouping all <code className="text-fg">qwen, vision, coding</code> models together).
                       </>
                     ),
                   },
@@ -515,8 +479,10 @@ export const CORE_TOPICS: TopicDef[] = [
             >
               <p className="text-muted">
                 Named profiles (such as <code className="text-fg">long-context</code> or <code className="text-fg">low-vram</code>) let you
-                apply temporary tuning overrides across an engine&apos;s models. Activating a profile on an engine layers its settings on top of
-                each model&apos;s saved parameters without duplicating any model entries.
+                apply temporary tuning overrides across an engine&apos;s models without duplicating any model entries. Create a profile under{" "}
+                <strong className="text-fg">Models → Layers → Profiles → Add profile</strong>, then select it from the{" "}
+                <strong className="text-fg">Profile</strong> dropdown in any model&apos;s <strong className="text-fg">Settings</strong> tab to
+                activate it for that engine.
               </p>
             </Section>
           </>
@@ -525,7 +491,7 @@ export const CORE_TOPICS: TopicDef[] = [
       {
         id: "precedence-and-syntax",
         title: "Precedence, files & env.*",
-        summary: "Exact 6-layer resolution order, worked INI example with resolved values, and special keys reference.",
+        summary: "Exact 5-layer resolution order, worked INI example with resolved values, and special keys reference.",
         keywords: ["precedence", "resolve", "effective", "model", "mmproj", "model-draft", "hf://", "env.", "boolean"],
         render: () => (
           <>
@@ -534,17 +500,15 @@ export const CORE_TOPICS: TopicDef[] = [
               description="When multiple layers set the same parameter, later layers always win."
             >
               <div className="flex flex-wrap items-center gap-1.5 rounded-[3px] border border-line bg-raised/50 px-3.5 py-2.5 text-[12.5px]">
-                <Badge>1. Install / Global [*]</Badge>
+                <Badge>1. Engine default [*]</Badge>
                 <ArrowRight className="size-3.5 text-faint" />
-                <Badge>2. Family [family.*]</Badge>
+                <Badge>2. Tags [tag.*] (in listed order)</Badge>
                 <ArrowRight className="size-3.5 text-faint" />
-                <Badge>3. Tags [tag.*] (in listed order)</Badge>
+                <Badge tone="accent">3. Model [name]</Badge>
                 <ArrowRight className="size-3.5 text-faint" />
-                <Badge tone="accent">4. Model [name]</Badge>
+                <Badge>4. Profile</Badge>
                 <ArrowRight className="size-3.5 text-faint" />
-                <Badge>5. Profile</Badge>
-                <ArrowRight className="size-3.5 text-faint" />
-                <Badge tone="ok">6. Request overrides</Badge>
+                <Badge tone="ok">5. Request overrides</Badge>
                 <span className="ml-auto text-xs font-medium text-muted">Later layers win</span>
               </div>
               <p className="text-muted">
@@ -555,7 +519,7 @@ export const CORE_TOPICS: TopicDef[] = [
 
             <Section
               title="Worked example & resolved values"
-              description="Trace how each parameter resolves for [Qwen-27B] across global, family, ordered tags, and model settings."
+              description="Trace how each parameter resolves for [Qwen-27B] across global, ordered tags, and model settings."
             >
               <CodeBlock title="Preset .ini snippet" code={WORKED_PRECEDENCE_INI} />
               <Table>
@@ -576,7 +540,7 @@ export const CORE_TOPICS: TopicDef[] = [
                       <code>true</code>
                     </td>
                     <td>
-                      <Badge>1. Install / Global [*]</Badge>
+                      <Badge>1. Engine default [*]</Badge>
                     </td>
                     <td className="text-muted">Set in <code>[*]</code> and not overridden by later layers.</td>
                   </tr>
@@ -588,9 +552,9 @@ export const CORE_TOPICS: TopicDef[] = [
                       <code>true</code>
                     </td>
                     <td>
-                      <Badge>2. Family [family.qwen]</Badge>
+                      <Badge>2. Tag [tag.qwen]</Badge>
                     </td>
-                    <td className="text-muted">Matched via <code>llbox-family = qwen</code>.</td>
+                    <td className="text-muted">Applied from the first tag in <code>llbox-tags</code>.</td>
                   </tr>
                   <tr>
                     <td>
@@ -600,9 +564,9 @@ export const CORE_TOPICS: TopicDef[] = [
                       <code>q8_0</code>
                     </td>
                     <td>
-                      <Badge>2. Family [family.qwen]</Badge>
+                      <Badge>2. Tag [tag.qwen]</Badge>
                     </td>
-                    <td className="text-muted">Inherited from <code>[family.qwen]</code>.</td>
+                    <td className="text-muted">Inherited from <code>[tag.qwen]</code>.</td>
                   </tr>
                   <tr>
                     <td>
@@ -612,9 +576,9 @@ export const CORE_TOPICS: TopicDef[] = [
                       <code>1024</code>
                     </td>
                     <td>
-                      <Badge>3. Tag [tag.vision]</Badge>
+                      <Badge>2. Tag [tag.vision]</Badge>
                     </td>
-                    <td className="text-muted">Applied from the first tag in <code>llbox-tags</code>.</td>
+                    <td className="text-muted">Applied from <code>vision</code> in <code>llbox-tags</code>.</td>
                   </tr>
                   <tr>
                     <td>
@@ -624,7 +588,7 @@ export const CORE_TOPICS: TopicDef[] = [
                       <code>0.2</code>
                     </td>
                     <td>
-                      <Badge>3. Tag [tag.coding]</Badge>
+                      <Badge>2. Tag [tag.coding]</Badge>
                     </td>
                     <td className="text-muted">
                       Overrides <code>0.7</code> (<code>[*]</code>) and <code>0.4</code> (<code>[tag.vision]</code>) because <code>coding</code> is listed after <code>vision</code>.
@@ -638,7 +602,7 @@ export const CORE_TOPICS: TopicDef[] = [
                       <code>32768</code>
                     </td>
                     <td>
-                      <Badge tone="accent">4. Model [Qwen-27B]</Badge>
+                      <Badge tone="accent">3. Model [Qwen-27B]</Badge>
                     </td>
                     <td className="text-muted">
                       Overrides <code>8192</code> from <code>[*]</code> (would be overridden further if an active Profile or Request override sets <code>ctx-size</code>).
@@ -652,7 +616,7 @@ export const CORE_TOPICS: TopicDef[] = [
                       <code>0,1</code>
                     </td>
                     <td>
-                      <Badge tone="accent">4. Model [Qwen-27B]</Badge>
+                      <Badge tone="accent">3. Model [Qwen-27B]</Badge>
                     </td>
                     <td className="text-muted">Passed only to this model&apos;s spawned process environment.</td>
                   </tr>
@@ -708,20 +672,11 @@ export const CORE_TOPICS: TopicDef[] = [
                   </tr>
                   <tr>
                     <td>
-                      <code>llbox-family</code>
-                    </td>
-                    <td className="text-muted">Overrides the automatic ID-derived family (text before the first <code>-</code>).</td>
-                    <td>
-                      <code>llbox-family = qwen</code>
-                    </td>
-                  </tr>
-                  <tr>
-                    <td>
                       <code>llbox-tags</code>
                     </td>
                     <td className="text-muted">Comma-separated list of <code>[tag.*]</code> layers applied left-to-right.</td>
                     <td>
-                      <code>llbox-tags = vision, coding</code>
+                      <code>llbox-tags = qwen, vision, coding</code>
                     </td>
                   </tr>
                   <tr>
@@ -817,9 +772,12 @@ export const CORE_TOPICS: TopicDef[] = [
                 </tr>
               </tbody>
             </Table>
-            <Callout tone="info" title="Cost & speed routing">
-              The <code>:cheap</code> and <code>:fast</code> suffixes become active when <strong className="text-fg">Costs &amp; pricing</strong>{" "}
-              is enabled in <Link to="/settings" className="text-accent hover:underline">Settings</Link>.
+            <Callout tone="info" title="Prefixes, costs & speed routing">
+              Assign short prefixes (1–8 characters using lowercase letters and digits, e.g. <code>d</code>, <code>s</code>, or <code>m</code>)
+              on the <Link to="/network" className="text-accent hover:underline">Network</Link> page. The <code>:cheap</code> and{" "}
+              <code>:fast</code> suffixes become active when <strong className="text-fg">Costs &amp; pricing</strong> is enabled in{" "}
+              <Link to="/settings" className="text-accent hover:underline">Settings → Your features</Link> (using rates configured under{" "}
+              <strong className="text-fg">Settings → Pricing</strong>).
             </Callout>
           </Section>
         ),
@@ -947,12 +905,12 @@ export const CORE_TOPICS: TopicDef[] = [
                     text: (
                       <>
                         Customize which flags appear in Basic vs. Advanced view, adjust labels/groups, or click{" "}
-                        <strong className="text-fg">Add custom parameter</strong> to register engine flags not in the default schema. For
-                        example, add <code className="text-fg">cache-type-k</code> with type <code className="text-fg">choice</code> and options{" "}
-                        <code className="text-fg">f16, q8_0, q4_0</code>, or add a numeric flag like{" "}
-                        <code className="text-fg">gpu-memory-utilization</code> with type <code className="text-fg">float</code>,{" "}
-                        <code className="text-fg">Min = 0.1</code>, <code className="text-fg">Max = 0.98</code>, and{" "}
-                        <code className="text-fg">Step = 0.05</code>.
+                        <strong className="text-fg">Add custom parameter</strong> to register engine flags not in the default schema (with Flag key,
+                        Label, Type, Group, Default, and Basic visibility). For example, add <code className="text-fg">cache-type-k</code> with{" "}
+                        <code className="text-fg">Type = choice</code> and <code className="text-fg">Options = f16, q8_0, q4_0</code>, or add a
+                        numeric flag like <code className="text-fg">gpu-memory-utilization</code> with <code className="text-fg">Type = float</code>{" "}
+                        and edit its row to set <code className="text-fg">Min</code>, <code className="text-fg">Max</code>, and{" "}
+                        <code className="text-fg">Step</code> bounds.
                       </>
                     ),
                   },
@@ -1112,9 +1070,10 @@ export const CORE_TOPICS: TopicDef[] = [
                     label: "Hugging Face token for gated models",
                     text: (
                       <>
-                        Models that require license approval (such as Llama or Gemma) need a Hugging Face access token configured in{" "}
-                        <Link to="/settings" className="text-accent hover:underline">Settings</Link>. Tokens stay local to each node and are
-                        excluded from mesh backups.
+                        Models that require license approval (such as Llama or Gemma) need a read-only Hugging Face access token (
+                        <code className="text-fg">hf_…</code>) saved under{" "}
+                        <Link to="/files" className="text-accent hover:underline">Files → Download</Link> (<strong>Access token</strong>). Tokens are
+                        stored encrypted locally on each node and are excluded from mesh backups.
                       </>
                     ),
                   },

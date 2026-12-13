@@ -87,7 +87,7 @@ func TestRemoveInstall(t *testing.T) {
 		if err := ms.SetLayer(ctx, models.InstallScope(id), map[string]string{"ctx-size": "4096"}); err != nil {
 			t.Fatal(err)
 		}
-		if err := ms.SetLayer(ctx, models.FamilyScope(id, "qwen"), map[string]string{"threads": "4"}); err != nil {
+		if err := ms.SetLayer(ctx, models.TagScope(id, "qwen"), map[string]string{"threads": "4"}); err != nil {
 			t.Fatal(err)
 		}
 		if err := ms.SetActiveProfile(ctx, id, "fast"); err != nil {
@@ -96,7 +96,7 @@ func TestRemoveInstall(t *testing.T) {
 	}
 	layerCount := func(id string) int {
 		var n int
-		db.QueryRowContext(ctx, `SELECT COUNT(*) FROM param_layers WHERE scope = ? OR scope LIKE ?`, "install:"+id, "family:"+id+"/%").Scan(&n)
+		db.QueryRowContext(ctx, `SELECT COUNT(*) FROM param_layers WHERE scope = ? OR scope LIKE ?`, "install:"+id, "tag:"+id+"/%").Scan(&n)
 		return n
 	}
 

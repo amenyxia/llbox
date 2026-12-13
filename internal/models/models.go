@@ -1,5 +1,5 @@
 // Package models stores structured model definitions, layered parameter sets
-// (install, family, tag, model, profile) and active profiles, and converts them
+// (install, tag, model, profile) and active profiles, and converts them
 // to and from llama.cpp style models.ini files (DESIGN.md section 4).
 package models
 
@@ -68,7 +68,6 @@ type Model struct {
 	ID        string            `json:"id"`
 	InstallID string            `json:"install_id"`
 	Name      string            `json:"name"`
-	Family    string            `json:"family"`
 	Files     []File            `json:"files"`
 	Params    map[string]string `json:"params"`
 	Tags      []string          `json:"tags"`
@@ -80,7 +79,6 @@ type Model struct {
 // Patch holds optional changes for Update; nil fields are left alone.
 type Patch struct {
 	Name   *string
-	Family *string
 	Files  *[]File
 	Params *map[string]string
 	Tags   *[]string
@@ -91,15 +89,6 @@ var idRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$`)
 
 // ValidID reports whether id is a valid routing id.
 func ValidID(id string) bool { return idRe.MatchString(id) }
-
-// DefaultFamily is the text before the first '-' of id (default convention),
-// case preserved.
-func DefaultFamily(id string) string {
-	if i := strings.IndexByte(id, '-'); i > 0 {
-		return id[:i]
-	}
-	return id
-}
 
 func validateFiles(files []File) error {
 	for i := range files {
@@ -150,12 +139,6 @@ func (m *Model) normalize() error {
 	if m.Name == "" {
 		m.Name = m.ID
 	}
-	if m.Family == "" {
-		m.Family = DefaultFamily(m.ID)
-	}
-	if strings.ContainsAny(m.Family, "/\r\n[]") {
-		return &ValidationError{"family", "contains invalid characters"}
-	}
 	if m.Files == nil {
 		m.Files = []File{}
 	}
@@ -196,7 +179,7 @@ func (s *Store) inTx(ctx context.Context, fn func(q execer) error) error {
 	return tx.Commit()
 }
 
-const modelCols = `id, install_id, name, family, files, params, tags, notes, created_at, updated_at`
+const modelCols = `id, install_id, name, files, params, tags, notes, created_at, updated_at`
 
 type scanner interface{ Scan(...any) error }
 
@@ -204,7 +187,7 @@ func scanModel(r scanner) (*Model, error) {
 	var m Model
 	var files, params, tags string
 	var created, updated int64
-	if err := r.Scan(&m.ID, &m.InstallID, &m.Name, &m.Family, &files, &params, &tags, &m.Notes, &created, &updated); err != nil {
+	if err := r.Scan(&m.ID, &m.InstallID, &m.Name, &files, &params, &tags, &m.Notes, &created, &updated); err != nil {
 		return nil, err
 	}
 	for _, x := range []struct {
@@ -243,8 +226,8 @@ func insertModel(ctx context.Context, q execer, m *Model) error {
 	t, _ := json.Marshal(m.Tags)
 	now := store.Now()
 	m.CreatedAt, m.UpdatedAt = time.UnixMilli(now), time.UnixMilli(now)
-	_, err := q.ExecContext(ctx, `INSERT INTO models(`+modelCols+`) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-		m.ID, m.InstallID, m.Name, m.Family, string(f), string(p), string(t), m.Notes, now, now)
+	_, err := q.ExecContext(ctx, `INSERT INTO models(`+modelCols+`) VALUES(?,?,?,?,?,?,?,?,?)`,
+		m.ID, m.InstallID, m.Name, string(f), string(p), string(t), m.Notes, now, now)
 	return err
 }
 
@@ -254,12 +237,12 @@ func saveModel(ctx context.Context, q execer, m *Model) error {
 	t, _ := json.Marshal(m.Tags)
 	now := store.Now()
 	m.UpdatedAt = time.UnixMilli(now)
-	_, err := q.ExecContext(ctx, `UPDATE models SET name=?, family=?, files=?, params=?, tags=?, notes=?, updated_at=? WHERE id=?`,
-		m.Name, m.Family, string(f), string(p), string(t), m.Notes, now, m.ID)
+	_, err := q.ExecContext(ctx, `UPDATE models SET name=?, files=?, params=?, tags=?, notes=?, updated_at=? WHERE id=?`,
+		m.Name, string(f), string(p), string(t), m.Notes, now, m.ID)
 	return err
 }
 
-// Create validates and inserts m (defaults: Name = ID, Family from ID).
+// Create validates and inserts m (defaults: Name = ID).
 func (s *Store) Create(ctx context.Context, m Model) (*Model, error) {
 	if err := m.normalize(); err != nil {
 		return nil, err
@@ -322,9 +305,6 @@ func (s *Store) Update(ctx context.Context, id string, patch Patch) (*Model, err
 		if patch.Name != nil {
 			m.Name = *patch.Name
 		}
-		if patch.Family != nil {
-			m.Family = *patch.Family
-		}
 		if patch.Files != nil {
 			m.Files = *patch.Files
 		}
@@ -368,7 +348,7 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 }
 
 // RemoveInstall cleans up after an install that is being removed: its
-// settings layers (install, family and tag), its active profile and its models go
+// settings layers (install and tag), its active profile and its models go
 // with it when deleteModels is set; otherwise the models are kept, and so
 // are the layers and profile they inherit from, so putting the engine back
 // restores them. It returns how many models were deleted.
@@ -389,10 +369,9 @@ func (s *Store) RemoveInstall(ctx context.Context, installID string, deleteModel
 			n = int(c)
 		}
 		// Prefix tests by substring, not LIKE: ids may contain "_", which LIKE reads as a wildcard.
-		fam := FamilyScope(installID, "")
 		tag := TagScope(installID, "")
-		_, err = q.ExecContext(ctx, `DELETE FROM param_layers WHERE scope = ? OR substr(scope, 1, ?) = ? OR substr(scope, 1, ?) = ?`,
-			InstallScope(installID), utf8.RuneCountInString(fam), fam, utf8.RuneCountInString(tag), tag)
+		_, err = q.ExecContext(ctx, `DELETE FROM param_layers WHERE scope = ? OR substr(scope, 1, ?) = ?`,
+			InstallScope(installID), utf8.RuneCountInString(tag), tag)
 		return err
 	})
 	return n, err
@@ -410,9 +389,6 @@ type Layer struct {
 // InstallScope names the node-global layer of one install.
 func InstallScope(installID string) string { return "install:" + installID }
 
-// FamilyScope names the family layer of one install.
-func FamilyScope(installID, family string) string { return "family:" + installID + "/" + family }
-
 // TagScope names a tag layer of one install.
 func TagScope(installID, tag string) string { return "tag:" + installID + "/" + tag }
 
@@ -420,9 +396,9 @@ func TagScope(installID, tag string) string { return "tag:" + installID + "/" + 
 func ProfileScope(name string) string { return "profile:" + name }
 
 func validScope(scope string) error {
-	for _, p := range []string{"install:", "family:", "tag:", "profile:"} {
+	for _, p := range []string{"install:", "tag:", "profile:"} {
 		if strings.HasPrefix(scope, p) && len(scope) > len(p) {
-			if p == "family:" || p == "tag:" {
+			if p == "tag:" {
 				a, b, ok := strings.Cut(strings.TrimPrefix(scope, p), "/")
 				if !ok || a == "" || b == "" {
 					break
@@ -431,7 +407,7 @@ func validScope(scope string) error {
 			return nil
 		}
 	}
-	return &ValidationError{"scope", fmt.Sprintf("invalid scope %q (want install:<id>, family:<install>/<family>, tag:<install>/<tag> or profile:<name>)", scope)}
+	return &ValidationError{"scope", fmt.Sprintf("invalid scope %q (want install:<id>, tag:<install>/<tag> or profile:<name>)", scope)}
 }
 
 func getLayer(ctx context.Context, q execer, scope string) (map[string]string, error) {

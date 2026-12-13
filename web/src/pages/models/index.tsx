@@ -29,7 +29,7 @@ import { ImportFlow } from "../shared/import-flow";
 
 type ViewMode = "presets" | "models";
 type EditorSubMode = "models" | "layers" | "ini";
-type Group = "family" | "install" | "none";
+type Group = "tag" | "install" | "none";
 type QuickFilter = "all" | "loaded" | "vision";
 type SortBy = "name" | "vram" | "engine";
 
@@ -45,7 +45,7 @@ const EDITOR_OPTIONS = [
 ] as const;
 
 const GROUP_OPTIONS = [
-  { value: "family", label: "By family" },
+  { value: "tag", label: "By tag" },
   { value: "install", label: "By engine" },
   { value: "none", label: "Flat" },
 ] as const;
@@ -197,8 +197,8 @@ export function ModelsPage() {
   const [quickFilter, setQuickFilter] = useState<QuickFilter>("all");
   const [activeTag, setActiveTag] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const [savedGroup, setGroup] = usePref<string>("models.group", "family");
-  const group: Group = savedGroup === "install" || savedGroup === "none" ? savedGroup : "family";
+  const [savedGroup, setGroup] = usePref<string>("models.group", "tag");
+  const group: Group = savedGroup === "install" || savedGroup === "none" ? savedGroup : "tag";
   const [savedSort, setSort] = usePref<string>("models.sort", "name");
   const sortBy: SortBy = savedSort === "vram" || savedSort === "engine" ? savedSort : "name";
   const [adding, setAdding] = useState(false);
@@ -365,7 +365,7 @@ export function ModelsPage() {
   const groups = useMemo(() => {
     const needle = q.trim().toLowerCase();
     const list = (models.data ?? []).filter((m) => {
-      if (needle && ![m.id, m.name, m.family, m.install_id, ...m.tags].some((s) => s.toLowerCase().includes(needle))) {
+      if (needle && ![m.id, m.name, m.install_id, ...m.tags].some((s) => s.toLowerCase().includes(needle))) {
         return false;
       }
       if (quickFilter === "loaded") {
@@ -393,13 +393,26 @@ export function ModelsPage() {
       return a.name.localeCompare(b.name);
     };
 
+    const UNTAGGED = "Untagged";
     const map = new Map<string, Model[]>();
     for (const m of list) {
-      const k = group === "family" ? m.family || "Other" : group === "install" ? m.install_id : "";
+      let k = "";
+      if (group === "tag") {
+        const norm = [...new Set(m.tags.map((t) => t.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+        k = norm.length > 0 ? norm.join(" · ") : UNTAGGED;
+      } else if (group === "install") {
+        k = m.install_id;
+      }
       map.set(k, [...(map.get(k) ?? []), m]);
     }
     const entries = [...map.entries()]
-      .sort((a, b) => a[0].localeCompare(b[0]))
+      .sort((a, b) => {
+        if (group === "tag") {
+          if (a[0] === UNTAGGED && b[0] !== UNTAGGED) return 1;
+          if (b[0] === UNTAGGED && a[0] !== UNTAGGED) return -1;
+        }
+        return a[0].localeCompare(b[0]);
+      })
       .map(([k, items]): [string, Model[]] => [k, [...items].sort(compare)]);
     return { total: list.length, entries };
   }, [models.data, instances.data, q, quickFilter, activeTag, group, sortBy]);

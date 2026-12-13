@@ -146,21 +146,19 @@ function DetailsTab({ model }: { model: Model }) {
   const qc = useQueryClient();
   const canEdit = useCan("models.edit");
   const [name, setName] = useState(model.name);
-  const [family, setFamily] = useState(model.family);
   const [tags, setTags] = useState(model.tags.join(", "));
   const [notes, setNotes] = useState(model.notes);
   useEffect(() => {
     setName(model.name);
-    setFamily(model.family);
     setTags(model.tags.join(", "));
     setNotes(model.notes);
     // Only reset unsaved edits when switching models or when the saved model updates on disk.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [model.id, model.updated_at]);
   const tagList = tags.split(",").map((t) => t.trim()).filter(Boolean);
-  const dirty = name !== model.name || family !== model.family || notes !== model.notes || tagList.join(",") !== model.tags.join(",");
+  const dirty = name !== model.name || notes !== model.notes || tagList.join(",") !== model.tags.join(",");
   const save = useMutation({
-    mutationFn: () => api.patch(`/models/${seg(model.id)}`, { name, family, tags: tagList, notes }),
+    mutationFn: () => api.patch(`/models/${seg(model.id)}`, { name, tags: tagList, notes }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["models"] });
       toast.success("Details saved");
@@ -171,14 +169,9 @@ function DetailsTab({ model }: { model: Model }) {
     <Card>
       <CardHeader title="Details" description="How this model is described in lists. These don't change how it runs." />
       <CardBody className="space-y-4">
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Display name" htmlFor="md-name">
-            <Input id="md-name" value={name} onChange={(e) => setName(e.target.value)} disabled={!canEdit} />
-          </Field>
-          <Field label="Family" htmlFor="md-family" help="Models in a family are grouped together and can share settings.">
-            <Input id="md-family" value={family} onChange={(e) => setFamily(e.target.value)} disabled={!canEdit} />
-          </Field>
-        </div>
+        <Field label="Display name" htmlFor="md-name">
+          <Input id="md-name" value={name} onChange={(e) => setName(e.target.value)} disabled={!canEdit} />
+        </Field>
         <Field label="Tags" htmlFor="md-tags" help="Comma-separated, e.g. vision, coding, small.">
           <Input id="md-tags" value={tags} onChange={(e) => setTags(e.target.value)} disabled={!canEdit} />
         </Field>
@@ -228,7 +221,6 @@ export function ModelDetailPage({ id }: { id: string }) {
       return api.post<Model>("/models", {
         id: dupId,
         install_id: src.install_id,
-        family: src.family,
         tags: src.tags,
         files: src.files,
         params: src.params,
@@ -298,7 +290,6 @@ export function ModelDetailPage({ id }: { id: string }) {
           <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted">
             {model.name !== model.id ? <span className="font-mono">{model.id}</span> : null}
             <Badge>{model.install_id}</Badge>
-            <span>{model.family}</span>
             {model.tags.map((t) => (
               <Badge key={t}>{t}</Badge>
             ))}
@@ -406,7 +397,7 @@ export function ModelDetailPage({ id }: { id: string }) {
       <Dialog open={dupOpen} onOpenChange={setDupOpen}>
         <DialogContent
           title={`Duplicate ${model.name}`}
-          description="Creates a new model with the same engine, family, tags, files, and settings."
+          description="Creates a new model with the same engine, tags, files, and settings."
           footer={
             <>
               <Button variant="ghost" onClick={() => setDupOpen(false)}>

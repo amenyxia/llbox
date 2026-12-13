@@ -8,9 +8,11 @@ const API_KEY_GRANTS_JSON = `{
   "name": "laptop-coding",
   "grants": {
     "models": ["qwen*", "*-8b", "re:^qwen3-(8|14)b$", "d:qwen*", "s:*"],
-    "protocols": ["openai", "anthropic", "mcp"],
+    "protocols": ["openai", "anthropic"],
+    "mounts": [],
     "nodes": ["desktop", "server"],
-    "choose_computer": true
+    "choose_computer": true,
+    "capabilities": ["system.read", "models.read", "models.load"]
   },
   "allow_cidrs": ["192.168.1.0/24", "100.64.0.0/10", "127.0.0.1/32"]
 }`;
@@ -27,7 +29,7 @@ groups:
     mode: exclusive     # evicts other groups when loaded
     members: ["comfyui", "flux*"]
 
-# Keep high-priority models warm to prevent reload thrashing (stickiness)
+# Higher priority models resist eviction when VRAM is tight
 priority:
   "nomic-embed*": 10
 
@@ -36,24 +38,23 @@ reserve:
   gpu0: 1GiB
   ram: 4GiB
 
-# Idle timeouts & explicit coexistence/eviction overrides
+# Idle timeouts, conditional evictions & max loaded limits
 rules:
   - idle:
       group: chat
       after: 30m
       via: free
-  - when: '\${{ loading.group == "image-gen" }}'
+  - when: '\${{ "image-gen" in loading.groups }}'
     evict:
       group: chat
       via: stop
   - max_loaded: 3`;
 
-const CURL_HOTSWAP = `curl -X POST http://localhost:8470/api/v2/system/hotswap \\
-  -H "Authorization: Bearer llb_..." \\
-  -H "Content-Type: application/json" \\
-  -d '{"binary": "/usr/local/bin/llbox-new"}'`;
+const CURL_HOTSWAP = `# First replace the llbox binary on disk (when supervised by systemd/launchd), then run:
+curl -X POST http://localhost:8470/api/v2/system/hotswap \\
+  -H "Authorization: Bearer llb_..."`;
 
-const CURL_OPENAI = `curl http://localhost:8474/v1/chat/completions \\
+const CURL_OPENAI = `curl http://localhost:8471/v1/chat/completions \\
   -H "Authorization: Bearer llb_..." \\
   -H "Content-Type: application/json" \\
   -d '{
@@ -61,12 +62,12 @@ const CURL_OPENAI = `curl http://localhost:8474/v1/chat/completions \\
     "messages": [{"role": "user", "content": "Summarize how VRAM eviction works."}]
   }'`;
 
-const CURL_OPENAI_TRANSCRIPTION = `curl http://localhost:8474/v1/audio/transcriptions \\
+const CURL_OPENAI_TRANSCRIPTION = `curl http://localhost:8471/v1/audio/transcriptions \\
   -H "Authorization: Bearer llb_..." \\
   -F file=@audio.wav \\
   -F model=whisper-large`;
 
-const CURL_ANTHROPIC = `curl http://localhost:8474/anthropic/v1/messages \\
+const CURL_ANTHROPIC = `curl http://localhost:8471/anthropic/v1/messages \\
   -H "x-api-key: llb_..." \\
   -H "anthropic-version: 2023-06-01" \\
   -H "Content-Type: application/json" \\
@@ -76,7 +77,7 @@ const CURL_ANTHROPIC = `curl http://localhost:8474/anthropic/v1/messages \\
     "messages": [{"role": "user", "content": "Write a Go table-driven test."}]
   }'`;
 
-const CLAUDE_CODE_ENV = `export ANTHROPIC_BASE_URL="http://localhost:8474/anthropic"
+const CLAUDE_CODE_ENV = `export ANTHROPIC_BASE_URL="http://localhost:8471/anthropic"
 export ANTHROPIC_API_KEY="llb_..."`;
 
 const MCP_STDIO_JSON = `{
@@ -85,7 +86,6 @@ const MCP_STDIO_JSON = `{
       "command": "llbox",
       "args": ["mcp"],
       "env": {
-        "LLBOX_URL": "http://localhost:8474",
         "LLBOX_API_KEY": "llb_..."
       }
     }
@@ -96,7 +96,7 @@ const MCP_HTTP_JSON = `{
   "mcpServers": {
     "llbox": {
       "type": "http",
-      "url": "http://localhost:8474/mcp",
+      "url": "http://localhost:8470/mcp",
       "headers": {
         "Authorization": "Bearer llb_..."
       }
@@ -108,7 +108,7 @@ export const OPS_TOPICS: TopicDef[] = [
   {
     id: "activity",
     title: "Activity & Logs",
-    summary: "Live event stream, request history metrics (TTFT, tok/s), background tasks, daemon logs, and temporary debug logging.",
+    summary: "Background tasks, request history metrics (TTFT, tok/s), live event stream, and daemon system logs.",
     icon: <Activity />,
     appRoute: { to: "/activity", label: "Open Activity" },
     keywords: [
@@ -122,14 +122,14 @@ export const OPS_TOPICS: TopicDef[] = [
       "tasks",
       "logs",
       "system log",
-      "debug",
+      "privacy",
     ],
     subdocs: [
       {
         id: "tabs-and-metrics",
         title: "Monitoring & metrics",
-        summary: "Inspect live node events, request timings (TTFT, tok/s), background jobs, system logs, and opt-in debug payloads.",
-        keywords: ["live events", "sse", "request history", "tasks", "system logs", "ttft", "tok/s", "prompt tokens", "completion tokens", "debug logging"],
+        summary: "Inspect background jobs, request timings (TTFT, tok/s), live node events, and daemon system logs.",
+        keywords: ["live events", "sse", "request history", "tasks", "system log", "ttft", "tok/s", "prompt tokens", "completion tokens", "privacy"],
         render: () => (
           <>
             <Section
@@ -139,20 +139,20 @@ export const OPS_TOPICS: TopicDef[] = [
               <BulletList
                 items={[
                   {
-                    label: "Live events",
-                    text: "A real-time stream (SSE) showing model loads and unloads, task progress updates, engine instance state changes, and mesh peer events as they happen.",
-                  },
-                  {
-                    label: "Request history",
-                    text: "A searchable, sortable log of recent API and UI requests showing which model, API key, and computer handled each call, along with status codes and timing breakdowns.",
-                  },
-                  {
                     label: "Tasks",
                     text: "Tracks background jobs such as Hugging Face downloads, engine installs/builds, and recipe updates with step-by-step progress and a cancel button for active jobs.",
                   },
                   {
-                    label: "System logs",
-                    text: "Live tail of the llbox daemon log with text filtering, auto-refresh, and one-click copy — ideal when checking startup messages, scheduler decisions, or mesh links.",
+                    label: "Requests",
+                    text: "A searchable, sortable log of recent API and UI requests showing which model, API key, and computer handled each call, along with status codes and timing breakdowns.",
+                  },
+                  {
+                    label: "Live",
+                    text: "A real-time event stream (SSE) showing model loads and unloads, task progress updates, engine instance state changes, and mesh peer events as they happen.",
+                  },
+                  {
+                    label: "System log",
+                    text: "Live tail of the llbox daemon log with log-level filtering (All / Info / Warn / Error), search, auto-refresh, and one-click copy.",
                   },
                 ]}
               />
@@ -187,8 +187,9 @@ export const OPS_TOPICS: TopicDef[] = [
                 ]}
               />
 
-              <Callout tone="warn" title="Temporary per-key debug prompt/response logging">
-                By default, llbox records timing, token counts, and metadata — not your full prompts or model replies. When troubleshooting a broken client payload or tool call, you can turn on temporary per-key debug logging. It is strictly opt-in and automatically expires after a short time window to protect user privacy and keep disk usage bounded.
+              <Callout tone="info" title="Privacy-first request metadata (no prompt bodies stored)">
+                llbox records request metadata, timings, status codes, paths, target model/computer, and token counts — never your prompts or model reply bodies. To debug engine behavior or failed model loads, check the live engine logs on the engine&apos;s page or the daemon log under{" "}
+                <Link to="/activity" className="text-accent hover:underline">Activity → System log</Link>.
               </Callout>
             </Section>
           </>
@@ -227,7 +228,30 @@ export const OPS_TOPICS: TopicDef[] = [
         id: "accounts-and-roles",
         title: "Accounts & roles",
         summary: "Manage user accounts, built-in vs. custom capability roles, and active browser or CLI sessions.",
-        keywords: ["accounts", "roles", "capabilities", "models.read", "models.load", "models.edit", "installs.manage", "files.write", "keys.manage", "system.read", "sessions", "revoke"],
+        keywords: [
+          "accounts",
+          "roles",
+          "capabilities",
+          "models.read",
+          "models.load",
+          "models.edit",
+          "installs.read",
+          "installs.manage",
+          "actions.run",
+          "files.read",
+          "files.manage",
+          "mounts.use",
+          "shares.create",
+          "keys.manage",
+          "keys.admin",
+          "accounts.manage",
+          "history.read",
+          "settings.manage",
+          "mesh.manage",
+          "system.read",
+          "sessions",
+          "revoke",
+        ],
         render: () => (
           <>
             <Section
@@ -242,7 +266,7 @@ export const OPS_TOPICS: TopicDef[] = [
                   },
                   {
                     label: "Built-in vs. custom roles",
-                    text: "Start with built-in roles (such as Owner, Operator, or Viewer) or create custom roles tailored to specific teammates by combining granular capabilities.",
+                    text: "Start with built-in roles (Owner, Operator, or Viewer) or create custom roles tailored to specific teammates by combining granular capabilities.",
                   },
                   {
                     label: "Active sessions",
@@ -254,7 +278,7 @@ export const OPS_TOPICS: TopicDef[] = [
 
             <Section
               title="Role capability reference"
-              description="Capabilities you can assign to custom roles or scoped management keys."
+              description="Capabilities you can assign to custom roles or scoped management/MCP API keys."
             >
               <Table>
                 <thead>
@@ -265,32 +289,72 @@ export const OPS_TOPICS: TopicDef[] = [
                 </thead>
                 <tbody>
                   <tr>
+                    <td><code>system.read</code></td>
+                    <td className="text-muted">View node status, hardware telemetry, daemon logs, and linked computers.</td>
+                  </tr>
+                  <tr>
                     <td><code>models.read</code></td>
                     <td className="text-muted">View configured models, presets, and active status.</td>
                   </tr>
                   <tr>
                     <td><code>models.load</code></td>
-                    <td className="text-muted">Load, unload, and send prompts to models via Playground or gateway APIs.</td>
+                    <td className="text-muted">Load, unload, and test models in the Playground or via management/MCP tools.</td>
                   </tr>
                   <tr>
                     <td><code>models.edit</code></td>
                     <td className="text-muted">Create, modify, or delete model entries, presets, and parameter layers.</td>
                   </tr>
                   <tr>
+                    <td><code>installs.read</code></td>
+                    <td className="text-muted">View installed engines, services, catalogs, and background tasks.</td>
+                  </tr>
+                  <tr>
                     <td><code>installs.manage</code></td>
                     <td className="text-muted">Install, update, start, stop, or remove runner engines and services from Catalog.</td>
                   </tr>
                   <tr>
-                    <td><code>files.write</code></td>
+                    <td><code>actions.run</code></td>
+                    <td className="text-muted">Run recipe actions and configure panel settings on engines.</td>
+                  </tr>
+                  <tr>
+                    <td><code>files.read</code></td>
+                    <td className="text-muted">Browse local model directories and inspect files on disk.</td>
+                  </tr>
+                  <tr>
+                    <td><code>files.manage</code></td>
                     <td className="text-muted">Download Hugging Face weights, upload files, pull from peers, and delete local model files.</td>
                   </tr>
                   <tr>
-                    <td><code>keys.manage</code></td>
-                    <td className="text-muted">Create, edit, rotate, and revoke API keys and shared preset links.</td>
+                    <td><code>mounts.use</code></td>
+                    <td className="text-muted">Open and use installed service web apps mounted on the gateway.</td>
                   </tr>
                   <tr>
-                    <td><code>system.read</code></td>
-                    <td className="text-muted">Inspect hardware telemetry, daemon logs, active tasks, and mesh peer status.</td>
+                    <td><code>shares.create</code></td>
+                    <td className="text-muted">Create and revoke temporary read-only share links for recipes and model presets.</td>
+                  </tr>
+                  <tr>
+                    <td><code>keys.manage</code></td>
+                    <td className="text-muted">Create, edit, rotate, and revoke your own API keys.</td>
+                  </tr>
+                  <tr>
+                    <td><code>keys.admin</code></td>
+                    <td className="text-muted">Manage every account&apos;s API keys, rate limits, and spend quotas.</td>
+                  </tr>
+                  <tr>
+                    <td><code>accounts.manage</code></td>
+                    <td className="text-muted">Create, update, disable, or delete user accounts and custom roles.</td>
+                  </tr>
+                  <tr>
+                    <td><code>history.read</code></td>
+                    <td className="text-muted">Inspect request history timings and token metrics.</td>
+                  </tr>
+                  <tr>
+                    <td><code>settings.manage</code></td>
+                    <td className="text-muted">Edit scheduling policy, pricing, node exposure, memory cache, and trigger binary hotswaps.</td>
+                  </tr>
+                  <tr>
+                    <td><code>mesh.manage</code></td>
+                    <td className="text-muted">Invite, replace, configure prefixes/encryption, and remove linked computers on the mesh.</td>
                   </tr>
                 </tbody>
               </Table>
@@ -322,12 +386,15 @@ export const OPS_TOPICS: TopicDef[] = [
                     ),
                   },
                   {
-                    title: "Name the key & pick allowed protocols",
+                    title: "Name the key & pick allowed clients / capabilities",
                     body: (
                       <>
-                        Give it a clear label (like <em>Cursor laptop</em> or <em>Claude Code</em>) and enable only the protocols it needs:{" "}
-                        <strong>OpenAI</strong> (<code>/v1/*</code>), <strong>Anthropic</strong> (<code>/anthropic/v1/*</code>), and/or{" "}
-                        <strong>MCP</strong> (<code>/mcp</code>).
+                        Give it a clear label (like <em>Cursor laptop</em> or <em>Claude Code</em>). Under{" "}
+                        <strong>Which kinds of clients</strong>, check <strong>OpenAI-style apps</strong> (<code>/v1/*</code>) and/or{" "}
+                        <strong>Anthropic-style apps</strong> (<code>/anthropic/v1/*</code>), or leave both unchecked to allow any inference
+                        protocol. If the key also needs <strong>MCP</strong> (<code>/mcp</code>) or management API access, turn on{" "}
+                        <strong>Let it manage llbox itself</strong> and check the capabilities it needs (such as <code>system.read</code>,{" "}
+                        <code>models.read</code>, and <code>models.load</code>).
                       </>
                     ),
                   },
@@ -380,7 +447,8 @@ export const OPS_TOPICS: TopicDef[] = [
                     <td>Custom key prefix</td>
                     <td><code>acme_</code>, <code>lab-</code></td>
                     <td className="text-muted">
-                      2–16 ASCII characters starting with a letter/digit and ending in <code>_</code> or <code>-</code>. Existing{" "}
+                      2–16 ASCII characters starting with a letter/digit and ending in <code>_</code> or <code>-</code> (set via{" "}
+                      <strong>Key prefix</strong> in <Link to="/access" className="text-accent hover:underline">Access → API keys</Link>). Existing{" "}
                       <code>llb_</code> keys continue to work alongside custom prefixes.
                     </td>
                   </tr>
@@ -544,7 +612,9 @@ export const OPS_TOPICS: TopicDef[] = [
                     label: "Replacing a dead computer",
                     text: (
                       <>
-                        Install llbox on the replacement hardware and run <code>llbox link replace &lt;name&gt;</code> to restore that node&apos;s identity, short prefix, and configuration snapshot onto the new machine.
+                        Install llbox on the replacement hardware and run <code>llbox link replace &lt;computer&gt;</code> to restore that
+                        node&apos;s identity, short prefix, and configuration snapshot onto the new machine (add{" "}
+                        <code>--without-restore</code> to take over only the name and prefix).
                       </>
                     ),
                   },
@@ -554,11 +624,15 @@ export const OPS_TOPICS: TopicDef[] = [
 
             <Section
               title="0-downtime hotswap"
-              description="Upgrade the llbox binary while keeping active requests and loaded models alive."
+              description="Upgrade the llbox binary while keeping loaded models alive."
               badge="Zero downtime"
             >
               <p className="text-muted">
-                When you upgrade llbox, a hotswap starts the new binary, hands off open listening sockets smoothly, and keeps already-loaded model runners running in GPU memory — so active streaming responses finish without interruption.
+                When llbox runs under a service manager (such as <code>systemd</code> or <code>launchd</code>), place the upgraded{" "}
+                <code>llbox</code> binary on disk and either click <strong>Hotswap / Restart</strong> under{" "}
+                <Link to="/settings" className="text-accent hover:underline">Settings → System</Link> or call{" "}
+                <code>POST /api/v2/system/hotswap</code>. llbox saves running engine state and restarts cleanly while keeping loaded model
+                runners alive in GPU memory so they are re-adopted instead of reloaded from scratch.
               </p>
               <CodeBlock title="Trigger a 0-downtime binary hotswap (management port 8470)" code={CURL_HOTSWAP} />
             </Section>
@@ -583,7 +657,7 @@ export const OPS_TOPICS: TopicDef[] = [
       "matrix",
       "eviction",
       "vram",
-      "stickiness",
+      "priority",
       "idle",
       "yaml",
       "features",
@@ -598,8 +672,8 @@ export const OPS_TOPICS: TopicDef[] = [
       {
         id: "visual-scheduling",
         title: "Visual Scheduling Editor",
-        summary: "Configure VRAM eviction, Named Groups, the Coexistence Matrix, idle timeouts, stickiness, and underlying scheduling YAML.",
-        keywords: ["scheduling", "vram", "eviction", "groups", "chat", "embeddings", "image-gen", "coexistence", "matrix", "idle", "stickiness", "priority", "reserve", "yaml"],
+        summary: "Configure VRAM eviction, Named Groups, the Coexistence Matrix, idle timeouts, model priority, and underlying scheduling YAML.",
+        keywords: ["scheduling", "vram", "eviction", "groups", "chat", "embeddings", "image-gen", "coexistence", "matrix", "idle", "priority", "reserve", "yaml"],
         render: () => (
           <>
             <Section
@@ -611,27 +685,31 @@ export const OPS_TOPICS: TopicDef[] = [
                 items={[
                   {
                     label: "Why VRAM eviction matters",
-                    text: "GPUs have limited VRAM. When a request asks for a model that isn't loaded yet, the scheduler checks available VRAM (respecting your OS/desktop reserve headroom), decides what can stay loaded alongside it, and evicts lower-priority or conflicting models first.",
+                    text: "GPUs have limited VRAM. When a request asks for a model that isn't loaded yet, the scheduler checks available VRAM (respecting your OS/desktop reserve headroom), decides what can stay loaded alongside it, and evicts lower-priority or least-recently-used models first.",
                   },
                   {
-                    label: "Named Groups",
+                    label: "Named Groups (Board view)",
                     text: (
                       <>
-                        Group related models together — for example, <code>chat</code>, <code>embeddings</code>, and <code>image-gen</code> — so you can apply clear rules to whole categories instead of configuring every model individually.
+                        Under <strong>Settings → Scheduling → Visual → Board</strong>, group related models together — for example,{" "}
+                        <code>chat</code>, <code>embeddings</code>, and <code>image-gen</code> — and assign a mode (<code>swap</code>,{" "}
+                        <code>exclusive</code>, <code>persistent</code>, or <code>shared</code>) instead of configuring every model individually.
                       </>
                     ),
                   },
                   {
-                    label: "Coexistence Matrix",
+                    label: "Coexistence Matrix (Matrix view)",
                     text: (
                       <>
-                        Click cells in the matrix to see and control which groups may share VRAM at the same time. For example, set <code>embeddings</code> to <code>shared</code> so it stays loaded alongside <code>chat</code>, while setting <code>image-gen</code> to <code>exclusive</code> so loading it automatically swaps out other heavy models.
+                        Switch to <strong>Matrix</strong> to see pairwise compatibility between every loaded model or service (cells show{" "}
+                        <code>OK</code>, <code>Swap</code>, <code>Evict</code>, or <code>Pin</code>). Click any cell to inspect why two targets
+                        conflict, swap them, pin a running target, or add an explicit eviction rule.
                       </>
                     ),
                   },
                   {
-                    label: "Rules, Overrides & Stickiness",
-                    text: "Set idle timeouts (automatically unload after N minutes of inactivity via free or stop), tune stickiness and per-model priorities so recently used or pinned models resist eviction and avoid reload thrashing, and add explicit conditional eviction overrides. Every change syncs live with the underlying YAML policy.",
+                    label: "Rules, Reserve & Priority",
+                    text: "Set idle timeouts (unload after N minutes of inactivity via free or stop), set per-model/pattern priority numbers so important or frequently reused models resist eviction, add conditional eviction rules, or cap max_loaded. Every change syncs live with the underlying YAML policy.",
                   },
                 ]}
               />
@@ -663,7 +741,7 @@ export const OPS_TOPICS: TopicDef[] = [
             >
               <p className="text-muted">
                 Rather than guessing memory usage from file size alone, llbox measures the actual VRAM and system RAM a model consumes once loaded (including KV cache and context settings) and caches that footprint for future scheduling plans. You can toggle <strong>Cache measured model memory</strong> on or off — or click <strong>Clear</strong> to reset stored measurements — under{" "}
-                <Link to="/settings" className="text-accent hover:underline">Settings</Link>.
+                <Link to="/settings" className="text-accent hover:underline">Settings → System</Link>.
               </p>
             </Section>
 
@@ -688,8 +766,8 @@ export const OPS_TOPICS: TopicDef[] = [
                     text: "Configure an hourly machine rate or power draw (watts × kWh) per computer to estimate cost per million tokens and unlock automatic :cheap model routing across linked nodes.",
                   },
                   {
-                    label: "Appearance (Light / Dark / System & accent color)",
-                    text: "Switch between Light, Dark, and System themes and pick an accent color tailored to your workspace.",
+                    label: "Appearance (Light / Dark / Match my device & accent color)",
+                    text: "Switch between Light, Dark, and Match my device themes and pick an accent color under Settings → Appearance.",
                   },
                   {
                     label: "Web UI exposure (llbox ui)",
@@ -711,7 +789,7 @@ export const OPS_TOPICS: TopicDef[] = [
   {
     id: "api",
     title: "Gateway & API",
-    summary: "Default ports (8474 & 8470), OpenAI / Anthropic / MCP endpoints, copyable curl and Claude Code configs, MCP setup, and troubleshooting.",
+    summary: "Default ports (8471 gateway & 8470 management/MCP), OpenAI / Anthropic / MCP endpoints, copyable curl and Claude Code configs, MCP setup, and troubleshooting.",
     icon: <Terminal />,
     keywords: [
       "api",
@@ -733,15 +811,15 @@ export const OPS_TOPICS: TopicDef[] = [
       "403",
       "404",
       "503",
-      "8474",
+      "8471",
       "8470",
     ],
     subdocs: [
       {
         id: "openai-and-anthropic",
         title: "OpenAI & Anthropic APIs",
-        summary: "Gateway port 8474 vs. management port 8470, protocol routes, multipart uploads, curl examples, and Claude Code env vars.",
-        keywords: ["8474", "8470", "openai", "anthropic", "/v1/", "/anthropic/v1/", "multipart/form-data", "audio", "transcriptions", "images", "curl", "claude code"],
+        summary: "Gateway port 8471 vs. management/MCP port 8470, protocol routes, multipart uploads, curl examples, and Claude Code env vars.",
+        keywords: ["8471", "8470", "openai", "anthropic", "/v1/", "/anthropic/v1/", "multipart/form-data", "audio", "transcriptions", "images", "curl", "claude code"],
         render: () => (
           <>
             <Section
@@ -749,14 +827,14 @@ export const OPS_TOPICS: TopicDef[] = [
               description="Connect any OpenAI-compatible, Anthropic-compatible, or MCP client with your API key."
             >
               <Callout tone="info" title="Ports at a glance">
-                The default <strong>Gateway API port is <code>8474</code></strong> (use this for AI apps, OpenAI/Anthropic SDKs, Claude Code, and HTTP MCP). The default <strong>Web UI &amp; Management API port is <code>8470</code></strong>.
+                The default <strong>Gateway API port is <code>8471</code></strong> (use this for AI apps, OpenAI/Anthropic SDKs, Claude Code, and mounted service web apps). The default <strong>Web UI, Management API &amp; HTTP MCP port is <code>8470</code></strong>.
               </Callout>
 
               <Table>
                 <thead>
                   <tr>
                     <th>Protocol</th>
-                    <th>Base URL / Paths (on <code>:8474</code>)</th>
+                    <th>Base URL / Paths</th>
                     <th>Notes</th>
                   </tr>
                 </thead>
@@ -766,13 +844,13 @@ export const OPS_TOPICS: TopicDef[] = [
                       <Badge tone="accent">OpenAI</Badge>
                     </td>
                     <td>
-                      <code>/v1/*</code> (<code>/v1/chat/completions</code>, <code>/v1/completions</code>,{" "}
+                      <code>:8471/v1/*</code> (e.g. <code>/v1/chat/completions</code>, <code>/v1/completions</code>,{" "}
                       <code>/v1/embeddings</code>, <code>/v1/models</code>, <code>/v1/audio/transcriptions</code>,{" "}
                       <code>/v1/images/edits</code>)
                     </td>
                     <td className="text-muted">
-                      Send <code>Authorization: Bearer &lt;key&gt;</code>. Supports JSON streaming, tool calling, vision,{" "}
-                      <code>multipart/form-data</code> routes (Whisper audio transcriptions, image edits), and custom runner endpoints.
+                      Gateway port <code>8471</code>. Send <code>Authorization: Bearer &lt;key&gt;</code>. Supports JSON streaming, tool calling, vision, and{" "}
+                      <code>multipart/form-data</code> routes (such as audio transcriptions and image edits).
                     </td>
                   </tr>
                   <tr>
@@ -780,10 +858,10 @@ export const OPS_TOPICS: TopicDef[] = [
                       <Badge tone="accent">Anthropic</Badge>
                     </td>
                     <td>
-                      <code>/anthropic/v1/*</code> (<code>/anthropic/v1/messages</code>, <code>/anthropic/v1/models</code>)
+                      <code>:8471/anthropic/v1/*</code> (<code>/anthropic/v1/messages</code>, <code>/anthropic/v1/models</code>)
                     </td>
                     <td className="text-muted">
-                      Built for Claude Code and Anthropic SDKs using <code>ANTHROPIC_BASE_URL</code> and{" "}
+                      Gateway port <code>8471</code>. Built for Claude Code and Anthropic SDKs using <code>ANTHROPIC_BASE_URL</code> and{" "}
                       <code>x-api-key</code>.
                     </td>
                   </tr>
@@ -792,10 +870,10 @@ export const OPS_TOPICS: TopicDef[] = [
                       <Badge tone="accent">MCP</Badge>
                     </td>
                     <td>
-                      <code>/mcp</code> (HTTP) or <code>llbox mcp</code> (stdio)
+                      <code>:8470/mcp</code> (HTTP) or <code>llbox mcp</code> (stdio)
                     </td>
                     <td className="text-muted">
-                      Streamable HTTP and stdio Model Context Protocol endpoints, gated by the key&apos;s MCP protocol grant.
+                      Management port <code>8470</code>. Streamable HTTP and stdio Model Context Protocol endpoints; offered tools match the API key&apos;s management capabilities (enabled under <strong>Let it manage llbox itself</strong>).
                     </td>
                   </tr>
                 </tbody>
@@ -804,7 +882,7 @@ export const OPS_TOPICS: TopicDef[] = [
 
             <Section
               title="Copyable client & curl examples"
-              description="Test inference endpoints on http://localhost:8474 or configure Claude Code in seconds."
+              description="Test inference endpoints on http://localhost:8471 or configure Claude Code in seconds."
             >
               <CodeBlock title="OpenAI Chat Completions (curl)" code={CURL_OPENAI} />
               <CodeBlock title="OpenAI multipart audio transcription (curl)" code={CURL_OPENAI_TRANSCRIPTION} />
@@ -827,12 +905,12 @@ export const OPS_TOPICS: TopicDef[] = [
               badge="MCP"
             >
               <p className="text-muted">
-                Use <code>llbox mcp</code> over stdio for local desktop apps, or connect remote MCP clients directly to{" "}
-                <code>http://localhost:8474/mcp</code> over Streamable HTTP. Make sure the API key has the <strong>MCP</strong> protocol grant enabled in{" "}
+                Use <code>llbox mcp</code> over stdio for local desktop apps (pass <code>--url http://&lt;host&gt;:8470</code> if connecting to a remote node), or connect Streamable HTTP clients directly to{" "}
+                <code>http://localhost:8470/mcp</code>. Make sure the API key has <strong>Let it manage llbox itself</strong> turned on with the capabilities you want exposed in{" "}
                 <Link to="/access" className="text-accent hover:underline">Access → API keys</Link>.
               </p>
               <CodeBlock title="Claude Desktop / Cursor / Windsurf — stdio config (llbox mcp)" code={MCP_STDIO_JSON} />
-              <CodeBlock title="Streamable HTTP MCP client config (http://localhost:8474/mcp)" code={MCP_HTTP_JSON} />
+              <CodeBlock title="Streamable HTTP MCP client config (http://localhost:8470/mcp)" code={MCP_HTTP_JSON} />
             </Section>
 
             <Section
@@ -850,24 +928,25 @@ export const OPS_TOPICS: TopicDef[] = [
                 <tbody>
                   <tr>
                     <td><code>401 Unauthorized</code></td>
-                    <td className="text-muted">Missing, malformed, expired, or revoked API key.</td>
+                    <td className="text-muted">Missing, malformed, expired, or revoked API key, or request outside the key&apos;s CIDR allowlist.</td>
                     <td className="text-muted">
-                      Check that you are sending <code>Authorization: Bearer &lt;key&gt;</code> (or <code>x-api-key</code> for Anthropic) and confirm the key is active in{" "}
+                      Check that you are sending <code>Authorization: Bearer &lt;key&gt;</code> (or <code>x-api-key</code> for Anthropic), confirm the key is active, and check its CIDR allowlist in{" "}
                       <Link to="/access" className="text-accent hover:underline">Access</Link>.
                     </td>
                   </tr>
                   <tr>
                     <td><code>403 Forbidden</code></td>
-                    <td className="text-muted">The key lacks permission for the model, protocol, computer, or client IP.</td>
+                    <td className="text-muted">Missing management capability (on <code>/api/v2/*</code> or <code>/mcp</code>) or mounted app access denied.</td>
                     <td className="text-muted">
-                      Open the key in <Link to="/access" className="text-accent hover:underline">Access</Link> and check its protocol checkboxes, model glob/regex grants (using the live preview tester), node grants, and CIDR allowlist.
+                      Open the key in <Link to="/access" className="text-accent hover:underline">Access</Link> and check its capabilities under <strong>Let it manage llbox itself</strong> or <strong>Apps it can open</strong>.
                     </td>
                   </tr>
                   <tr>
                     <td><code>404 Model not found</code></td>
-                    <td className="text-muted">Model ID typo, inactive preset, or offline node prefix.</td>
+                    <td className="text-muted">Model ID typo, inactive preset, key lacks model/protocol/computer permission, or offline node.</td>
                     <td className="text-muted">
-                      Verify the model name in <Link to="/models" className="text-accent hover:underline">Models</Link> (or <code>GET /v1/models</code>), make sure its preset is activated, and check that any node prefix (like <code>d:</code>) is online in{" "}
+                      Verify the model name in <Link to="/models" className="text-accent hover:underline">Models</Link> (or <code>GET /v1/models</code>), check protocol checkboxes and model grants (using the live preview tester) in{" "}
+                      <Link to="/access" className="text-accent hover:underline">Access</Link>, and check node status in{" "}
                       <Link to="/network" className="text-accent hover:underline">Network</Link>.
                     </td>
                   </tr>

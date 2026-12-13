@@ -9,7 +9,7 @@ import (
 type Effective struct {
 	Key        string   `json:"key"`
 	Value      string   `json:"value"`
-	Source     string   `json:"source"`               // install | family | tag:<name> | model | profile:<name> | request
+	Source     string   `json:"source"`               // install | tag:<name> | model | profile:<name> | request
 	Overridden []string `json:"overridden,omitempty"` // lower layers that set the key too (their Source labels, lowest first)
 }
 
@@ -46,7 +46,7 @@ func canonLayer(c Canonicalizer, p map[string]string) (keys []string, out map[st
 	return keys, out
 }
 
-// Resolve merges layers for m, lowest precedence first: install, family,
+// Resolve merges layers for m, lowest precedence first: install,
 // tag:<tag> (for each tag in m.Tags in order), model, profile (the install's
 // active profile unless profile != ""), then request. Keys are canonicalised
 // through cat (nil = identity) and returned in order of first appearance
@@ -60,16 +60,11 @@ func (s *Store) Resolve(ctx context.Context, m *Model, cat Canonicalizer, profil
 		profile = p
 	}
 	var layers []namedLayer
-	for _, l := range []struct{ src, scope string }{
-		{"install", InstallScope(m.InstallID)},
-		{"family", FamilyScope(m.InstallID, m.Family)},
-	} {
-		p, err := getLayer(ctx, s.db, l.scope)
-		if err != nil {
-			return nil, err
-		}
-		layers = append(layers, namedLayer{l.src, p})
+	instParams, err := getLayer(ctx, s.db, InstallScope(m.InstallID))
+	if err != nil {
+		return nil, err
 	}
+	layers = append(layers, namedLayer{"install", instParams})
 	for _, tag := range m.Tags {
 		if tag == "" {
 			continue

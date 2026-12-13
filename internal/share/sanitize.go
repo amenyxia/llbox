@@ -192,10 +192,6 @@ func Sanitize(b *Bundle) []string {
 			m.Name = m.ID
 			notes = append(notes, "model "+m.ID+": name removed (looked like a credential or path)")
 		}
-		if leaks(m.Family) {
-			m.Family = ""
-			notes = append(notes, "model "+m.ID+": family removed (looked like a credential or path)")
-		}
 		tags := m.Tags[:0:0]
 		for _, t := range m.Tags {
 			if leaks(t) {
@@ -247,7 +243,7 @@ func Sanitize(b *Bundle) []string {
 func FromModels(list []models.Model) []ModelConfig {
 	out := make([]ModelConfig, 0, len(list))
 	for _, m := range list {
-		mc := ModelConfig{ID: m.ID, Name: m.Name, Family: m.Family, Params: m.Params, Tags: m.Tags, Notes: m.Notes}
+		mc := ModelConfig{ID: m.ID, Name: m.Name, Params: m.Params, Tags: m.Tags, Notes: m.Notes}
 		for _, f := range m.Files {
 			ref := FileRef{Name: f.Path, Role: f.Role}
 			if !relPath(ref.Name) {

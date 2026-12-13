@@ -12,13 +12,9 @@ import (
 	"github.com/amenyxia/llbox/internal/problem"
 )
 
-// familyKey and tagsKey are llbox extensions written by ExportINI so exports
-// round-trip: familyKey only when a model's family differs from the ID-derived
-// default, and tagsKey only when a model has tags.
-const (
-	familyKey = "llbox-family"
-	tagsKey   = "llbox-tags"
-)
+// tagsKey is an llbox extension written by ExportINI so exports round-trip
+// when a model has tags.
+const tagsKey = "llbox-tags"
 
 // ImportResult summarises an INI import.
 type ImportResult struct {
@@ -124,7 +120,6 @@ func settings(sec *iniSection, cat Canonicalizer, warns *[]string) map[string]st
 
 type importedModel struct {
 	id      string
-	family  string
 	tags    []string
 	hasTags bool
 	files   map[string]string // role -> path
@@ -148,7 +143,7 @@ func parseTags(raw string) []string {
 }
 
 // ImportINI reads a models.ini into installID's layers and models. [*] is the
-// install layer, [family.X] a family layer, [tag.X] a tag layer, any other
+// install layer, [tag.X] a tag layer, any other
 // section a model whose ID is the section name (invalid IDs are skipped with a
 // warning). Keys are canonicalised through cat (nil = identity); values stay
 // verbatim. With replace=false, existing models are left alone and existing
@@ -245,8 +240,6 @@ func (s *Store) ImportINI(ctx context.Context, installID string, data []byte, ca
 	secs, warns := parseINI(data)
 	res := &ImportResult{Created: []string{}, Updated: []string{}}
 	var install map[string]string
-	families := map[string]map[string]string{}
-	var famOrder []string
 	tags := map[string]map[string]string{}
 	var tagOrder []string
 	var mods []*importedModel
@@ -256,14 +249,6 @@ func (s *Store) ImportINI(ctx context.Context, installID string, data []byte, ca
 		switch {
 		case sec.name == "*":
 			install = kvs
-		case strings.HasPrefix(sec.name, "family."):
-			fam := strings.TrimPrefix(sec.name, "family.")
-			if fam == "" || strings.ContainsAny(fam, "/\r\n") {
-				warns = append(warns, fmt.Sprintf("line %d: invalid family name in [%s] skipped", sec.line, sec.name))
-				continue
-			}
-			families[fam] = kvs
-			famOrder = append(famOrder, fam)
 		case strings.HasPrefix(sec.name, "tag."):
 			tag := strings.TrimPrefix(sec.name, "tag.")
 			if tag == "" || strings.ContainsAny(tag, "/\r\n") {
@@ -286,8 +271,6 @@ func (s *Store) ImportINI(ctx context.Context, installID string, data []byte, ca
 					im.files[RoleMMProj] = paths.portable("["+sec.name+"]", k, v, &warns)
 				case k == "model-draft" || k == "md":
 					im.files[RoleDraft] = paths.portable("["+sec.name+"]", k, v, &warns)
-				case k == familyKey:
-					im.family = v
 				case k == tagsKey:
 					im.tags = parseTags(v)
 					im.hasTags = true
@@ -331,11 +314,6 @@ func (s *Store) ImportINI(ctx context.Context, installID string, data []byte, ca
 		if err := put(InstallScope(installID), install); err != nil {
 			return err
 		}
-		for _, fam := range famOrder {
-			if err := put(FamilyScope(installID, fam), families[fam]); err != nil {
-				return err
-			}
-		}
 		for _, tag := range tagOrder {
 			if err := put(TagScope(installID, tag), tags[tag]); err != nil {
 				return err
@@ -358,11 +336,6 @@ func (s *Store) ImportINI(ctx context.Context, installID string, data []byte, ca
 			case err == nil:
 				existing.Files = files
 				existing.Params = im.params
-				if im.family != "" {
-					existing.Family = im.family
-				} else {
-					existing.Family = DefaultFamily(im.id)
-				}
 				if im.hasTags {
 					existing.Tags = im.tags
 				}
@@ -374,7 +347,7 @@ func (s *Store) ImportINI(ctx context.Context, installID string, data []byte, ca
 				}
 				res.Updated = append(res.Updated, im.id)
 			case err == ErrNotFound:
-				m := Model{ID: im.id, InstallID: installID, Family: im.family, Tags: im.tags, Files: files, Params: im.params}
+				m := Model{ID: im.id, InstallID: installID, Tags: im.tags, Files: files, Params: im.params}
 				if err := m.normalize(); err != nil {
 					return fmt.Errorf("[%s]: %w", im.id, err)
 				}
@@ -448,7 +421,7 @@ func writeParams(b *bytes.Buffer, p map[string]string) {
 }
 
 // ExportINI renders installID's layers and models as a models.ini: [*] from
-// the install layer, [family.X] sections, [tag.X] sections, then one section
+// the install layer, [tag.X] sections, then one section
 // per model with model/mmproj/model-draft lines for its files followed by
 // params. Ordering is deterministic and the output round-trips through
 // ImportINI. Files with role "other" and additional files of a role already
@@ -472,18 +445,14 @@ func (s *Store) ExportINI(ctx context.Context, installID string, paths *Paths) (
 		section("*")
 		writeParams(&b, paths.absoluteParams(inst))
 	}
-	for _, kind := range []struct{ scopePrefix, iniPrefix string }{
-		{FamilyScope(installID, ""), "family."},
-		{TagScope(installID, ""), "tag."},
-	} {
-		layers, err := s.ListLayers(ctx, kind.scopePrefix)
-		if err != nil {
-			return nil, err
-		}
-		for _, l := range layers {
-			section(kind.iniPrefix + strings.TrimPrefix(l.Scope, kind.scopePrefix))
-			writeParams(&b, paths.absoluteParams(l.Params))
-		}
+	tagPrefix := TagScope(installID, "")
+	layers, err := s.ListLayers(ctx, tagPrefix)
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range layers {
+		section("tag." + strings.TrimPrefix(l.Scope, tagPrefix))
+		writeParams(&b, paths.absoluteParams(l.Params))
 	}
 	ms, err := s.List(ctx, installID)
 	if err != nil {
@@ -504,9 +473,6 @@ func (s *Store) ExportINI(ctx context.Context, installID string, paths *Paths) (
 				}
 			}
 		}
-		if m.Family != DefaultFamily(m.ID) {
-			fmt.Fprintf(&b, "%s = %s\n", familyKey, m.Family)
-		}
 		if len(m.Tags) > 0 {
 			fmt.Fprintf(&b, "%s = %s\n", tagsKey, strings.Join(m.Tags, ", "))
 		}
@@ -516,14 +482,14 @@ func (s *Store) ExportINI(ctx context.Context, installID string, paths *Paths) (
 }
 
 // CheckINI reads a models.ini without importing it: the ids of the models it
-// describes (the "[*]", "[family.x]" and "[tag.x]" sections aren't models) and
+// describes (the "[*]" and "[tag.x]" sections aren't models) and
 // anything in it that would be skipped.
 func CheckINI(data []byte) (ids []string, warnings []string) {
 	secs, warns := parseINI(data)
 	ids = []string{}
 	for _, sec := range secs {
 		switch {
-		case sec.name == "*" || strings.HasPrefix(sec.name, "family.") || strings.HasPrefix(sec.name, "tag."):
+		case sec.name == "*" || strings.HasPrefix(sec.name, "tag."):
 		case ValidID(sec.name):
 			ids = append(ids, sec.name)
 		default:
@@ -560,10 +526,6 @@ func CheckINIProblems(data []byte) (ids []string, probs []problem.Problem) {
 		}
 		switch {
 		case sec.name == "*":
-		case strings.HasPrefix(sec.name, "family."):
-			if fam := strings.TrimPrefix(sec.name, "family."); fam == "" || strings.ContainsAny(fam, "/\r\n") {
-				probs = append(probs, problem.Warn(sec.line, 1, fmt.Sprintf("[%s] isn't a usable family name, so it's skipped", sec.name)))
-			}
 		case strings.HasPrefix(sec.name, "tag."):
 			if tag := strings.TrimPrefix(sec.name, "tag."); tag == "" || strings.ContainsAny(tag, "/\r\n") {
 				probs = append(probs, problem.Warn(sec.line, 1, fmt.Sprintf("[%s] isn't a usable tag name, so it's skipped", sec.name)))

@@ -8,7 +8,7 @@ import {
 } from "./preset-models-editor";
 
 describe("parseIniDocument", () => {
-  it("parses preamble, global [*], family/tag layers, and model sections", () => {
+  it("parses preamble, global [*], tag layers, and model sections", () => {
     const raw = [
       "# Shared coding preset",
       "; Version 2",
@@ -20,7 +20,7 @@ describe("parseIniDocument", () => {
       "[DEFAULT]",
       "threads = 8",
       "",
-      "[family.qwen]",
+      "[tag.qwen]",
       "jinja = true",
       "",
       "[tag.vision]",
@@ -50,7 +50,7 @@ describe("parseIniDocument", () => {
         entries: [{ key: "threads", value: "8" }],
       },
       {
-        name: "family.qwen",
+        name: "tag.qwen",
         kind: "layer",
         entries: [{ key: "jinja", value: "true" }],
       },
@@ -118,7 +118,7 @@ describe("serializeIniDocument", () => {
       preamble: ["# Header comment", ""],
       sections: [
         { name: "*", kind: "global", entries: [{ key: "ctx-size", value: "8192" }] },
-        { name: "family.qwen", kind: "layer", entries: [{ key: "jinja", value: "true" }] },
+        { name: "tag.qwen", kind: "layer", entries: [{ key: "jinja", value: "true" }] },
         {
           name: "Qwen-27B",
           kind: "model",
@@ -137,7 +137,7 @@ describe("serializeIniDocument", () => {
         "[*]",
         "ctx-size = 8192",
         "",
-        "[family.qwen]",
+        "[tag.qwen]",
         "jinja = true",
         "",
         "[Qwen-27B]",
@@ -175,7 +175,7 @@ describe("serializeIniDocument", () => {
       "ctx-size = 16384",
       "flash-attn = true",
       "",
-      "[family.llama]",
+      "[tag.qwen]",
       "rope-scaling = yarn",
       "",
       "[tag.coding]",
