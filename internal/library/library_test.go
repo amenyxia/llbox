@@ -201,3 +201,85 @@ func TestINILibrary(t *testing.T) {
 		t.Fatalf("delete twice: %v", err)
 	}
 }
+
+func TestExtractINIRunner(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want string
+	}{
+		{"hash", "# llbox-runner: llama.cpp\n[m]\n", "llama.cpp"},
+		{"semicolon", "; llbox-runner: ik_llama-1\n[m]\n", "ik_llama-1"},
+		{"case insensitive", "# LLBOX-RUNNER: vllm\n[m]\n", "vllm"},
+		{"whitespace and crlf", "  #   LlBoX-RuNnEr:   llama.cpp  \r\n[m]\r\n", "llama.cpp"},
+		{"line 15", strings.Repeat("# note\n", 14) + "# llbox-runner: llama.cpp\n[m]\n", "llama.cpp"},
+		{"past line 15", strings.Repeat("# note\n", 15) + "# llbox-runner: llama.cpp\n[m]\n", ""},
+		{"after section", "[m]\n# llbox-runner: llama.cpp\n", ""},
+		{"empty value", "# llbox-runner:   \n[m]\n", ""},
+		{"invalid leading dot", "# llbox-runner: .hidden\n[m]\n", ""},
+		{"invalid chars", "# llbox-runner: llama cpp\n[m]\n", ""},
+		{"invalid slash", "# llbox-runner: a/b\n[m]\n", ""},
+		{"too long", "# llbox-runner: " + strings.Repeat("a", 65) + "\n[m]\n", ""},
+		{"max length", "# llbox-runner: " + strings.Repeat("a", 64) + "\n[m]\n", strings.Repeat("a", 64)},
+		{"absent", "[m]\nmodel = a.gguf\n", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := extractINIRunner(tc.text); got != tc.want {
+				t.Fatalf("extractINIRunner() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestINIRunnerStore(t *testing.T) {
+	ctx := context.Background()
+	s, _ := open(t)
+
+	withRunner, err := s.PutINI(ctx, "with-runner", "# llbox-runner: llama.cpp\n"+iniText, "alice", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if withRunner.Runner != "llama.cpp" {
+		t.Fatalf("PutINI(with-runner).Runner = %q, want %q", withRunner.Runner, "llama.cpp")
+	}
+
+	withoutRunner, err := s.PutINI(ctx, "without-runner", iniText, "alice", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if withoutRunner.Runner != "" {
+		t.Fatalf("PutINI(without-runner).Runner = %q, want empty", withoutRunner.Runner)
+	}
+
+	gotWith, err := s.INI(ctx, "with-runner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotWith.Runner != "llama.cpp" {
+		t.Fatalf("INI(with-runner).Runner = %q, want %q", gotWith.Runner, "llama.cpp")
+	}
+
+	gotWithout, err := s.INI(ctx, "without-runner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotWithout.Runner != "" {
+		t.Fatalf("INI(without-runner).Runner = %q, want empty", gotWithout.Runner)
+	}
+
+	list, err := s.INIs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := make(map[string]INI, len(list))
+	for _, item := range list {
+		byName[item.Name] = item
+	}
+	if byName["with-runner"].Runner != "llama.cpp" {
+		t.Fatalf("INIs()[with-runner].Runner = %q, want %q", byName["with-runner"].Runner, "llama.cpp")
+	}
+	if byName["without-runner"].Runner != "" {
+		t.Fatalf("INIs()[without-runner].Runner = %q, want empty", byName["without-runner"].Runner)
+	}
+}

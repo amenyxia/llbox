@@ -27,8 +27,8 @@ import { PresetModelsEditor } from "./preset-models-editor";
 import { RawIniEditor } from "./raw-ini";
 import { ImportFlow } from "../shared/import-flow";
 
-type ViewMode = "presets" | "models" | "layers";
-type EditorSubMode = "models" | "ini";
+type ViewMode = "presets" | "models";
+type EditorSubMode = "models" | "layers" | "ini";
 type Group = "family" | "install" | "none";
 type QuickFilter = "all" | "loaded" | "vision";
 type SortBy = "name" | "vram" | "engine";
@@ -36,11 +36,11 @@ type SortBy = "name" | "vram" | "engine";
 const VIEW_OPTIONS = [
   { value: "presets", label: "Presets" },
   { value: "models", label: "Models" },
-  { value: "layers", label: "Layers" },
 ] as const;
 
-const EDITOR_FORMAT_OPTIONS = [
+const EDITOR_OPTIONS = [
   { value: "models", label: "Models" },
+  { value: "layers", label: "Layers" },
   { value: "ini", label: "Raw .ini" },
 ] as const;
 
@@ -71,8 +71,11 @@ function readUrlState(): {
   if (rawView === "ini") {
     return { viewMode: "models", editorSubMode: "ini", editingPreset };
   }
-  if (rawView === "models" || rawView === "layers") {
-    return { viewMode: rawView, editorSubMode: "models", editingPreset };
+  if (rawView === "layers") {
+    return { viewMode: "models", editorSubMode: "layers", editingPreset };
+  }
+  if (rawView === "models") {
+    return { viewMode: "models", editorSubMode: "models", editingPreset };
   }
   return { viewMode: "presets", editorSubMode: "models", editingPreset };
 }
@@ -187,7 +190,7 @@ export function ModelsPage() {
   const hw = useHardware(canSystem);
   const tel = useTelemetry(canSystem);
   const [viewMode, setViewModeState] = useState<ViewMode>(() => readUrlState().viewMode);
-  const [editorSubMode, setEditorSubMode] = useState<EditorSubMode>(() => readUrlState().editorSubMode);
+  const [editorSubMode, setEditorSubModeState] = useState<EditorSubMode>(() => readUrlState().editorSubMode);
   const [editingPreset, setEditingPresetState] = useState<string | null>(() => readUrlState().editingPreset);
   const [q, setQ] = useState("");
   const [quickFilter, setQuickFilter] = useState<QuickFilter>("all");
@@ -198,6 +201,7 @@ export function ModelsPage() {
   const [savedSort, setSort] = usePref<string>("models.sort", "name");
   const sortBy: SortBy = savedSort === "vram" || savedSort === "engine" ? savedSort : "name";
   const [adding, setAdding] = useState(false);
+  const [presetAddSeq, setPresetAddSeq] = useState(0);
   const [importing, setImporting] = useState(false);
   const [fromLibrary, setFromLibrary] = useState<{ name: string; text: string } | null>(null);
   const [saving, setSaving] = useState<{ id: string; name: string } | null>(null);
@@ -206,38 +210,50 @@ export function ModelsPage() {
   const [importingShared, setImportingShared] = useState(false);
   const [testing, setTesting] = useState<Model | null>(null);
 
-  const syncUrl = (nextView: ViewMode, nextPreset: string | null) => {
+  const syncUrl = (nextView: ViewMode, nextSubMode: EditorSubMode, nextPreset: string | null) => {
     if (typeof window === "undefined") return;
     const url = new URL(window.location.href);
     if (nextView === "presets") url.searchParams.delete("view");
-    else url.searchParams.set("view", nextView);
+    else if (nextSubMode === "ini") url.searchParams.set("view", "ini");
+    else if (nextSubMode === "layers") url.searchParams.set("view", "layers");
+    else url.searchParams.set("view", "models");
     if (nextPreset) url.searchParams.set("preset", nextPreset);
     else url.searchParams.delete("preset");
     window.history.replaceState(null, "", url.toString());
   };
 
   const setViewMode = (next: ViewMode) => {
+    setPresetAddSeq(0);
     setViewModeState(next);
-    syncUrl(next, editingPreset);
+    syncUrl(next, editorSubMode, editingPreset);
+  };
+
+  const setEditorSubMode = (next: EditorSubMode) => {
+    setPresetAddSeq(0);
+    setEditorSubModeState(next);
+    syncUrl(viewMode, next, editingPreset);
   };
 
   const setEditingPreset = (next: string | null) => {
+    setPresetAddSeq(0);
     setEditingPresetState(next);
-    syncUrl(viewMode, next);
+    syncUrl(viewMode, editorSubMode, next);
   };
 
   const openPresetInEditor = (name: string) => {
+    setPresetAddSeq(0);
     setEditingPresetState(name);
-    setEditorSubMode("models");
+    setEditorSubModeState("models");
     setViewModeState("models");
-    syncUrl("models", name);
+    syncUrl("models", "models", name);
   };
 
   useEffect(() => {
     const onPop = () => {
       const next = readUrlState();
+      setPresetAddSeq(0);
       setViewModeState(next.viewMode);
-      setEditorSubMode(next.editorSubMode);
+      setEditorSubModeState(next.editorSubMode);
       setEditingPresetState(next.editingPreset);
     };
     window.addEventListener("popstate", onPop);
@@ -280,6 +296,19 @@ export function ModelsPage() {
   }, [selectedPreset, runners, activeIni.data]);
 
   const isEditingActivePreset = selectedPreset === null || activeInstallIdsForSelected.length > 0;
+  const isEditingNonActivePreset = viewMode === "models" && !!selectedPreset && !isEditingActivePreset;
+  const primaryAddLabel = viewMode === "models" && selectedPreset ? `Add to ${selectedPreset}` : "Add model";
+  const handlePrimaryAdd = () => {
+    if (isEditingNonActivePreset) {
+      if (editorSubMode === "ini") {
+        setEditorSubModeState("models");
+        syncUrl(viewMode, "models", editingPreset);
+      }
+      setPresetAddSeq((s) => s + 1);
+      return;
+    }
+    setAdding(true);
+  };
 
   const activePresetSet = useMemo(
     () => new Set(Object.values(activeIni.data ?? {}).filter(Boolean)),
@@ -375,7 +404,7 @@ export function ModelsPage() {
               <Menu>
                 <MenuTrigger asChild>
                   <Button variant="outline">
-                    <FileDown /> Import / export
+                    <FileDown /> Import / Export
                   </Button>
                 </MenuTrigger>
                 <MenuContent>
@@ -385,38 +414,45 @@ export function ModelsPage() {
                   <MenuItem icon={<Share2 />} onSelect={() => setImportingShared(true)}>
                     Import shared models…
                   </MenuItem>
+                  {(viewMode === "models" && selectedPreset) || runners.length > 0 ? <MenuSeparator /> : null}
+                  {viewMode === "models" && selectedPreset ? (
+                    <MenuItem
+                      icon={<Download />}
+                      onSelect={() => window.open(apiUrl(`/library/ini/${encodeURIComponent(selectedPreset)}?download=1`), "_self")}
+                    >
+                      Download {selectedPreset}.ini
+                    </MenuItem>
+                  ) : null}
                   {runners.length === 1 ? (
                     <>
-                      <MenuSeparator />
                       <MenuItem icon={<Download />} onSelect={() => window.open(apiUrl(`/installs/${encodeURIComponent(runners[0].id)}/models.ini`), "_self")}>
-                        Export models.ini
+                        Export live models.ini
                       </MenuItem>
                       <MenuItem icon={<Download />} onSelect={() => window.open(apiUrl(`/installs/${encodeURIComponent(runners[0].id)}/models.ini?absolute=1`), "_self")}>
                         Export for llama-server (local paths)
                       </MenuItem>
                       <MenuItem icon={<Upload />} onSelect={() => setSaving({ id: runners[0].id, name: runners[0].name })}>
-                        Save to shared library…
+                        Save live engine to presets…
                       </MenuItem>
                     </>
                   ) : runners.length > 1 ? (
-                    <>
-                      <MenuSeparator />
-                      <MenuItem
-                        icon={<Download />}
-                        onSelect={() => {
-                          setExportRunner((cur) => (runners.some((r) => r.id === cur) ? cur : runners[0].id));
-                          setExporting(true);
-                        }}
-                      >
-                        Export / save models.ini…
-                      </MenuItem>
-                    </>
+                    <MenuItem
+                      icon={<Download />}
+                      onSelect={() => {
+                        setExportRunner((cur) => (runners.some((r) => r.id === cur) ? cur : runners[0].id));
+                        setExporting(true);
+                      }}
+                    >
+                      Export / save live engine…
+                    </MenuItem>
                   ) : null}
                 </MenuContent>
               </Menu>
-              <Button variant="primary" onClick={() => setAdding(true)}>
-                <Plus /> Add model
-              </Button>
+              {viewMode === "models" ? (
+                <Button variant="primary" onClick={handlePrimaryAdd}>
+                  <Plus /> {primaryAddLabel}
+                </Button>
+              ) : null}
             </>
           ) : undefined
         }
@@ -434,8 +470,6 @@ export function ModelsPage() {
           }}
           onEdit={openPresetInEditor}
         />
-      ) : viewMode === "layers" ? (
-        <LayersEditor />
       ) : (
         <>
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-[3px] border border-line bg-surface px-3 py-2">
@@ -498,15 +532,19 @@ export function ModelsPage() {
               label="Editor format"
               value={editorSubMode}
               onChange={setEditorSubMode}
-              options={EDITOR_FORMAT_OPTIONS}
+              options={EDITOR_OPTIONS}
             />
           </div>
 
           {editorSubMode === "ini" ? (
             <RawIniEditor presetName={selectedPreset} activeInstallIds={activeInstallIdsForSelected} />
+          ) : editorSubMode === "layers" && (isEditingActivePreset || !selectedPreset) ? (
+            <LayersEditor />
           ) : selectedPreset && !isEditingActivePreset ? (
             <PresetModelsEditor
               presetName={selectedPreset}
+              sectionFilter={editorSubMode === "layers" ? "layers" : "models"}
+              addRequestSeq={presetAddSeq}
               onSwitchToRaw={() => setEditorSubMode("ini")}
               onActivate={
                 canEdit && runners.length > 0
@@ -655,7 +693,7 @@ export function ModelsPage() {
         </>
       )}
 
-      <AddModelDialog open={adding} onOpenChange={setAdding} />
+      <AddModelDialog open={adding} onOpenChange={setAdding} activeByInstall={activeIni.data} />
       <ImportDialog open={importing} onOpenChange={(o) => { setImporting(o); if (!o) setFromLibrary(null); }} initial={fromLibrary} />
       <SaveExportDialog install={saving} open={!!saving} onOpenChange={(o) => !o && setSaving(null)} />
       <ImportFlow open={importingShared} onOpenChange={setImportingShared} />

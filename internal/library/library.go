@@ -83,7 +83,8 @@ type Recipe struct {
 type INI struct {
 	Name      string   `json:"name"`
 	Text      string   `json:"text,omitempty"` // left out of lists
-	Models    []string `json:"models"`         // the models it describes
+	Runner    string   `json:"runner,omitempty"`
+	Models    []string `json:"models"` // the models it describes
 	Warnings  []string `json:"warnings,omitempty"`
 	UpdatedBy string   `json:"updated_by"`
 	UpdatedAt int64    `json:"updated_at"`
@@ -276,14 +277,46 @@ func (s *Store) checkRoom(ctx context.Context, table, keyCol, textCol, key strin
 
 // ---- .ini files -----------------------------------------------------------
 
-var nameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,79}$`)
+var (
+	nameRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,79}$`)
+	iniRunnerRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+)
 
 // ValidName reports whether name is usable as an .ini file's name.
 func ValidName(name string) bool { return nameRe.MatchString(name) && name == strings.TrimSpace(name) }
 
+// extractINIRunner reads an optional "# llbox-runner: <id>" or "; llbox-runner: <id>"
+// directive from the leading header of an .ini file (first 15 lines, before the
+// first [section] header).
+func extractINIRunner(text string) string {
+	for i, line := range strings.SplitN(text, "\n", 16) {
+		if i >= 15 {
+			break
+		}
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			break
+		}
+		if !strings.HasPrefix(line, "#") && !strings.HasPrefix(line, ";") {
+			continue
+		}
+		rest := strings.TrimSpace(line[1:])
+		const key = "llbox-runner:"
+		if len(rest) < len(key) || !strings.EqualFold(rest[:len(key)], key) {
+			continue
+		}
+		val := strings.TrimSpace(rest[len(key):])
+		if iniRunnerRe.MatchString(val) {
+			return val
+		}
+		return ""
+	}
+	return ""
+}
+
 func iniView(name, text, by string, at int64, full bool) INI {
 	ids, warns := models.CheckINI([]byte(text))
-	v := INI{Name: name, Models: ids, Warnings: warns, UpdatedBy: by, UpdatedAt: at}
+	v := INI{Name: name, Runner: extractINIRunner(text), Models: ids, Warnings: warns, UpdatedBy: by, UpdatedAt: at}
 	if full {
 		v.Text = text
 	}

@@ -39,10 +39,12 @@ export function AddModelDialog({
   open,
   onOpenChange,
   initial,
+  activeByInstall,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   initial?: AddModelInitial;
+  activeByInstall?: Record<string, string>;
 }) {
   const installs = useInstalls();
   const runners = useMemo(() => (installs.data ?? []).filter((i) => i.kind === "runner"), [installs.data]);
@@ -69,6 +71,8 @@ export function AddModelDialog({
   }, [open, initial]);
 
   const installId = install || (runners.length === 1 ? runners[0].id : "");
+  const runnerName = runners.find((r) => r.id === installId)?.name ?? installId;
+  const activePresetName = installId ? activeByInstall?.[installId] : undefined;
   const idOk = /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/.test(id);
   const hasModelFile = files.some((f) => f.role === "model");
 
@@ -140,6 +144,16 @@ export function AddModelDialog({
               />
             </Field>
           </div>
+          {installId ? (
+            <p className="rounded-[3px] border border-line bg-raised/45 px-3 py-1.5 text-xs text-muted">
+              Adds to <span className="font-medium text-fg">{runnerName}</span>{" "}
+              {activePresetName ? (
+                <>(active preset: <span className="font-medium text-fg">{activePresetName}</span>)</>
+              ) : (
+                "(live engine)"
+              )}
+            </p>
+          ) : null}
 
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">

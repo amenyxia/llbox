@@ -1,25 +1,36 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeftRight, Check, ChevronDown, Copy, Download, FileUp, Layers, Pencil, Plus, Share2, TextCursorInput, Trash2 } from "lucide-react";
+import { ArrowLeftRight, Check, ChevronDown, Copy, Download, FileUp, Layers, MoreHorizontal, Pencil, Plus, Share2, TextCursorInput, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, apiUrl, errorMessage, seg } from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { useInstalls, useModels } from "@/lib/queries";
 import { timeAgo } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
-import { Button, buttonClass } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { CheckedEditor } from "@/components/checked-editor";
-import { Confirm, Dialog, DialogContent } from "@/components/ui/dialog";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/input";
-import { Menu, MenuContent, MenuItem, MenuLabel, MenuTrigger } from "@/components/ui/menu";
+import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { Empty, Skeleton } from "@/components/ui/misc";
 import { SegmentedControl } from "@/components/ui/segmented";
 import { Select } from "@/components/ui/select";
 import { Tooltip } from "@/components/ui/tooltip";
 
 /** A models.ini kept in the shared library. */
-export type LibraryIni = { name: string; text?: string; models: string[]; warnings?: string[]; updated_by: string; updated_at: number };
+export type LibraryIni = { name: string; text?: string; models: string[]; runner?: string; warnings?: string[]; updated_by: string; updated_at: number };
+
+const ANY_RUNNER = "__any__";
+
+function hasRunnerDirective(text: string): boolean {
+  return text.split(/\r?\n/).some((line) => /^#\s*llbox-runner\s*:/i.test(line.trim()));
+}
+
+function withRunnerDirective(text: string, runnerId: string): string {
+  if (!runnerId || hasRunnerDirective(text)) return text;
+  return `# llbox-runner: ${runnerId}\n${text}`;
+}
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,79}$/;
 export const nameOk = (s: string) => NAME.test(s) && s === s.trim();
@@ -120,6 +131,7 @@ export function LibraryCard({
   const [open, setOpen] = useState<string | null>(null);
   const [duplicating, setDuplicating] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
   const [pending, setPending] = useState<{ preset: LibraryIni; installId: string; installName: string } | null>(null);
   const runners = (installs.data ?? []).filter((i) => i.kind === "runner");
   const active = activeQ.data ?? {};
@@ -185,9 +197,13 @@ export function LibraryCard({
           </div>
           <div className="divide-y divide-line">
             {q.data.map((f) => {
-              const activeNames = Object.entries(active)
-                .filter(([, ini]) => ini === f.name)
-                .map(([id]) => runners.find((r) => r.id === id)?.name ?? id);
+              const activeEntries = Object.entries(active).filter(([, ini]) => ini === f.name);
+              const activeRunnerIds = activeEntries.map(([id]) => id);
+              const activeNames = activeEntries.map(([id]) => runners.find((r) => r.id === id)?.name ?? id);
+              const runnerLabel = f.runner ? (runners.find((r) => r.id === f.runner)?.name ?? f.runner) : undefined;
+              const showRunnerBadge = !!f.runner && !activeRunnerIds.includes(f.runner);
+              const preferredRunner = f.runner ? runners.find((r) => r.id === f.runner) : undefined;
+              const directRunner = preferredRunner ?? (runners.length === 1 ? runners[0] : undefined);
               const allRunnersActive = runners.length > 0 && runners.every((r) => active[r.id] === f.name);
               const activatingThis = activate.isPending && activate.variables?.name === f.name;
               return (
@@ -197,9 +213,10 @@ export function LibraryCard({
                       <p className="truncate font-medium">{f.name}</p>
                       {activeNames.length > 0 ? (
                         <Badge tone="ok">
-                          <Check /> Active{runners.length > 1 ? ` · ${activeNames.join(", ")}` : ""}
+                          <Check /> Active · {activeNames.join(", ")}
                         </Badge>
                       ) : null}
+                      {showRunnerBadge && runnerLabel ? <Badge>{runnerLabel}</Badge> : null}
                     </div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted">
                       <span className="tabular">
@@ -213,16 +230,16 @@ export function LibraryCard({
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-1">
-                    {canEdit && runners.length === 1 && !allRunnersActive ? (
+                    {canEdit && directRunner && active[directRunner.id] !== f.name ? (
                       <Button
                         size="sm"
                         variant="secondary"
                         loading={activatingThis}
-                        onClick={() => setPending({ preset: f, installId: runners[0].id, installName: runners[0].name })}
+                        onClick={() => setPending({ preset: f, installId: directRunner.id, installName: directRunner.name })}
                       >
                         <ArrowLeftRight /> Switch
                       </Button>
-                    ) : canEdit && runners.length > 1 && !allRunnersActive ? (
+                    ) : canEdit && !directRunner && runners.length > 1 && !allRunnersActive ? (
                       <Menu>
                         <MenuTrigger asChild>
                           <Button size="sm" variant="secondary" loading={activatingThis}>
@@ -251,50 +268,46 @@ export function LibraryCard({
                     >
                       <Pencil /> {canEdit ? "Edit" : "View"}
                     </Button>
-                    {canEdit ? (
-                      <>
-                        <Tooltip content="Duplicate preset">
-                          <Button size="icon-sm" variant="ghost" aria-label={`Duplicate ${f.name}`} onClick={() => setDuplicating(f.name)}>
-                            <Copy />
-                          </Button>
-                        </Tooltip>
-                        <Tooltip content="Rename preset">
-                          <Button size="icon-sm" variant="ghost" aria-label={`Rename ${f.name}`} onClick={() => setRenaming(f.name)}>
-                            <TextCursorInput />
-                          </Button>
-                        </Tooltip>
-                        <Tooltip content="Import on this computer">
-                          <Button
-                            size="icon-sm"
-                            variant="ghost"
-                            aria-label={`Import ${f.name} on this computer`}
-                            loading={pick.isPending && pick.variables === f.name}
-                            onClick={() => pick.mutate(f.name)}
-                          >
-                            <FileUp />
-                          </Button>
-                        </Tooltip>
-                      </>
-                    ) : null}
-                    <Tooltip content="Download .ini">
-                      <a
-                        href={apiUrl(`/library/ini/${seg(f.name)}?download=1`)}
-                        aria-label={`Download ${f.name}`}
-                        className={buttonClass("ghost", "icon-sm")}
-                      >
-                        <Download />
-                      </a>
-                    </Tooltip>
-                    {canEdit ? (
-                      <Confirm
-                        trigger={<Button size="icon-sm" variant="ghost" aria-label={`Delete ${f.name}`}><Trash2 /></Button>}
-                        danger
-                        title={`Delete ${f.name}?`}
-                        description="It's removed from the shared library on all your computers. Models already imported from it stay."
-                        confirmLabel="Delete"
-                        onConfirm={() => del.mutateAsync(f.name).catch(() => undefined)}
-                      />
-                    ) : null}
+                    <Menu>
+                      <MenuTrigger asChild>
+                        <Button size="icon-sm" variant="ghost" aria-label={`More actions for ${f.name}`}>
+                          <MoreHorizontal />
+                        </Button>
+                      </MenuTrigger>
+                      <MenuContent>
+                        {canEdit ? (
+                          <>
+                            <MenuItem icon={<Copy />} onSelect={() => setDuplicating(f.name)}>
+                              Duplicate
+                            </MenuItem>
+                            <MenuItem icon={<TextCursorInput />} onSelect={() => setRenaming(f.name)}>
+                              Rename
+                            </MenuItem>
+                            <MenuItem
+                              icon={<FileUp />}
+                              disabled={pick.isPending && pick.variables === f.name}
+                              onSelect={() => pick.mutate(f.name)}
+                            >
+                              Import on this computer
+                            </MenuItem>
+                          </>
+                        ) : null}
+                        <MenuItem
+                          icon={<Download />}
+                          onSelect={() => window.open(apiUrl(`/library/ini/${seg(f.name)}?download=1`), "_self")}
+                        >
+                          Download .ini
+                        </MenuItem>
+                        {canEdit ? (
+                          <>
+                            <MenuSeparator />
+                            <MenuItem danger icon={<Trash2 />} onSelect={() => setDeleting(f.name)}>
+                              Delete
+                            </MenuItem>
+                          </>
+                        ) : null}
+                      </MenuContent>
+                    </Menu>
                   </div>
                 </div>
               );
@@ -314,6 +327,28 @@ export function LibraryCard({
       </Dialog>
       <Dialog open={!!renaming} onOpenChange={(o) => !o && setRenaming(null)}>
         {renaming ? <RenameDialog sourceName={renaming} existingNames={existingNames} onClose={() => setRenaming(null)} /> : null}
+      </Dialog>
+      <Dialog open={!!deleting} onOpenChange={(o) => !o && !del.isPending && setDeleting(null)}>
+        {deleting ? (
+          <DialogContent
+            title={`Delete ${deleting}?`}
+            description="It's removed from the shared library on all your computers. Models already imported from it stay."
+            footer={
+              <>
+                <Button variant="ghost" onClick={() => setDeleting(null)} disabled={del.isPending}>
+                  Cancel
+                </Button>
+                <Button
+                  variant="danger"
+                  loading={del.isPending}
+                  onClick={() => del.mutate(deleting, { onSuccess: () => setDeleting(null) })}
+                >
+                  Delete
+                </Button>
+              </>
+            }
+          />
+        ) : null}
       </Dialog>
       <Dialog open={!!pending} onOpenChange={(o) => !o && setPending(null)}>
         {pending ? (
@@ -342,7 +377,14 @@ function NewPresetDialog({ existingNames, onClose }: { existingNames: string[]; 
   const [name, setName] = useState("");
   const [source, setSource] = useState<"blank" | "engine">("blank");
   const [runnerId, setRunnerId] = useState("");
+  const [blankRunnerId, setBlankRunnerId] = useState<string | null>(null);
   const effectiveRunner = runnerId && runners.some((r) => r.id === runnerId) ? runnerId : (runners[0]?.id ?? "");
+  const selectedBlankRunner =
+    blankRunnerId === null
+      ? (runners[0]?.id ?? "")
+      : blankRunnerId && runners.some((r) => r.id === blankRunnerId)
+        ? blankRunnerId
+        : "";
   const [text, setText] = useState("[*]\n");
   const [broken, setBroken] = useState(false);
 
@@ -355,7 +397,7 @@ function NewPresetDialog({ existingNames, onClose }: { existingNames: string[]; 
 
   useEffect(() => {
     if (source === "engine" && seedQ.data !== undefined) {
-      setText(seedQ.data);
+      setText(withRunnerDirective(seedQ.data, effectiveRunner));
     }
   }, [source, effectiveRunner, seedQ.data, seedQ.dataUpdatedAt]);
 
@@ -370,7 +412,10 @@ function NewPresetDialog({ existingNames, onClose }: { existingNames: string[]; 
         : undefined;
 
   const create = useMutation({
-    mutationFn: () => api.post<LibraryIni>("/library/ini", { name: trimmed, text }),
+    mutationFn: () => {
+      const payloadText = source === "blank" ? withRunnerDirective(text, selectedBlankRunner) : text;
+      return api.post<LibraryIni>("/library/ini", { name: trimmed, text: payloadText });
+    },
     onSuccess: () => {
       toast.success(`Created preset "${trimmed}"`);
       void qc.invalidateQueries({ queryKey: ["library"] });
@@ -427,9 +472,23 @@ function NewPresetDialog({ existingNames, onClose }: { existingNames: string[]; 
           ) : null}
         </div>
 
-        {source === "engine" && runners.length > 0 ? (
+        {source === "blank" ? (
+          <Field label="Runner" htmlFor="new-preset-blank-runner">
+            <Select
+              id="new-preset-blank-runner"
+              aria-label="Runner"
+              value={selectedBlankRunner || ANY_RUNNER}
+              onChange={(v) => setBlankRunnerId(v === ANY_RUNNER ? "" : v)}
+              options={[
+                ...runners.map((r) => ({ value: r.id, label: r.name })),
+                { value: ANY_RUNNER, label: "Any runner" },
+              ]}
+            />
+          </Field>
+        ) : source === "engine" && runners.length > 0 ? (
           <Field label="Source engine" htmlFor="new-preset-runner">
             <Select
+              id="new-preset-runner"
               aria-label="Source engine"
               value={effectiveRunner}
               onChange={setRunnerId}

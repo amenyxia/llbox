@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeftRight,
+  Boxes,
   ChevronDown,
   ChevronRight,
   FileCode2,
@@ -27,6 +28,7 @@ import type { LibraryIni } from "./library";
 export type IniEntry = { key: string; value: string };
 export type IniSection = { name: string; kind: "global" | "layer" | "model"; entries: IniEntry[] };
 export type IniDocument = { preamble: string[]; sections: IniSection[] };
+export type SectionFilter = "models" | "layers" | "all";
 
 function classifySectionKind(name: string): IniSection["kind"] {
   if (name === "*" || name.toUpperCase() === "DEFAULT") return "global";
@@ -249,18 +251,48 @@ function SectionRow({
   );
 }
 
+const ADD_SECTION_COPY: Record<
+  SectionFilter,
+  { title: string; description: string; placeholder: string; help: string; submitLabel: string }
+> = {
+  models: {
+    title: "Add model section",
+    description: "Add a [model] section to configure a model in this preset.",
+    placeholder: "e.g. Qwen-27B",
+    help: "Example: Qwen-27B or Llama-3-8B.",
+    submitLabel: "Add model section",
+  },
+  layers: {
+    title: "Add layer",
+    description: "Add [*] global defaults or a [family.*] / [tag.*] parameter layer.",
+    placeholder: "e.g. family.qwen, tag.vision, or *",
+    help: "Examples: family.qwen, tag.vision, or *.",
+    submitLabel: "Add layer",
+  },
+  all: {
+    title: "Add section",
+    description: "Add a [model] section, a [family.*] or [tag.*] layer, or [*] global defaults.",
+    placeholder: "e.g. Qwen-27B",
+    help: "Examples: Qwen-27B, family.qwen, tag.vision, or *.",
+    submitLabel: "Add section",
+  },
+};
+
 function AddSectionDialog({
   open,
+  sectionFilter,
   existingNames,
   onOpenChange,
   onAdd,
 }: {
   open: boolean;
+  sectionFilter: SectionFilter;
   existingNames: string[];
   onOpenChange: (open: boolean) => void;
   onAdd: (name: string) => void;
 }) {
   const [name, setName] = useState("");
+  const copy = ADD_SECTION_COPY[sectionFilter];
 
   useEffect(() => {
     if (open) setName("");
@@ -288,15 +320,15 @@ function AddSectionDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        title="Add section"
-        description="Add a [model] section, a [family.*] or [tag.*] layer, or [*] global defaults."
+        title={copy.title}
+        description={copy.description}
         footer={
           <>
             <Button variant="ghost" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
             <Button variant="primary" disabled={!canSubmit} onClick={submit}>
-              <Plus /> Add section
+              <Plus /> {copy.submitLabel}
             </Button>
           </>
         }
@@ -312,13 +344,13 @@ function AddSectionDialog({
             label="Section name"
             htmlFor="preset-add-section-name"
             error={error}
-            help="Examples: Qwen-27B, family.qwen, tag.vision, or *."
+            help={copy.help}
           >
             <Input
               id="preset-add-section-name"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Qwen-27B"
+              placeholder={copy.placeholder}
               autoComplete="off"
               autoFocus
             />
@@ -332,10 +364,14 @@ function AddSectionDialog({
 /** Structured per-model editor for a library .ini preset. */
 export function PresetModelsEditor({
   presetName,
+  sectionFilter = "all",
+  addRequestSeq = 0,
   onSwitchToRaw,
   onActivate,
 }: {
   presetName: string;
+  sectionFilter?: SectionFilter;
+  addRequestSeq?: number;
   onSwitchToRaw?: () => void;
   onActivate?: () => void;
 }) {
@@ -353,8 +389,18 @@ export function PresetModelsEditor({
   const [search, setSearch] = useState("");
   const [defaultsOpen, setDefaultsOpen] = useState(true);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [addingSection, setAddingSection] = useState(false);
   const lastPresetRef = useRef(presetName);
+  const lastFilterRef = useRef(sectionFilter);
+  const lastAddSeqRef = useRef(0);
+
+  useEffect(() => {
+    if (addRequestSeq > 0 && addRequestSeq !== lastAddSeqRef.current) {
+      lastAddSeqRef.current = addRequestSeq;
+      setAddingSection(true);
+    }
+  }, [addRequestSeq]);
 
   useEffect(() => {
     const switchedPreset = lastPresetRef.current !== presetName;
@@ -364,12 +410,17 @@ export function PresetModelsEditor({
       setDirty(false);
       setSearch("");
       setExpanded(new Set());
+      setCollapsed(new Set());
+    }
+    if (lastFilterRef.current !== sectionFilter) {
+      lastFilterRef.current = sectionFilter;
+      setSearch("");
     }
     if (iniQuery.data !== undefined && (switchedPreset || !dirty)) {
       setDoc(parseIniDocument(iniQuery.data.text ?? ""));
       setDirty(false);
     }
-  }, [presetName, iniQuery.data, iniQuery.dataUpdatedAt, dirty]);
+  }, [presetName, sectionFilter, iniQuery.data, iniQuery.dataUpdatedAt, dirty]);
 
   const save = useMutation({
     mutationFn: () => api.put(`/library/ini/${seg(presetName)}`, { text: serializeIniDocument(doc) }),
@@ -386,7 +437,19 @@ export function PresetModelsEditor({
     setDirty(true);
   };
 
+  const isSectionExpanded = (name: string) =>
+    sectionFilter === "layers" ? !collapsed.has(name) : expanded.has(name);
+
   const toggleSection = (name: string) => {
+    if (sectionFilter === "layers") {
+      setCollapsed((prev) => {
+        const next = new Set(prev);
+        if (next.has(name)) next.delete(name);
+        else next.add(name);
+        return next;
+      });
+      return;
+    }
     setExpanded((prev) => {
       const next = new Set(prev);
       if (next.has(name)) next.delete(name);
@@ -448,6 +511,12 @@ export function PresetModelsEditor({
       next.delete(name);
       return next;
     });
+    setCollapsed((prev) => {
+      if (!prev.has(name)) return prev;
+      const next = new Set(prev);
+      next.delete(name);
+      return next;
+    });
   };
 
   const addSection = (name: string) => {
@@ -462,6 +531,12 @@ export function PresetModelsEditor({
     setExpanded((prev) => {
       const next = new Set(prev);
       next.add(name);
+      return next;
+    });
+    setCollapsed((prev) => {
+      if (!prev.has(name)) return prev;
+      const next = new Set(prev);
+      next.delete(name);
       return next;
     });
   };
@@ -494,8 +569,17 @@ export function PresetModelsEditor({
     });
   }, [modelSections, search]);
 
+  const filteredLayers = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return defaultSections;
+    return defaultSections.filter(({ section }) => section.name.toLowerCase().includes(q));
+  }, [defaultSections, search]);
+
   const existingNames = useMemo(() => doc.sections.map((s) => s.name), [doc.sections]);
   const unavailable = iniQuery.isLoading || iniQuery.isError;
+  const addButtonLabel = ADD_SECTION_COPY[sectionFilter].submitLabel;
+  const searchPlaceholder = sectionFilter === "layers" ? "Filter layers…" : "Filter model sections…";
+  const searchAriaLabel = sectionFilter === "layers" ? "Filter layers" : "Filter model sections";
 
   return (
     <div className="space-y-4">
@@ -541,16 +625,16 @@ export function PresetModelsEditor({
           <div className="relative min-w-52 flex-1 sm:max-w-xs">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted" />
             <Input
-              aria-label="Filter model sections"
+              aria-label={searchAriaLabel}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Filter model sections…"
+              placeholder={searchPlaceholder}
               className="h-8 pl-8 text-[13px]"
             />
           </div>
           {canEdit ? (
             <Button size="sm" variant="secondary" disabled={unavailable} onClick={() => setAddingSection(true)}>
-              <Plus /> Add section
+              <Plus /> {addButtonLabel}
             </Button>
           ) : null}
         </div>
@@ -565,14 +649,66 @@ export function PresetModelsEditor({
             Retry
           </Button>
         </div>
-      ) : doc.sections.length === 0 ? (
+      ) : sectionFilter === "layers" ? (
+        defaultSections.length === 0 ? (
+          <Empty
+            icon={<Layers />}
+            title="No layers in this preset yet"
+            action={
+              canEdit ? (
+                <Button size="sm" variant="primary" onClick={() => setAddingSection(true)}>
+                  <Plus /> {addButtonLabel}
+                </Button>
+              ) : undefined
+            }
+          >
+            Add <code className="text-fg">[*]</code> global defaults or a <code className="text-fg">[family.*]</code> /{" "}
+            <code className="text-fg">[tag.*]</code> layer to share parameters across models in this preset.
+          </Empty>
+        ) : filteredLayers.length === 0 ? (
+          <Card variant="panel" className="px-4 py-6 text-center text-[13px] text-muted">
+            No layers match “{search.trim()}”.
+          </Card>
+        ) : (
+          <div className="space-y-3">
+            {filteredLayers.map(({ section, index }) => (
+              <Card key={`${section.name}-${index}`} variant="panel" className="overflow-hidden">
+                <SectionRow
+                  section={section}
+                  expanded={isSectionExpanded(section.name)}
+                  canEdit={canEdit}
+                  onToggle={() => toggleSection(section.name)}
+                  onDeleteSection={() => deleteSection(index, section.name)}
+                  onUpdateEntry={(eIdx, patch) => updateEntry(index, eIdx, patch)}
+                  onDeleteEntry={(eIdx) => deleteEntry(index, eIdx)}
+                  onAddEntry={() => addEntry(index)}
+                />
+              </Card>
+            ))}
+          </div>
+        )
+      ) : sectionFilter === "models" && modelSections.length === 0 ? (
+        <Empty
+          icon={<Boxes />}
+          title="No model sections in this preset yet"
+          action={
+            canEdit ? (
+              <Button size="sm" variant="primary" onClick={() => setAddingSection(true)}>
+                <Plus /> {addButtonLabel}
+              </Button>
+            ) : undefined
+          }
+        >
+          Add a model section like <code className="text-fg">[Qwen-27B]</code> to start configuring models in this preset.
+        </Empty>
+      ) : sectionFilter === "all" && doc.sections.length === 0 ? (
         <Empty
           icon={<Layers />}
           title="No sections in this preset yet"
           action={
             canEdit ? (
               <Button size="sm" variant="primary" onClick={() => setAddingSection(true)}>
-                <Plus /> Add section
+                <Plus /> {addButtonLabel}
               </Button>
             ) : undefined
           }
@@ -582,7 +718,7 @@ export function PresetModelsEditor({
         </Empty>
       ) : (
         <div className="space-y-4">
-          {defaultSections.length > 0 ? (
+          {sectionFilter === "all" && defaultSections.length > 0 ? (
             <Card variant="panel" className="overflow-hidden">
               <button
                 type="button"
@@ -609,7 +745,7 @@ export function PresetModelsEditor({
                     <SectionRow
                       key={`${section.name}-${index}`}
                       section={section}
-                      expanded={expanded.has(section.name)}
+                      expanded={isSectionExpanded(section.name)}
                       canEdit={canEdit}
                       onToggle={() => toggleSection(section.name)}
                       onDeleteSection={() => deleteSection(index, section.name)}
@@ -647,7 +783,7 @@ export function PresetModelsEditor({
                   <SectionRow
                     key={`${section.name}-${index}`}
                     section={section}
-                    expanded={expanded.has(section.name)}
+                    expanded={isSectionExpanded(section.name)}
                     canEdit={canEdit}
                     onToggle={() => toggleSection(section.name)}
                     onDeleteSection={() => deleteSection(index, section.name)}
@@ -664,6 +800,7 @@ export function PresetModelsEditor({
 
       <AddSectionDialog
         open={addingSection}
+        sectionFilter={sectionFilter}
         existingNames={existingNames}
         onOpenChange={setAddingSection}
         onAdd={addSection}
