@@ -298,6 +298,13 @@ func TestINIRunnerStore(t *testing.T) {
 		t.Fatalf("INI(explicit-runner).Runner = %q, want %q", gotExplicit.Runner, "ik_llama-1")
 	}
 
+	if stored, err := s.StoredINIRunner(ctx, "with-runner"); err != nil || stored != "" {
+		t.Fatalf("StoredINIRunner(with-runner) = %q, %v; want empty", stored, err)
+	}
+	if stored, err := s.StoredINIRunner(ctx, "explicit-runner"); err != nil || stored != "ik_llama-1" {
+		t.Fatalf("StoredINIRunner(explicit-runner) = %q, %v; want ik_llama-1", stored, err)
+	}
+
 	list, err := s.INIs(ctx)
 	if err != nil {
 		t.Fatal(err)

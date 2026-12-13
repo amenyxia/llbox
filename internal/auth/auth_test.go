@@ -710,3 +710,77 @@ func TestDeleteAccountCleansKeyLimitsAndEmitsChanges(t *testing.T) {
 		}
 	}
 }
+
+func TestKeyProtocolGrantEscalationRejected(t *testing.T) {
+	s, _ := newTestService(t)
+	owner := mustAccount(t, s, "owner1", "owner")
+	ownerP := &Principal{Kind: "account", AccountID: owner.ID, Username: owner.Username, Role: owner.Role, Caps: NewCapSet(KeysManage)}
+
+	// Mint a parent key restricted to the "openai" protocol.
+	parentSecret, _, err := s.CreateKey(bg, ownerP, NewKey{
+		Name: "openai-only",
+		Grants: Grants{
+			Models:       []string{"*"},
+			Protocols:    []string{"openai"},
+			Capabilities: []Capability{KeysManage},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentP, err := s.ResolveKey(bg, parentSecret, "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Attempting to mint a child key with empty Protocols (meaning all protocols) must be rejected.
+	if _, _, err := s.CreateKey(bg, parentP, NewKey{
+		Name: "escalated",
+		Grants: Grants{
+			Models:    []string{"*"},
+			Protocols: []string{},
+		},
+	}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("empty protocols from openai-only parent: got %v, want ErrForbidden", err)
+	}
+
+	// Minting a child key with the same "openai" protocol is allowed.
+	if _, _, err := s.CreateKey(bg, parentP, NewKey{
+		Name: "same-proto",
+		Grants: Grants{
+			Models:    []string{"*"},
+			Protocols: []string{"openai"},
+		},
+	}); err != nil {
+		t.Fatalf("same protocol from parent: %v", err)
+	}
+
+	// A parent key with empty Protocols (all protocols) may mint either empty or narrowed Protocols.
+	allSecret, _, err := s.CreateKey(bg, ownerP, NewKey{
+		Name: "all-protos",
+		Grants: Grants{
+			Models:       []string{"*"},
+			Protocols:    []string{},
+			Capabilities: []Capability{KeysManage},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	allP, err := s.ResolveKey(bg, allSecret, "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.CreateKey(bg, allP, NewKey{
+		Name:   "child-all",
+		Grants: Grants{Models: []string{"*"}, Protocols: []string{}},
+	}); err != nil {
+		t.Fatalf("empty protocols from unrestricted parent: %v", err)
+	}
+	if _, _, err := s.CreateKey(bg, allP, NewKey{
+		Name:   "child-narrow",
+		Grants: Grants{Models: []string{"*"}, Protocols: []string{"anthropic"}},
+	}); err != nil {
+		t.Fatalf("narrowed protocol from unrestricted parent: %v", err)
+	}
+}

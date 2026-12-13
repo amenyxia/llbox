@@ -458,6 +458,10 @@ func TestSafeNext(t *testing.T) {
 		{"//evil", false, "/comfyui/"},
 		{"https://evil", false, "/comfyui/"},
 		{`/\evil`, true, "/"},
+		{"/\t/evil.example", true, "/"},
+		{"/\r\n/evil.example", true, "/"},
+		{"/comfyui/\t/evil", false, "/comfyui/"},
+		{"/comfyui/\x7f", false, "/comfyui/"},
 		{"/x", true, "/x"},
 	} {
 		if got := safeNext("comfyui", c.next, c.sub); got != c.want {
@@ -626,5 +630,35 @@ func TestGateLogoutBodyLimit(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized logout: %d %s", res.StatusCode, body)
+	}
+}
+
+func TestMountCustomKeyPrefix(t *testing.T) {
+	e := newEnv(t)
+	if err := e.auth.SetKeyPrefix(context.Background(), "ame_"); err != nil {
+		t.Fatal(err)
+	}
+	k := e.key(auth.Grants{Mounts: []string{"comfyui"}})
+	if !strings.HasPrefix(k, "ame_") {
+		t.Fatalf("expected custom prefix key, got %q", k)
+	}
+	req, _ := http.NewRequest(http.MethodGet, e.srv.URL+"/comfyui/page", nil)
+	req.Header.Set("Authorization", "Bearer "+k)
+	req.Header.Set("X-Api-Key", k)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || string(body) != "app:/page" {
+		t.Fatalf("custom prefix mount: %d %s", res.StatusCode, body)
+	}
+	up := e.upstream()
+	if got := up.Header.Get("Authorization"); got != "" {
+		t.Fatalf("custom prefix Authorization leaked upstream: %q", got)
+	}
+	if got := up.Header.Get("X-Api-Key"); got != "" {
+		t.Fatalf("custom prefix X-Api-Key leaked upstream: %q", got)
 	}
 }

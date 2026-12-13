@@ -415,9 +415,14 @@ func (p *Policy) PreferOf(names ...string) string {
 			return v
 		}
 	}
-	for pat, v := range p.Prefer {
+	pats := make([]string, 0, len(p.Prefer))
+	for pat := range p.Prefer {
+		pats = append(pats, pat)
+	}
+	sort.Strings(pats)
+	for _, pat := range pats {
 		if match(pat, names...) {
-			return v
+			return p.Prefer[pat]
 		}
 	}
 	return ""

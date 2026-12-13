@@ -203,7 +203,7 @@ func runInit(in io.Reader, out io.Writer, interactive bool, dataDir string, o in
 	} else if mode == "" {
 		mode = cur.UI.Mode
 		if interactive {
-			if mode, err = chooseUI(p, cur.UI.Mode, meshURL != "" || cur.MeshURL() != ""); err != nil {
+			if mode, err = chooseUI(p, cur.UI.Mode); err != nil {
 				return err
 			}
 		}
@@ -468,7 +468,7 @@ func chooseAddress(p *prompt.P, port, listen string) (address, listenOut string,
 	return address, "", extra, nil
 }
 
-func chooseUI(p *prompt.P, cur string, linking bool) (string, error) {
+func chooseUI(p *prompt.P, cur string) (string, error) {
 	modes := []string{config.UIOn, config.UILocal, config.UIOff}
 	def := 0
 	for i, m := range modes {

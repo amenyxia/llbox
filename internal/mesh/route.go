@@ -140,12 +140,6 @@ func (m *Mesh) plan(ctx context.Context, p *Peer) ([]string, route) {
 	return order(candidates(p.Addresses, p.URL, r.pinned), r.inUse), r
 }
 
-// Bases returns the addresses to try for p, the one in use first.
-func (m *Mesh) Bases(ctx context.Context, p *Peer) []string {
-	a, _ := m.plan(ctx, p)
-	return a
-}
-
 func shortErr(err error) string {
 	s := err.Error()
 	if len(s) > 200 {

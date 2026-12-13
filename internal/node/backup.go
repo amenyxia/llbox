@@ -131,6 +131,10 @@ func (n *Node) buildBundle(ctx context.Context, at time.Time) (*bundleDoc, []byt
 			d.ParamLayers = append(d.ParamLayers, l)
 		}
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, nil, err
+	}
 	rows.Close()
 	if rows, err = n.db.QueryContext(ctx, `SELECT install_id, profile FROM active_profiles ORDER BY install_id`); err != nil {
 		return nil, nil, err
@@ -142,6 +146,10 @@ func (n *Node) buildBundle(ctx context.Context, at time.Time) (*bundleDoc, []byt
 			return nil, nil, err
 		}
 		d.ActiveProfiles = append(d.ActiveProfiles, p)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, nil, err
 	}
 	rows.Close()
 	if rows, err = n.db.QueryContext(ctx, `SELECT install_id, overlay FROM panel_overlays ORDER BY install_id`); err != nil {
@@ -157,6 +165,10 @@ func (n *Node) buildBundle(ctx context.Context, at time.Time) (*bundleDoc, []byt
 		if json.Unmarshal([]byte(raw), &o.Overlay) == nil {
 			d.PanelOverlays = append(d.PanelOverlays, o)
 		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, nil, err
 	}
 	rows.Close()
 	if rows, err = n.db.QueryContext(ctx, `SELECT id, recipe_id, recipe_version, recipe_hash, recipe_source, recipe_yaml, kind, inputs, lock FROM installs ORDER BY id`); err != nil {
@@ -188,6 +200,10 @@ func (n *Node) buildBundle(ctx context.Context, at time.Time) (*bundleDoc, []byt
 			}
 		}
 		d.Installs = append(d.Installs, in)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, nil, err
 	}
 	rows.Close()
 	d.Settings = map[string]string{}

@@ -68,7 +68,7 @@ func TestFilesAPI(t *testing.T) {
 		t.Fatalf("list = %+v", list)
 	}
 	owner.expect(owner.get("/api/v2/files?path=/etc"), 400, "invalid")
-	owner.expect(owner.get("/api/v2/files?path=../../etc"), 404, "not_found") // clamped to the root
+	owner.expect(owner.get("/api/v2/files?path=../../etc"), 400, "invalid")
 
 	r = owner.get("/api/v2/files/usage")
 	owner.expect(r, 200, "")

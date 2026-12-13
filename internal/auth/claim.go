@@ -38,9 +38,6 @@ func (p *Principal) Claim() string {
 	return claimPrefix + base64.RawURLEncoding.EncodeToString(b)
 }
 
-// IsClaim reports whether an on-behalf string is a claim (see Claim).
-func IsClaim(onBehalf string) bool { return strings.HasPrefix(onBehalf, claimPrefix) }
-
 // PrincipalFromClaim rebuilds the caller a member vouched for. via names the
 // member (for history: "<member>/<user>").
 func PrincipalFromClaim(onBehalf, via string) (*Principal, error) {

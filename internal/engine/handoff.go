@@ -19,6 +19,8 @@ import (
 
 const handoffVersion = 1
 
+var adoptPollInterval = 2 * time.Second
+
 // HandoffEntry records one live instance preserved across a binary hotswap.
 type HandoffEntry struct {
 	ID        string       `json:"id"`
@@ -28,6 +30,7 @@ type HandoffEntry struct {
 	Port      int          `json:"port"`
 	PID       int          `json:"pid"`
 	Started   time.Time    `json:"started"`
+	Freed     bool         `json:"freed,omitempty"`
 	LogPath   string       `json:"log_path,omitempty"`
 	Req       StartRequest `json:"req"`
 }
@@ -75,6 +78,7 @@ func (m *Manager) SaveHandoff(path string) error {
 			Port:      x.Port,
 			PID:       x.PID,
 			Started:   x.Started,
+			Freed:     x.Freed,
 			LogPath:   x.logPath,
 			Req:       cloneStartRequest(x.req),
 		})
@@ -243,6 +247,7 @@ func (m *Manager) AdoptHandoff(ctx context.Context, path string) (int, error) {
 			State:     StateReady,
 			Started:   entry.Started,
 			Ready:     time.Now(),
+			Freed:     entry.Freed,
 			proc:      nil,
 			logPath:   logPath,
 			recipe:    r,
@@ -251,11 +256,70 @@ func (m *Manager) AdoptHandoff(ctx context.Context, path string) (int, error) {
 			done:      make(chan struct{}),
 		}
 		m.instances[entry.ID] = x
+		if m.stopCh == nil {
+			m.stopCh = make(chan struct{})
+		}
+		stopCh := m.stopCh
 		m.mu.Unlock()
+		go m.watchAdopted(x, stopCh)
 		m.publish(x)
 		adopted++
 	}
 	return adopted, nil
+}
+
+func pidAlive(pid int) bool {
+	if runtime.GOOS == "windows" || pid <= 0 {
+		return false
+	}
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return false
+	}
+	sigErr := p.Signal(syscall.Signal(0))
+	return sigErr == nil || errors.Is(sigErr, syscall.EPERM)
+}
+
+func (m *Manager) watchAdopted(x *Instance, stopCh <-chan struct{}) {
+	tick := time.NewTicker(adoptPollInterval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-stopCh:
+			return
+		case <-x.done:
+			return
+		case <-tick.C:
+			if pidAlive(x.PID) {
+				continue
+			}
+			m.mu.Lock()
+			if m.instances[x.ID] != x || x.State != StateReady {
+				m.mu.Unlock()
+				return
+			}
+			m.mu.Unlock()
+			m.runCleanup(context.Background(), x)
+			m.mu.Lock()
+			if m.instances[x.ID] != x || x.State != StateReady {
+				m.mu.Unlock()
+				return
+			}
+			x.State = StateFailed
+			x.Freed = false
+			x.Error = "exited unexpectedly"
+			if x.done != nil {
+				select {
+				case <-x.done:
+				default:
+					close(x.done)
+				}
+			}
+			m.mu.Unlock()
+			m.publish(x)
+			return
+		}
+	}
 }
 
 func checkHandoffHealth(ctx context.Context, rawURL string, expect int) bool {

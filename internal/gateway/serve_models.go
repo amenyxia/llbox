@@ -245,7 +245,7 @@ func (g *Gateway) serveLocal(w http.ResponseWriter, r *http.Request, proto strin
 			pr.Out.URL.Path = route.Path
 			pr.Out.URL.RawPath = ""
 			pr.Out.Host = pr.Out.URL.Host
-			stripCredentials(pr.Out.Header, true)
+			stripCredentials(pr.Out.Header, true, "")
 			pr.Out.Body = io.NopCloser(bytes.NewReader(route.Body))
 			pr.Out.ContentLength = int64(len(route.Body))
 			pr.Out.Header.Set("Content-Length", strconv.Itoa(len(route.Body)))
@@ -398,15 +398,15 @@ func (g *Gateway) writeLoadErr(w http.ResponseWriter, proto string, err error) {
 // stripCredentials removes llbox's credentials before forwarding: auth
 // headers carrying llbox keys (all of them for model routes) and llbox's
 // cookies.
-func stripCredentials(h http.Header, all bool) {
+func stripCredentials(h http.Header, all bool, keyPrefix string) {
 	if all {
 		h.Del("Authorization")
 		h.Del("X-Api-Key")
 	} else {
-		if v := h.Get("Authorization"); strings.Contains(v, "llb_") {
+		if v := h.Get("Authorization"); strings.Contains(v, auth.DefaultKeyPrefix) || (keyPrefix != "" && strings.Contains(v, keyPrefix)) {
 			h.Del("Authorization")
 		}
-		if v := h.Get("X-Api-Key"); strings.HasPrefix(v, "llb_") {
+		if v := h.Get("X-Api-Key"); hasKeyPrefix(v, keyPrefix) {
 			h.Del("X-Api-Key")
 		}
 	}

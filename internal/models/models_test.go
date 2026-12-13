@@ -701,3 +701,37 @@ model = qwen.gguf
 		t.Fatalf("round-trip mismatch:\n--- 1\n%s\n--- 2\n%s", text, exported2)
 	}
 }
+
+func TestRewriteFilesClearsHFSource(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	created, err := s.Create(ctx, Model{
+		ID:        "hf-m",
+		InstallID: "llama",
+		Files:     []File{{Path: "hf://org/repo/model.gguf", Role: RoleModel}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	origPath := created.Files[0].Path
+	if created.Files[0].Source == "" || origPath == "" {
+		t.Fatalf("expected hf source & local path, got %+v", created.Files[0])
+	}
+
+	ids, err := s.RewriteFiles(ctx, func(p string) (string, bool) {
+		if p == origPath {
+			return "moved/model.gguf", true
+		}
+		return "", false
+	})
+	if err != nil || len(ids) != 1 || ids[0] != "hf-m" {
+		t.Fatalf("RewriteFiles = (%v, %v), want ([hf-m], nil)", ids, err)
+	}
+	got, err := s.Get(ctx, "hf-m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Files[0].Path != "moved/model.gguf" || got.Files[0].Source != "" {
+		t.Fatalf("after RewriteFiles = %+v, want Path=moved/model.gguf Source=\"\"", got.Files[0])
+	}
+}

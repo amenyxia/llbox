@@ -22,9 +22,6 @@ import (
 	"github.com/amenyxia/llbox/internal/sched"
 )
 
-// ErrBadRequest marks caller mistakes (e.g. a runner without a model).
-var ErrBadRequest = errors.New("bad request")
-
 var (
 	// ErrNotDownloaded: the model has files still to download, and this
 	// load may not download them (gateway requests never do).
@@ -263,11 +260,14 @@ func (l *Loader) settingValue(env expr.Env, cat *params.Catalog, e models.Effect
 // offloads to the GPU (n-gpu-layers resolved to anything but 0). Unknown
 // models or sizes give nil (never evicted for room).
 func (l *Loader) Claims(ctx context.Context, modelID string) sched.Resources {
-	m, cat, eff, err := l.Resolve(ctx, modelID, "", nil)
+	m, _, eff, err := l.Resolve(ctx, modelID, "", nil)
 	if err != nil {
 		return nil
 	}
-	_ = cat
+	return l.claimsFor(ctx, m, eff)
+}
+
+func (l *Loader) claimsFor(ctx context.Context, m *models.Model, eff []models.Effective) sched.Resources {
 	var size int64
 	for _, f := range m.Files {
 		if f.Role == models.RoleOther {
@@ -315,7 +315,7 @@ func (l *Loader) PrepareModel(ctx context.Context, modelID string, o Options) (*
 	if err != nil {
 		return nil, err
 	}
-	t := sched.Target{InstallID: m.InstallID, ModelID: m.ID, Kind: "runner", Claims: l.Claims(ctx, m.ID)}
+	t := sched.Target{InstallID: m.InstallID, ModelID: m.ID, Kind: "runner", Claims: l.claimsFor(ctx, m, eff)}
 	j := &Job{Target: t, Force: o.Force, Start: l.startFunc(m.InstallID, req)}
 	if missing := l.Missing(m); len(missing) > 0 {
 		if !o.Download || l.d.Fetch == nil {

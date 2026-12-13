@@ -114,3 +114,51 @@ model = qwen.gguf
 		t.Fatalf("replace without llbox-tags = %#v, want []string{\"reasoning\"}", preserved.Tags)
 	}
 }
+
+func TestImportININoDuplicatePortabilityWarningsAndMAlias(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+
+	paths := &Paths{
+		Rel: func(abs string) (string, bool) {
+			return "", false // everything is outside models dir
+		},
+		IsPath: func(key string) bool {
+			return key == "model" || key == "m" || key == "mmproj" || key == "model-draft" || key == "lora"
+		},
+	}
+
+	ini := `[M1]
+m = /outside/model.gguf
+mmproj = /outside/mmproj.gguf
+model-draft = /outside/draft.gguf
+lora = /outside/lora.gguf
+`
+	res, err := s.ImportINI(ctx, "llama", []byte(ini), nil, false, paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Warnings) != 4 {
+		t.Fatalf("got %d warnings (expected 4, no duplicates): %v", len(res.Warnings), res.Warnings)
+	}
+	m, err := s.Get(ctx, "M1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	roles := map[string]string{}
+	for _, f := range m.Files {
+		roles[f.Role] = f.Path
+	}
+	if roles[RoleModel] != "/outside/model.gguf" {
+		t.Fatalf("RoleModel = %q, want /outside/model.gguf (files=%+v)", roles[RoleModel], m.Files)
+	}
+	if roles[RoleMMProj] != "/outside/mmproj.gguf" {
+		t.Fatalf("RoleMMProj = %q, want /outside/mmproj.gguf", roles[RoleMMProj])
+	}
+	if roles[RoleDraft] != "/outside/draft.gguf" {
+		t.Fatalf("RoleDraft = %q, want /outside/draft.gguf", roles[RoleDraft])
+	}
+	if m.Params["lora"] != "/outside/lora.gguf" {
+		t.Fatalf("lora param = %q, want /outside/lora.gguf", m.Params["lora"])
+	}
+}

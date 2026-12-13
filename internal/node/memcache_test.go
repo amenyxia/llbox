@@ -218,4 +218,3 @@ func TestMemCacheToggleAndClear(t *testing.T) {
 		t.Fatalf("AllModelMemory after clear = %+v, want empty", got)
 	}
 }
-

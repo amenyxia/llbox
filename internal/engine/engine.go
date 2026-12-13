@@ -104,6 +104,7 @@ type Manager struct {
 	instances          map[string]*Instance
 	preserveOnShutdown bool
 	handoffPath        string
+	stopCh             chan struct{}
 }
 
 // SetModelsDir sets the models folder recipes see as ${{ models }}.
@@ -121,6 +122,7 @@ func New(inst *installer.Service, facts *detect.Cache, events Publisher, logDir 
 			Transport: &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 8},
 		},
 		instances: map[string]*Instance{},
+		stopCh:    make(chan struct{}),
 	}
 }
 
@@ -456,14 +458,18 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 	if done != nil {
 		select {
 		case <-done:
-			m.runCleanup(ctx, x)
+			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
+			m.runCleanup(cleanCtx, x)
 		case <-ctx.Done():
 			if err == nil {
 				err = ctx.Err()
 			}
 		}
 	} else {
-		m.runCleanup(ctx, x)
+		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		m.runCleanup(cleanCtx, x)
 	}
 	return err
 }
@@ -526,7 +532,9 @@ func (m *Manager) stopAdopted(ctx context.Context, x *Instance, pid int, sig str
 		}
 	}
 
-	m.runCleanup(ctx, x)
+	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	m.runCleanup(cleanCtx, x)
 	m.mu.Lock()
 	x.State = StateStopped
 	if x.done != nil {
@@ -705,9 +713,14 @@ func (m *Manager) Free(ctx context.Context, id string) error {
 		}
 	}
 	m.mu.Lock()
-	x.Freed = true
+	ready := m.instances[id] == x && x.State == StateReady
+	if ready {
+		x.Freed = true
+	}
 	m.mu.Unlock()
-	m.publish(x)
+	if ready {
+		m.publish(x)
+	}
 	return nil
 }
 
@@ -865,6 +878,13 @@ func (m *Manager) Shutdown(ctx context.Context) {
 	m.mu.Lock()
 	preserve := m.preserveOnShutdown
 	handoffPath := m.handoffPath
+	if m.stopCh != nil {
+		select {
+		case <-m.stopCh:
+		default:
+			close(m.stopCh)
+		}
+	}
 	m.mu.Unlock()
 	if preserve {
 		if handoffPath != "" {
@@ -874,6 +894,14 @@ func (m *Manager) Shutdown(ctx context.Context) {
 		} else {
 			m.log.Warn("preserve-on-shutdown enabled without handoff path; leaving instances running without saving handoff")
 		}
+		var wg sync.WaitGroup
+		for _, x := range m.List() {
+			if x.State == StateStarting || x.State == StateStopping {
+				wg.Add(1)
+				go func(id string) { defer wg.Done(); _ = m.Stop(ctx, id) }(x.ID)
+			}
+		}
+		wg.Wait()
 		return
 	}
 	var wg sync.WaitGroup

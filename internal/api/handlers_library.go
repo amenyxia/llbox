@@ -171,7 +171,7 @@ func (a *API) getLibINI(w http.ResponseWriter, r *http.Request, _ *auth.Principa
 }
 
 type libINIInput struct {
-	Name   string  `json:"name"`             // create only
+	Name   string  `json:"name"` // create only
 	Text   string  `json:"text"`
 	Runner *string `json:"runner,omitempty"` // omitted on PUT preserves existing runner
 }
@@ -188,8 +188,8 @@ func (a *API) putINI(w http.ResponseWriter, r *http.Request, p *auth.Principal, 
 	if in.Runner != nil {
 		runner = *in.Runner
 	} else if !create {
-		if cur, err := a.d.Library.INI(r.Context(), name); err == nil {
-			runner = cur.Runner
+		if cur, err := a.d.Library.StoredINIRunner(r.Context(), name); err == nil {
+			runner = cur
 		} else if !errors.Is(err, library.ErrNotFound) {
 			a.writeLibraryErr(w, err)
 			return

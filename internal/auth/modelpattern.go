@@ -47,10 +47,6 @@ func literalPrefix(s string) bool {
 	return true
 }
 
-// ValidPrefix reports whether s is usable as a computer prefix:
-// 1-8 characters from a-z and 0-9.
-func ValidPrefix(s string) bool { return literalPrefix(s) }
-
 func anchored(expr string) (*regexp.Regexp, error) { return regexp.Compile("^(?:" + expr + ")$") }
 
 func compilePattern(raw string) (*modelPattern, error) {

@@ -37,14 +37,6 @@ func (m *Mesh) Handler() http.Handler {
 	return mux
 }
 
-type callerKey struct{}
-
-// CallerFrom returns the verified mesh caller of a request, if any.
-func CallerFrom(ctx context.Context) *Caller {
-	c, _ := ctx.Value(callerKey{}).(*Caller)
-	return c
-}
-
 // streamBody as maxBody means the request's body is a stream that the
 // handler takes over (a tunnel): only the head is verified.
 const streamBody = -1
@@ -94,7 +86,6 @@ func (m *Mesh) signedWith(v *Verifier, allowRevoked, workerOK bool, maxBody int6
 		if m.d.Now == nil && !c.Revoked {
 			m.touchLastSeen(r.Context(), c.Node)
 		}
-		r = r.WithContext(context.WithValue(r.Context(), callerKey{}, c))
 		h(w, r, c)
 	}
 }

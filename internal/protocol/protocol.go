@@ -24,11 +24,6 @@ const (
 	Anthropic = "anthropic"
 )
 
-// CredentialHeaders lists request headers that may carry llbox credentials
-// and must be stripped before a request is forwarded upstream. Cookie is
-// listed for completeness; the gateway removes only llbox's own cookies.
-var CredentialHeaders = []string{"Authorization", "X-Api-Key", "Cookie"}
-
 const anthropicPrefix = "/anthropic"
 
 // Route describes one inference request after inspection.

@@ -69,8 +69,8 @@ type Deps struct {
 	Tasks     *tasks.Manager
 
 	// Phase 3: model files. Optional.
-	Files       *files.Manager
-	FileRefs    FileRefs // nil = no model references
+	Files               *files.Manager
+	FileRefs            FileRefs // nil = no model references
 	Models              *models.Store
 	ModelMemory         func(ctx context.Context) map[string]ModelMemoryRecord // cached measured VRAM/RSS per model; nil = none
 	ModelMemoryStatus   func(ctx context.Context) (enabled bool, count int)
@@ -83,7 +83,7 @@ type Deps struct {
 	CustomParams    func(ctx context.Context, installID string) ([]params.CustomParam, error)
 	SetCustomParams func(ctx context.Context, installID string, overrides []params.CustomParam) error
 	Secrets         *secrets.Store
-	HF      *hf.Client
+	HF              *hf.Client
 
 	// Phase 4: scheduling. Optional; without it starts go straight to the engine.
 	Sched     *sched.Scheduler
@@ -392,11 +392,17 @@ func safeMethod(m string) bool {
 }
 
 func (a *API) setSessionCookie(w http.ResponseWriter, r *http.Request, token string) {
+	maxAge := int((30 * 24 * time.Hour).Seconds())
+	if a.d.Config != nil {
+		if s := int(a.d.Config.Session.Lifetime.Seconds()); s > 0 {
+			maxAge = s
+		}
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     SessionCookie,
 		Value:    token,
 		Path:     "/",
-		MaxAge:   int(a.d.Config.Session.Lifetime.Seconds()),
+		MaxAge:   maxAge,
 		HttpOnly: true,
 		Secure:   httpx.Info(r).Scheme == "https",
 		SameSite: http.SameSiteStrictMode,

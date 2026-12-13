@@ -153,7 +153,10 @@ func TestInspectRequestMultipart(t *testing.T) {
 		{"bad stream", "/v1/audio/transcriptions", func() string {
 			c, _ := buildBody(map[string]string{"model": "m", "stream": "yes"}, "", "", nil)
 			return c
-		}(), func() []byte { _, b := buildBody(map[string]string{"model": "m", "stream": "yes"}, "", "", nil); return b }()},
+		}(), func() []byte {
+			_, b := buildBody(map[string]string{"model": "m", "stream": "yes"}, "", "", nil)
+			return b
+		}()},
 		{"missing boundary", "/v1/audio/transcriptions", "multipart/form-data", body},
 		{"anthropic multipart rejected", "/anthropic/v1/messages", ct, body},
 	} {

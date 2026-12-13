@@ -317,9 +317,6 @@ func (s *Store) Update(ctx context.Context, id string, patch Patch) (*Model, err
 		if patch.Notes != nil {
 			m.Notes = *patch.Notes
 		}
-		if m.Name == "" {
-			m.Name = m.ID
-		}
 		if err := m.normalize(); err != nil {
 			return err
 		}
@@ -382,7 +379,6 @@ func (s *Store) RemoveInstall(ctx context.Context, installID string, deleteModel
 // Layer is a named set of parameters at one scope.
 type Layer struct {
 	Scope  string            `json:"scope"`
-	Name   string            `json:"name,omitempty"`
 	Params map[string]string `json:"params"`
 }
 

@@ -36,6 +36,11 @@ func (s *Store) RewriteFiles(ctx context.Context, fn func(path string) (string, 
 			for j, f := range m.Files {
 				if np, ok := fn(f.Path); ok && np != f.Path {
 					m.Files[j].Path, dirty = np, true
+					if f.Source != "" {
+						if src, err := ParseHFSource(f.Source); err != nil || src.LocalPath() != np {
+							m.Files[j].Source = ""
+						}
+					}
 				}
 			}
 			if !dirty {

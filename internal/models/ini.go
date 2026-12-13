@@ -245,9 +245,9 @@ func (s *Store) ImportINI(ctx context.Context, installID string, data []byte, ca
 	var mods []*importedModel
 	for _, sec := range secs {
 		kvs := settings(sec, cat, &warns)
-		paths.portableParams("["+sec.name+"]", kvs, &warns)
 		switch {
 		case sec.name == "*":
+			paths.portableParams("["+sec.name+"]", kvs, &warns)
 			install = kvs
 		case strings.HasPrefix(sec.name, "tag."):
 			tag := strings.TrimPrefix(sec.name, "tag.")
@@ -255,6 +255,7 @@ func (s *Store) ImportINI(ctx context.Context, installID string, data []byte, ca
 				warns = append(warns, fmt.Sprintf("line %d: invalid tag name in [%s] skipped", sec.line, sec.name))
 				continue
 			}
+			paths.portableParams("["+sec.name+"]", kvs, &warns)
 			tags[tag] = kvs
 			tagOrder = append(tagOrder, tag)
 		default:
@@ -265,7 +266,7 @@ func (s *Store) ImportINI(ctx context.Context, installID string, data []byte, ca
 			im := &importedModel{id: sec.name, files: map[string]string{}, params: map[string]string{}}
 			for k, v := range kvs {
 				switch {
-				case k == "model":
+				case k == "model" || k == "m":
 					im.files[RoleModel] = paths.portable("["+sec.name+"]", k, v, &warns)
 				case k == "mmproj":
 					im.files[RoleMMProj] = paths.portable("["+sec.name+"]", k, v, &warns)
@@ -280,6 +281,7 @@ func (s *Store) ImportINI(ctx context.Context, installID string, data []byte, ca
 					im.params[k] = v
 				}
 			}
+			paths.portableParams("["+sec.name+"]", im.params, &warns)
 			if hfs := takeHF(im.params); len(hfs) > 0 {
 				im.resolveHF(ctx, paths, hfs, &warns)
 			}

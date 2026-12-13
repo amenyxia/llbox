@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"path"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -542,7 +541,7 @@ func (m *Mesh) linkCarries(r *http.Request, from string) bool {
 func (m *Mesh) reverseServer(from string, secure bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
-		if !m.linkCarries(r, from) || !strings.HasPrefix(p, "/mesh/") || path.Clean(p) != p ||
+		if !m.linkCarries(r, from) || !strings.HasPrefix(p, "/mesh/") || !cleanMeshPath(p) ||
 			p == reversePath || p == "/mesh/join" || strings.HasPrefix(p, relayPrefix) && r.Header.Get(HeaderFrom) != from {
 			writeErr(w, http.StatusForbidden, "bad_signature", "this connection carries only that computer's requests")
 			return

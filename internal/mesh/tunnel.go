@@ -355,13 +355,24 @@ func (m *Mesh) tunnelRequestOK(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
+// cleanMeshPath reports whether p is a clean absolute path, allowing a single
+// trailing slash (e.g. mount roots like /mesh/gateway/app/) while rejecting
+// "..", ".", and duplicate slashes.
+func cleanMeshPath(p string) bool {
+	if p == "" || !strings.HasPrefix(p, "/") {
+		return false
+	}
+	clean := path.Clean(p)
+	return clean == p || (clean != "/" && clean+"/" == p)
+}
+
 // tunnelInner serves the requests that come through the tunnel of origin:
 // the normal handler chain, but only for that node's own requests and only
 // for what members forward to each other. A tunnel can't open another one.
 func (m *Mesh) tunnelInner(origin string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
-		if r.Header.Get(HeaderFrom) != origin || path.Clean(p) != p ||
+		if r.Header.Get(HeaderFrom) != origin || !cleanMeshPath(p) ||
 			!(strings.HasPrefix(p, "/mesh/api/") || strings.HasPrefix(p, "/mesh/gateway/")) {
 			writeErr(w, http.StatusForbidden, "bad_signature", "this connection carries only that computer's forwarded requests")
 			return

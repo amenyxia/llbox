@@ -73,14 +73,14 @@ func clean(rel string) (string, error) {
 	if strings.HasPrefix(rel, "/") || filepath.VolumeName(rel) != "" {
 		return "", fmt.Errorf("%w: %q must be relative to the models folder", ErrInvalid, rel)
 	}
-	c := path.Clean("/" + rel)[1:]
-	if c == "" {
-		return ".", nil
-	}
-	for _, part := range strings.Split(c, "/") {
+	for _, part := range strings.Split(rel, "/") {
 		if part == ".." {
 			return "", fmt.Errorf("%w: %q", ErrInvalid, rel)
 		}
+	}
+	c := path.Clean("/" + rel)[1:]
+	if c == "" {
+		return ".", nil
 	}
 	return c, nil
 }

@@ -104,7 +104,6 @@ const (
 	// DefaultKeyPrefix is the default prefix for minted API keys when no
 	// custom prefix is configured in settings.
 	DefaultKeyPrefix = "llb_"
-	keyPrefix        = DefaultKeyPrefix
 	keyPrefixSetting = "key_prefix"
 
 	// Bounds on grant lists, so a key can't carry megabytes of patterns.
@@ -227,7 +226,7 @@ func validateGrants(g Grants, actor *Principal) error {
 		}
 		if !patternsSubset(g.Models, actor.Grants.Models, false) ||
 			!patternsSubset(g.Mounts, actor.Grants.Mounts, false) ||
-			!patternsSubset(g.Protocols, actor.Grants.Protocols, false) ||
+			!patternsSubset(g.Protocols, actor.Grants.Protocols, true) ||
 			!patternsSubset(g.Nodes, actor.Grants.Nodes, true) {
 			return ErrForbidden
 		}

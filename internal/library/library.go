@@ -369,6 +369,17 @@ func (s *Store) INI(ctx context.Context, name string) (*INI, error) {
 	return &v, nil
 }
 
+// StoredINIRunner returns the explicitly stored runner column for name,
+// without falling back to any header directive inside the INI text.
+func (s *Store) StoredINIRunner(ctx context.Context, name string) (string, error) {
+	var runner string
+	err := s.db.QueryRowContext(ctx, `SELECT runner FROM library_ini WHERE name = ?`, name).Scan(&runner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return runner, err
+}
+
 // PutINI adds or replaces a file. It must hold at least one model section.
 func (s *Store) PutINI(ctx context.Context, name, text, runner, by string, create bool) (*INI, error) {
 	if !ValidName(name) {

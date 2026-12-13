@@ -243,7 +243,7 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request, p *auth.Principal) 
 	cur.Store(p)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	if p.Kind != consoleKind { // the console has no credential to re-check
+	if p.Kind != consoleKind && forwardedPrincipal(r) == nil { // the console and mesh-forwarded streams have no local credential to re-check
 		go a.revalidateStream(ctx, cancel, r, &cur)
 	}
 

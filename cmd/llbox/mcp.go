@@ -83,11 +83,12 @@ func runMCPBridge(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		}
 		body, _ := io.ReadAll(io.LimitReader(res.Body, 64<<20))
 		res.Body.Close()
+		trimmed := bytes.TrimSpace(body)
 		switch {
 		case res.StatusCode == http.StatusAccepted:
 			// notification: no response
-		case res.StatusCode == http.StatusOK && len(bytes.TrimSpace(body)) > 0 && body[0] == '{':
-			out.Write(bytes.TrimSpace(body))
+		case res.StatusCode == http.StatusOK && len(trimmed) > 0 && trimmed[0] == '{':
+			out.Write(trimmed)
 			out.WriteByte('\n')
 		default:
 			msg := strings.TrimSpace(string(body))

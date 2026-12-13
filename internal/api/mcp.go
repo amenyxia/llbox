@@ -38,7 +38,15 @@ func (a *API) MCPHandler(version string) http.Handler {
 		}
 		// DNS-rebinding defence (MCP spec): browsers send Origin; it must be ours.
 		if o := r.Header.Get("Origin"); o != "" {
-			if u, err := url.Parse(o); err != nil || !strings.EqualFold(u.Host, r.Host) {
+			host := httpx.Info(r).Host
+			if host == "" {
+				host = r.Host
+			}
+			if o == "null" {
+				httpx.WriteError(w, http.StatusForbidden, "forbidden", "cross-origin MCP requests are refused")
+				return
+			}
+			if u, err := url.Parse(o); err != nil || !strings.EqualFold(u.Host, host) {
 				httpx.WriteError(w, http.StatusForbidden, "forbidden", "cross-origin MCP requests are refused")
 				return
 			}

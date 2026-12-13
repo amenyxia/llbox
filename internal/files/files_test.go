@@ -53,12 +53,15 @@ func TestEscapesRejected(t *testing.T) {
 	m, dir := setup(t)
 	outside := filepath.Join(filepath.Dir(dir), "secret.txt")
 	os.WriteFile(outside, []byte("x"), 0o644)
-	for _, p := range []string{"../secret.txt", "/etc/passwd", "qwen/../../secret.txt", `..\secret.txt`} {
-		if _, err := m.List(p); err == nil {
-			t.Errorf("List(%q) allowed", p)
+	for _, p := range []string{"../secret.txt", "../foo", "/etc/passwd", "qwen/../../secret.txt", `..\secret.txt`} {
+		if _, err := m.List(p); !errors.Is(err, ErrInvalid) {
+			t.Errorf("List(%q) = %v, want ErrInvalid", p, err)
 		}
-		if err := m.Delete(p); err == nil {
-			t.Errorf("Delete(%q) allowed", p)
+		if _, err := m.Abs(p); !errors.Is(err, ErrInvalid) {
+			t.Errorf("Abs(%q) = %v, want ErrInvalid", p, err)
+		}
+		if err := m.Delete(p); !errors.Is(err, ErrInvalid) {
+			t.Errorf("Delete(%q) = %v, want ErrInvalid", p, err)
 		}
 	}
 	if runtime.GOOS != "windows" {

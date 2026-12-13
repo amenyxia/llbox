@@ -78,6 +78,11 @@ lifecycle:
 	}
 	x = waitState(t, e, x.ID, StateReady)
 
+	// Mark freed before hotswap to verify Freed is preserved across SaveHandoff/AdoptHandoff.
+	if err := e.eng.Free(ctx, x.ID); err != nil {
+		t.Fatalf("Free: %v", err)
+	}
+
 	handoffPath := filepath.Join(e.dir, "handoff.json")
 	e.eng.SetHandoffPath(handoffPath)
 	e.eng.SetPreserveOnShutdown(true)
@@ -137,7 +142,7 @@ lifecycle:
 	if err != nil {
 		t.Fatalf("eng2.Get(%s): %v", x.ID, err)
 	}
-	if adopted.State != StateReady || adopted.PID != x.PID || adopted.Port != x.Port {
+	if adopted.State != StateReady || adopted.PID != x.PID || adopted.Port != x.Port || !adopted.Freed {
 		t.Fatalf("adopted snapshot mismatch: %+v (orig %+v)", adopted, x)
 	}
 	if adopted.Model == nil || adopted.Model.ID != "m1" || adopted.Model.Path != "/models/m1.gguf" {
@@ -288,4 +293,100 @@ launch:
 	eng.mu.Lock()
 	delete(eng.instances, in.ID)
 	eng.mu.Unlock()
+}
+
+func TestAdoptHandoffCrashDetectionAndRestart(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix signal handoff test")
+	}
+	origInterval := adoptPollInterval
+	adoptPollInterval = 50 * time.Millisecond
+	t.Cleanup(func() { adoptPollInterval = origInterval })
+
+	e := setup(t)
+	ctx := context.Background()
+
+	src := installer.Ref{Source: []byte(`recipe: 1
+id: crash-runner
+name: Crash Runner
+version: "1"
+kind: runner
+inputs:
+  exe: { type: text, default: "" }
+install:
+  - name: Build
+    run: ["${{ inputs.exe }}"]
+    env: { LLBOX_FAKE: step }
+binary: engine.bin
+launch:
+  run: ["${{ inputs.exe }}", --extra, "${{ port }}"]
+  env: { LLBOX_FAKE: serve }
+  params: { style: gnu, rename: { model: -m } }
+  health: { http: "http://127.0.0.1:${{ port }}/health" }
+  ready_timeout: 20s
+lifecycle:
+  stop: { signal: TERM, grace: 2s }
+`)}
+	in, task, err := e.inst.Start(ctx, src, map[string]any{"exe": exe(t)}, "cr1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tm.Wait(task.ID)
+
+	req := StartRequest{Model: &Model{ID: "m1", Path: "/models/m1.gguf"}}
+	x, err := e.eng.Start(ctx, in.ID, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x = waitState(t, e, x.ID, StateReady)
+
+	handoffPath := filepath.Join(e.dir, "handoff.json")
+	e.eng.SetHandoffPath(handoffPath)
+	e.eng.SetPreserveOnShutdown(true)
+	e.eng.Shutdown(ctx)
+
+	facts2 := detect.NewCache(detect.Options{DataDir: e.dir})
+	b2 := events.NewBroker()
+	eng2 := New(e.inst, facts2, b2, filepath.Join(e.dir, "logs", "instances"), nil)
+	t.Cleanup(func() { eng2.Shutdown(context.Background()) })
+
+	n, err := eng2.AdoptHandoff(ctx, handoffPath)
+	if err != nil || n != 1 {
+		t.Fatalf("AdoptHandoff = (%d, %v), want (1, nil)", n, err)
+	}
+
+	// Simulate the adopted child crashing via SIGKILL.
+	p, _ := os.FindProcess(x.PID)
+	_ = p.Signal(syscall.SIGKILL)
+
+	// Wait for watchAdopted to detect the crash and transition to StateFailed.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		cur, err := eng2.Get(x.ID)
+		if err == nil && cur.State == StateFailed {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	cur, err := eng2.Get(x.ID)
+	if err != nil || cur.State != StateFailed {
+		t.Fatalf("after crash: instance = %+v, err = %v, want StateFailed", cur, err)
+	}
+
+	// Start must now be able to restart the crashed adopted instance.
+	restarted, err := eng2.Start(ctx, in.ID, req)
+	if err != nil {
+		t.Fatalf("Start after adopted crash failed: %v", err)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		cur, _ = eng2.Get(restarted.ID)
+		if cur != nil && cur.State == StateReady {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if cur == nil || cur.State != StateReady {
+		t.Fatalf("restarted instance = %+v, want StateReady", cur)
+	}
 }

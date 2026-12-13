@@ -20,6 +20,17 @@ import (
 // cookieName is the gateway session cookie for a mount.
 func cookieName(mount string) string { return "llbox_gw_" + mount }
 
+func (g *Gateway) keyPrefix(ctx context.Context) string {
+	if g.d.Auth == nil {
+		return auth.DefaultKeyPrefix
+	}
+	return g.d.Auth.KeyPrefix(ctx)
+}
+
+func hasKeyPrefix(s, pfx string) bool {
+	return strings.HasPrefix(s, auth.DefaultKeyPrefix) || (pfx != "" && strings.HasPrefix(s, pfx))
+}
+
 // mountAuth resolves the caller of a mount request: an API key (header) or a
 // gateway session cookie. ok is false when no credentials were presented.
 func (g *Gateway) mountAuth(r *http.Request, mount string) (p *auth.Principal, presented bool, err error) {
@@ -27,7 +38,8 @@ func (g *Gateway) mountAuth(r *http.Request, mount string) (p *auth.Principal, p
 		return fp, true, nil
 	}
 	ip := clientIP(r)
-	if k := bearer(r); strings.HasPrefix(k, "llb_") {
+	pfx := g.keyPrefix(r.Context())
+	if k := bearer(r); hasKeyPrefix(k, pfx) {
 		p, err := g.d.Auth.ResolveKey(r.Context(), k, ip)
 		return p, true, err
 	}
@@ -166,7 +178,7 @@ func (g *Gateway) serveMountName(w http.ResponseWriter, r *http.Request, name, r
 				pr.Out.Header.Set("X-Forwarded-Prefix", prefix)
 			}
 			pr.SetXForwarded()
-			stripCredentials(pr.Out.Header, false)
+			stripCredentials(pr.Out.Header, false, g.keyPrefix(ctx))
 		},
 		FlushInterval: -1,
 		ModifyResponse: func(res *http.Response) error {
@@ -234,6 +246,15 @@ func safeNext(mount, next string, subdomain bool) string {
 		def = "/"
 	}
 	if next == "" || !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.Contains(next, `\`) {
+		return def
+	}
+	for i := 0; i < len(next); i++ {
+		if next[i] < 0x20 || next[i] == 0x7f {
+			return def
+		}
+	}
+	u, err := url.Parse(next)
+	if err != nil || u.Scheme != "" || u.Host != "" {
 		return def
 	}
 	if !subdomain && !strings.HasPrefix(next, def) {

@@ -790,14 +790,9 @@ func linkReplace(args []string, stdout, stderr io.Writer) int {
 			if err != nil {
 				return err
 			}
-			var found *linkedPeer
-			for i, p := range r.Computers {
-				if p.ID == target || strings.EqualFold(p.Name, target) {
-					found = &r.Computers[i]
-				}
-			}
-			if found == nil {
-				return fmt.Errorf("no linked computer called %q (see `llbox link list`)", target)
+			found, err := findPeer(r, target)
+			if err != nil {
+				return err
 			}
 			if found.Online {
 				return fmt.Errorf("%s is still online. Remove it first, or wait until it is really gone", found.Name)
@@ -872,14 +867,9 @@ func linkRemove(args []string, stdout, stderr io.Writer) int {
 			if err != nil {
 				return err
 			}
-			var found *linkedPeer
-			for i, p := range r.Computers {
-				if p.ID == target || strings.EqualFold(p.Name, target) {
-					found = &r.Computers[i]
-				}
-			}
-			if found == nil {
-				return fmt.Errorf("no linked computer called %q (see `llbox link list`)", target)
+			found, err := findPeer(r, target)
+			if err != nil {
+				return err
 			}
 			q := fmt.Sprintf("%s will stop being able to use or reach this computer. To link it again, reset it. Remove it?", found.Name)
 			if !*yes && !confirm(stdout, q) {
