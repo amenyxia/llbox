@@ -218,6 +218,8 @@ export function ModelDetailPage({ id }: { id: string }) {
     if (!downloading) qc.invalidateQueries({ queryKey: ["models", "check", id] });
   }, [downloading, qc, id]);
 
+  const [tab, setTab] = useState("settings");
+  const activeTab = (tab === "plan" && !opsOn) || (tab === "test" && !canLoad) ? "settings" : tab;
   const [dupOpen, setDupOpen] = useState(false);
   const [dupId, setDupId] = useState("");
   const dupValid = /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/.test(dupId) && dupId !== id;
@@ -376,7 +378,7 @@ export function ModelDetailPage({ id }: { id: string }) {
       <DownloadBanner model={model} check={check.data} downloads={downloads} />
       {check.data ? <ProblemList problems={check.data.problems} /> : null}
 
-      <Tabs defaultValue="settings">
+      <Tabs value={activeTab} onValueChange={setTab}>
         <TabsList className="mb-4">
           <TabsTrigger value="settings">
             <Settings2 /> Settings
