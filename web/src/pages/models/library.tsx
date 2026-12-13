@@ -1,19 +1,21 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeftRight, Check, ChevronDown, Download, FileUp, Pencil, Share2, Trash2 } from "lucide-react";
+import { ArrowLeftRight, Check, ChevronDown, Copy, Download, FileUp, Layers, Pencil, Plus, Share2, TextCursorInput, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, apiUrl, errorMessage, seg } from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { useInstalls, useModels } from "@/lib/queries";
 import { timeAgo } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonClass } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { CheckedEditor } from "@/components/checked-editor";
 import { Confirm, Dialog, DialogContent } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/input";
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuTrigger } from "@/components/ui/menu";
-import { Skeleton } from "@/components/ui/misc";
+import { Empty, Skeleton } from "@/components/ui/misc";
+import { SegmentedControl } from "@/components/ui/segmented";
+import { Select } from "@/components/ui/select";
 import { Tooltip } from "@/components/ui/tooltip";
 
 /** A models.ini kept in the shared library. */
@@ -88,22 +90,39 @@ function when(ms: number) {
   return timeAgo(new Date(ms).toISOString());
 }
 
-/** The files of the shared library, with what to do with each. Hidden while there are none. */
+function suggestCopyName(source: string, existing: string[]): string {
+  const taken = new Set(existing);
+  const baseSuffix = " copy";
+  const base = `${source.slice(0, 80 - baseSuffix.length)}${baseSuffix}`.trim();
+  if (nameOk(base) && !taken.has(base)) return base;
+  for (let i = 2; i < 100; i++) {
+    const suffix = ` copy ${i}`;
+    const candidate = `${source.slice(0, 80 - suffix.length)}${suffix}`.trim();
+    if (nameOk(candidate) && !taken.has(candidate)) return candidate;
+  }
+  return "";
+}
+
+/** Top-level Presets workspace: manage shared models.ini presets and activate them on engines. */
 export function LibraryCard({ onImport }: { onImport: (f: { name: string; text: string }) => void }) {
   const q = useLibraryIni();
   const activeQ = useActiveLibraryIni();
   const installs = useInstalls();
   const canEdit = useCan("models.edit");
   const qc = useQueryClient();
+  const [creating, setCreating] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
+  const [duplicating, setDuplicating] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
   const [pending, setPending] = useState<{ preset: LibraryIni; installId: string; installName: string } | null>(null);
   const runners = (installs.data ?? []).filter((i) => i.kind === "runner");
   const active = activeQ.data ?? {};
+  const existingNames = useMemo(() => (q.data ?? []).map((f) => f.name), [q.data]);
   const activate = useActivateLibraryIni();
   const del = useMutation({
     mutationFn: (name: string) => api.del(`/library/ini/${seg(name)}`),
     onSuccess: () => {
-      toast.success("Removed from the shared library");
+      toast.success("Deleted preset");
       void qc.invalidateQueries({ queryKey: ["library"] });
     },
     onError: (e) => toast.error(errorMessage(e)),
@@ -114,106 +133,176 @@ export function LibraryCard({ onImport }: { onImport: (f: { name: string; text: 
     onError: (e) => toast.error(errorMessage(e)),
   });
 
-  if (q.isPending) return <Skeleton className="mt-6 h-24" />;
-  if (q.isError || !q.data?.length) return null;
   return (
-    <section aria-labelledby="shared-ini" className="mt-8 space-y-3">
-      <div>
-        <h2 id="shared-ini" className="text-[15px] font-semibold">Shared model files</h2>
-        <p className="text-[13px] text-muted">
-          .ini files kept for all your computers. Activate one as a preset or import it on this computer; change it once and it changes everywhere.
-        </p>
+    <section aria-labelledby="shared-ini" className="space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 id="shared-ini" className="text-[15px] font-semibold tracking-[-0.01em]">
+            Presets
+          </h2>
+          <p className="mt-0.5 text-[13px] text-muted">
+            Named <code className="text-fg">.ini</code> presets synced across your computers. Create from scratch or snapshot a live engine, edit with validation, and activate in one click.
+          </p>
+        </div>
+        {canEdit ? (
+          <Button variant="primary" size="sm" onClick={() => setCreating(true)}>
+            <Plus /> New preset
+          </Button>
+        ) : null}
       </div>
-      <Card variant="panel" className="overflow-hidden">
-        {q.data.map((f) => {
-          const activeNames = Object.entries(active)
-            .filter(([, ini]) => ini === f.name)
-            .map(([id]) => runners.find((r) => r.id === id)?.name ?? id);
-          const activatingThis = activate.isPending && activate.variables?.name === f.name;
-          return (
-            <div key={f.name} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line px-4 py-3 first:border-t-0">
-              <div className="min-w-0 flex-1 basis-56">
-                <div className="flex flex-wrap items-center gap-2">
-                  <p className="truncate font-medium">{f.name}</p>
-                  {activeNames.length > 0 ? (
-                    <Badge tone="ok">
-                      <Check /> Active{runners.length > 1 ? ` · ${activeNames.join(", ")}` : ""}
-                    </Badge>
-                  ) : null}
-                </div>
-                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted">
-                  <span>
-                    {f.models.length} model{f.models.length === 1 ? "" : "s"}
-                    {f.models.length ? `: ${f.models.slice(0, 3).join(", ")}${f.models.length > 3 ? ` and ${f.models.length - 3} more` : ""}` : ""}
-                  </span>
-                  <span>· {f.updated_by ? `saved by ${f.updated_by}, ` : ""}{when(f.updated_at)}</span>
-                  {f.warnings?.length ? (
-                    <Tooltip content={f.warnings.join("\n")}><Badge tone="warn">{f.warnings.length} warning{f.warnings.length === 1 ? "" : "s"}</Badge></Tooltip>
-                  ) : null}
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-1">
-                {canEdit && runners.length === 1 ? (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    loading={activatingThis}
-                    onClick={() => setPending({ preset: f, installId: runners[0].id, installName: runners[0].name })}
-                  >
-                    <ArrowLeftRight /> Activate
-                  </Button>
-                ) : canEdit && runners.length > 1 ? (
-                  <Menu>
-                    <MenuTrigger asChild>
-                      <Button size="sm" variant="secondary" loading={activatingThis}>
-                        <ArrowLeftRight /> Activate <ChevronDown className="size-3.5 text-muted" />
+
+      {q.isPending ? (
+        <Skeleton className="h-36" />
+      ) : q.isError ? (
+        <Card variant="panel" className="p-4 text-[13px] text-bad">
+          Couldn&rsquo;t load presets: {errorMessage(q.error)}
+        </Card>
+      ) : q.data.length === 0 ? (
+        <Empty
+          icon={<Layers />}
+          title="No presets yet"
+          action={
+            canEdit ? (
+              <Button variant="primary" onClick={() => setCreating(true)}>
+                <Plus /> New preset
+              </Button>
+            ) : undefined
+          }
+        >
+          Create a blank <code className="text-fg">.ini</code> preset or snapshot an installed engine&rsquo;s current <code className="text-fg">models.ini</code>.
+        </Empty>
+      ) : (
+        <Card variant="panel" className="overflow-hidden">
+          <div className="flex items-center justify-between gap-2 border-b border-line bg-raised/45 px-4 py-2">
+            <span className="text-[13px] font-semibold">Saved presets</span>
+            <span className="font-mono text-xs text-muted tabular">{q.data.length}</span>
+          </div>
+          <div className="divide-y divide-line">
+            {q.data.map((f) => {
+              const activeNames = Object.entries(active)
+                .filter(([, ini]) => ini === f.name)
+                .map(([id]) => runners.find((r) => r.id === id)?.name ?? id);
+              const activatingThis = activate.isPending && activate.variables?.name === f.name;
+              return (
+                <div key={f.name} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 transition-colors hover:bg-raised/35">
+                  <div className="min-w-0 flex-1 basis-56">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="truncate font-medium">{f.name}</p>
+                      {activeNames.length > 0 ? (
+                        <Badge tone="ok">
+                          <Check /> Active{runners.length > 1 ? ` · ${activeNames.join(", ")}` : ""}
+                        </Badge>
+                      ) : null}
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted">
+                      <span className="tabular">
+                        {f.models.length} model{f.models.length === 1 ? "" : "s"}
+                        {f.models.length ? `: ${f.models.slice(0, 3).join(", ")}${f.models.length > 3 ? ` and ${f.models.length - 3} more` : ""}` : ""}
+                      </span>
+                      <span>· {f.updated_by ? `saved by ${f.updated_by}, ` : ""}{when(f.updated_at)}</span>
+                      {f.warnings?.length ? (
+                        <Tooltip content={f.warnings.join("\n")}><Badge tone="warn">{f.warnings.length} warning{f.warnings.length === 1 ? "" : "s"}</Badge></Tooltip>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {canEdit && runners.length === 1 ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        loading={activatingThis}
+                        onClick={() => setPending({ preset: f, installId: runners[0].id, installName: runners[0].name })}
+                      >
+                        <ArrowLeftRight /> Activate
                       </Button>
-                    </MenuTrigger>
-                    <MenuContent>
-                      <MenuLabel>Activate on engine</MenuLabel>
-                      {runners.map((r) => (
-                        <MenuItem
-                          key={r.id}
-                          icon={active[r.id] === f.name ? <Check className="text-ok" /> : undefined}
-                          onSelect={() => setPending({ preset: f, installId: r.id, installName: r.name })}
-                        >
-                          {r.name}
-                        </MenuItem>
-                      ))}
-                    </MenuContent>
-                  </Menu>
-                ) : null}
-                {canEdit ? (
-                  <Button size="sm" variant="outline" loading={pick.isPending && pick.variables === f.name} onClick={() => pick.mutate(f.name)}>
-                    <FileUp /> Import on this computer
-                  </Button>
-                ) : null}
-                <Button size="icon-sm" variant="ghost" aria-label={`${canEdit ? "Edit" : "View"} ${f.name}`} onClick={() => setOpen(f.name)}>
-                  <Pencil />
-                </Button>
-                <a
-                  href={apiUrl(`/library/ini/${seg(f.name)}?download=1`)}
-                  aria-label={`Download ${f.name}`}
-                  className="inline-flex size-8 items-center justify-center rounded-lg text-muted transition-colors hover:bg-raised hover:text-fg [&_svg]:size-4"
-                >
-                  <Download />
-                </a>
-                {canEdit ? (
-                  <Confirm
-                    trigger={<Button size="icon-sm" variant="ghost" aria-label={`Remove ${f.name} from the shared library`}><Trash2 /></Button>}
-                    danger
-                    title={`Remove ${f.name}?`}
-                    description="It's removed from the shared library on all your computers. Models already imported from it stay."
-                    confirmLabel="Remove"
-                    onConfirm={() => del.mutateAsync(f.name).catch(() => undefined)}
-                  />
-                ) : null}
-              </div>
-            </div>
-          );
-        })}
-      </Card>
-      <Dialog open={!!open} onOpenChange={(o) => !o && setOpen(null)}>{open ? <EditDialog name={open} onClose={() => setOpen(null)} /> : null}</Dialog>
+                    ) : canEdit && runners.length > 1 ? (
+                      <Menu>
+                        <MenuTrigger asChild>
+                          <Button size="sm" variant="secondary" loading={activatingThis}>
+                            <ArrowLeftRight /> Activate <ChevronDown className="size-3.5 text-muted" />
+                          </Button>
+                        </MenuTrigger>
+                        <MenuContent>
+                          <MenuLabel>Activate on engine</MenuLabel>
+                          {runners.map((r) => (
+                            <MenuItem
+                              key={r.id}
+                              icon={active[r.id] === f.name ? <Check className="text-ok" /> : undefined}
+                              onSelect={() => setPending({ preset: f, installId: r.id, installName: r.name })}
+                            >
+                              {r.name}
+                            </MenuItem>
+                          ))}
+                        </MenuContent>
+                      </Menu>
+                    ) : null}
+                    <Button size="sm" variant="outline" aria-label={`${canEdit ? "Edit" : "View"} ${f.name}`} onClick={() => setOpen(f.name)}>
+                      <Pencil /> {canEdit ? "Edit" : "View"}
+                    </Button>
+                    {canEdit ? (
+                      <>
+                        <Tooltip content="Duplicate preset">
+                          <Button size="icon-sm" variant="ghost" aria-label={`Duplicate ${f.name}`} onClick={() => setDuplicating(f.name)}>
+                            <Copy />
+                          </Button>
+                        </Tooltip>
+                        <Tooltip content="Rename preset">
+                          <Button size="icon-sm" variant="ghost" aria-label={`Rename ${f.name}`} onClick={() => setRenaming(f.name)}>
+                            <TextCursorInput />
+                          </Button>
+                        </Tooltip>
+                        <Tooltip content="Import on this computer">
+                          <Button
+                            size="icon-sm"
+                            variant="ghost"
+                            aria-label={`Import ${f.name} on this computer`}
+                            loading={pick.isPending && pick.variables === f.name}
+                            onClick={() => pick.mutate(f.name)}
+                          >
+                            <FileUp />
+                          </Button>
+                        </Tooltip>
+                      </>
+                    ) : null}
+                    <Tooltip content="Download .ini">
+                      <a
+                        href={apiUrl(`/library/ini/${seg(f.name)}?download=1`)}
+                        aria-label={`Download ${f.name}`}
+                        className={buttonClass("ghost", "icon-sm")}
+                      >
+                        <Download />
+                      </a>
+                    </Tooltip>
+                    {canEdit ? (
+                      <Confirm
+                        trigger={<Button size="icon-sm" variant="ghost" aria-label={`Delete ${f.name}`}><Trash2 /></Button>}
+                        danger
+                        title={`Delete ${f.name}?`}
+                        description="It's removed from the shared library on all your computers. Models already imported from it stay."
+                        confirmLabel="Delete"
+                        onConfirm={() => del.mutateAsync(f.name).catch(() => undefined)}
+                      />
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      )}
+
+      <Dialog open={creating} onOpenChange={setCreating}>
+        {creating ? <NewPresetDialog existingNames={existingNames} onClose={() => setCreating(false)} /> : null}
+      </Dialog>
+      <Dialog open={!!open} onOpenChange={(o) => !o && setOpen(null)}>
+        {open ? <EditDialog name={open} onClose={() => setOpen(null)} /> : null}
+      </Dialog>
+      <Dialog open={!!duplicating} onOpenChange={(o) => !o && setDuplicating(null)}>
+        {duplicating ? <DuplicateDialog sourceName={duplicating} existingNames={existingNames} onClose={() => setDuplicating(null)} /> : null}
+      </Dialog>
+      <Dialog open={!!renaming} onOpenChange={(o) => !o && setRenaming(null)}>
+        {renaming ? <RenameDialog sourceName={renaming} existingNames={existingNames} onClose={() => setRenaming(null)} /> : null}
+      </Dialog>
       <Dialog open={!!pending} onOpenChange={(o) => !o && setPending(null)}>
         {pending ? (
           <ActivatePresetDialog
@@ -226,6 +315,309 @@ export function LibraryCard({ onImport }: { onImport: (f: { name: string; text: 
         ) : null}
       </Dialog>
     </section>
+  );
+}
+
+const STARTER_OPTIONS = [
+  { value: "blank", label: "Blank ([*])" },
+  { value: "engine", label: "From live engine" },
+] as const;
+
+function NewPresetDialog({ existingNames, onClose }: { existingNames: string[]; onClose: () => void }) {
+  const qc = useQueryClient();
+  const installs = useInstalls();
+  const runners = useMemo(() => (installs.data ?? []).filter((i) => i.kind === "runner"), [installs.data]);
+  const [name, setName] = useState("");
+  const [source, setSource] = useState<"blank" | "engine">("blank");
+  const [runnerId, setRunnerId] = useState("");
+  const effectiveRunner = runnerId && runners.some((r) => r.id === runnerId) ? runnerId : (runners[0]?.id ?? "");
+  const [text, setText] = useState("[*]\n");
+  const [broken, setBroken] = useState(false);
+
+  const seedQ = useQuery({
+    queryKey: ["library", "ini", "seed", effectiveRunner],
+    enabled: source === "engine" && !!effectiveRunner,
+    queryFn: () => api.text(`/installs/${seg(effectiveRunner)}/models.ini`),
+    staleTime: 0,
+  });
+
+  useEffect(() => {
+    if (source === "engine" && seedQ.data !== undefined) {
+      setText(seedQ.data);
+    }
+  }, [source, effectiveRunner, seedQ.data, seedQ.dataUpdatedAt]);
+
+  const trimmed = name.trim();
+  const validName = nameOk(trimmed);
+  const taken = existingNames.includes(trimmed);
+  const nameError =
+    name.length > 0 && !validName
+      ? "Use letters, digits, spaces and . _ - ( ) +"
+      : taken
+        ? "There's already a preset with this name."
+        : undefined;
+
+  const create = useMutation({
+    mutationFn: () => api.post<LibraryIni>("/library/ini", { name: trimmed, text }),
+    onSuccess: () => {
+      toast.success(`Created preset "${trimmed}"`);
+      void qc.invalidateQueries({ queryKey: ["library"] });
+      onClose();
+    },
+  });
+
+  const canCreate = validName && !taken && !broken && !!text.trim() && !(source === "engine" && seedQ.isPending);
+
+  return (
+    <DialogContent
+      wide
+      title="New preset"
+      description="Create a named models.ini preset from a blank starter or snapshot an installed engine's live configuration."
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={create.isPending}>
+            Cancel
+          </Button>
+          <Button variant="primary" loading={create.isPending} disabled={!canCreate} onClick={() => create.mutate()}>
+            <Plus /> Create preset
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Preset name" htmlFor="new-preset-name" error={nameError}>
+            <Input
+              id="new-preset-name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. coding-qwen"
+              maxLength={80}
+              autoComplete="off"
+              autoFocus
+            />
+          </Field>
+          {runners.length > 0 ? (
+            <div className="space-y-1.5">
+              <div className="text-[13px] font-medium">Starting content</div>
+              <div className="flex flex-wrap items-center gap-2">
+                <SegmentedControl
+                  label="Preset starting content"
+                  value={source}
+                  onChange={(next) => {
+                    setSource(next);
+                    if (next === "blank") setText("[*]\n");
+                  }}
+                  options={STARTER_OPTIONS}
+                />
+              </div>
+            </div>
+          ) : null}
+        </div>
+
+        {source === "engine" && runners.length > 0 ? (
+          <Field label="Source engine" htmlFor="new-preset-runner">
+            <Select
+              aria-label="Source engine"
+              value={effectiveRunner}
+              onChange={setRunnerId}
+              options={runners.map((r) => ({ value: r.id, label: r.name }))}
+            />
+          </Field>
+        ) : null}
+
+        <div className="space-y-2">
+          <p className="text-xs text-muted">
+            Include at least one <code className="text-fg">[model-id]</code> section alongside optional <code className="text-fg">[*]</code> defaults,{" "}
+            <code className="text-fg">[family.*]</code>, or <code className="text-fg">[tag.*]</code> layers.
+          </p>
+          {source === "engine" && seedQ.isPending ? (
+            <Skeleton className="h-60" />
+          ) : source === "engine" && seedQ.isError ? (
+            <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] text-bad">
+              Couldn&rsquo;t load live models.ini: {errorMessage(seedQ.error)}
+            </p>
+          ) : (
+            <CheckedEditor
+              kind="ini"
+              language="text"
+              value={text}
+              onChange={setText}
+              onChecked={setBroken}
+              minHeight={240}
+              okMessage="Valid models.ini syntax"
+            />
+          )}
+        </div>
+
+        {create.isError ? (
+          <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(create.error)}</p>
+        ) : null}
+      </div>
+    </DialogContent>
+  );
+}
+
+function DuplicateDialog({
+  sourceName,
+  existingNames,
+  onClose,
+}: {
+  sourceName: string;
+  existingNames: string[];
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const [name, setName] = useState(() => suggestCopyName(sourceName, existingNames));
+  const iniQ = useQuery({
+    queryKey: ["library", "ini", sourceName],
+    queryFn: () => api.get<LibraryIni>(`/library/ini/${seg(sourceName)}`),
+    staleTime: 30_000,
+  });
+
+  const trimmed = name.trim();
+  const valid = nameOk(trimmed);
+  const taken = existingNames.includes(trimmed);
+  const error =
+    name.length > 0 && !valid
+      ? "Use letters, digits, spaces and . _ - ( ) +"
+      : taken
+        ? "There's already a preset with this name."
+        : undefined;
+
+  const dup = useMutation({
+    mutationFn: async () => {
+      const src = iniQ.data ?? (await api.get<LibraryIni>(`/library/ini/${seg(sourceName)}`));
+      return api.post<LibraryIni>("/library/ini", { name: trimmed, text: src.text ?? "" });
+    },
+    onSuccess: () => {
+      toast.success(`Duplicated "${sourceName}" as "${trimmed}"`);
+      void qc.invalidateQueries({ queryKey: ["library"] });
+      onClose();
+    },
+  });
+
+  const canSubmit = valid && !taken && !dup.isPending;
+
+  return (
+    <DialogContent
+      title={`Duplicate "${sourceName}"`}
+      description="Create a copy of this .ini preset under a new name."
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={dup.isPending}>
+            Cancel
+          </Button>
+          <Button variant="primary" loading={dup.isPending} disabled={!canSubmit} onClick={() => dup.mutate()}>
+            <Copy /> Duplicate
+          </Button>
+        </>
+      }
+    >
+      <form
+        className="space-y-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (canSubmit) dup.mutate();
+        }}
+      >
+        <Field label="New preset name" htmlFor="duplicate-preset-name" error={error}>
+          <Input
+            id="duplicate-preset-name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            maxLength={80}
+            autoComplete="off"
+            autoFocus
+          />
+        </Field>
+        {dup.isError ? (
+          <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(dup.error)}</p>
+        ) : null}
+      </form>
+    </DialogContent>
+  );
+}
+
+function RenameDialog({
+  sourceName,
+  existingNames,
+  onClose,
+}: {
+  sourceName: string;
+  existingNames: string[];
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const [name, setName] = useState(sourceName);
+  const trimmed = name.trim();
+  const unchanged = trimmed === sourceName;
+  const valid = nameOk(trimmed);
+  const taken = !unchanged && existingNames.includes(trimmed);
+  const error =
+    name.length > 0 && !valid
+      ? "Use letters, digits, spaces and . _ - ( ) +"
+      : taken
+        ? "There's already a preset with this name."
+        : undefined;
+
+  const rename = useMutation({
+    mutationFn: async () => {
+      const src = await api.get<LibraryIni>(`/library/ini/${seg(sourceName)}`);
+      await api.post<LibraryIni>("/library/ini", { name: trimmed, text: src.text ?? "" });
+      try {
+        await api.del(`/library/ini/${seg(sourceName)}`);
+      } catch (err) {
+        void qc.invalidateQueries({ queryKey: ["library"] });
+        throw err;
+      }
+    },
+    onSuccess: () => {
+      toast.success(`Renamed "${sourceName}" to "${trimmed}"`);
+      void qc.invalidateQueries({ queryKey: ["library"] });
+      onClose();
+    },
+  });
+
+  const canSubmit = valid && !unchanged && !taken && !rename.isPending;
+
+  return (
+    <DialogContent
+      title={`Rename "${sourceName}"`}
+      description="Creates the preset under the new name and removes the old one."
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={rename.isPending}>
+            Cancel
+          </Button>
+          <Button variant="primary" loading={rename.isPending} disabled={!canSubmit} onClick={() => rename.mutate()}>
+            Rename
+          </Button>
+        </>
+      }
+    >
+      <form
+        className="space-y-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (canSubmit) rename.mutate();
+        }}
+      >
+        <Field label="New preset name" htmlFor="rename-preset-name" error={error}>
+          <Input
+            id="rename-preset-name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            maxLength={80}
+            autoComplete="off"
+            autoFocus
+          />
+        </Field>
+        {rename.isError ? (
+          <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(rename.error)}</p>
+        ) : null}
+      </form>
+    </DialogContent>
   );
 }
 
@@ -343,6 +735,7 @@ function EditDialog({ name, onClose }: { name: string; onClose: () => void }) {
   const q = useQuery({ queryKey: ["library", "ini", name], queryFn: () => api.get<LibraryIni>(`/library/ini/${seg(name)}`), staleTime: 0 });
   const [text, setText] = useState("");
   const [ready, setReady] = useState(false);
+  const [broken, setBroken] = useState(false);
   useEffect(() => {
     if (q.data && !ready) {
       setText(q.data.text ?? "");
@@ -366,7 +759,7 @@ function EditDialog({ name, onClose }: { name: string; onClose: () => void }) {
         <>
           <Button variant="ghost" onClick={onClose}>{canEdit ? "Cancel" : "Close"}</Button>
           {canEdit ? (
-            <Button variant="primary" loading={save.isPending} disabled={!ready || text === (q.data?.text ?? "")} onClick={() => save.mutate()}>
+            <Button variant="primary" loading={save.isPending} disabled={!ready || broken || text === (q.data?.text ?? "")} onClick={() => save.mutate()}>
               Save
             </Button>
           ) : null}
@@ -375,13 +768,22 @@ function EditDialog({ name, onClose }: { name: string; onClose: () => void }) {
     >
       <div className="space-y-3">
         {q.isError ? (
-          <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] text-bad">{errorMessage(q.error)}</p>
+          <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] text-bad">{errorMessage(q.error)}</p>
         ) : !ready ? (
           <Skeleton className="h-60" />
         ) : (
-          <CheckedEditor kind="ini" language="text" value={text} onChange={setText} readOnly={!canEdit} minHeight={260} />
+          <CheckedEditor
+            kind="ini"
+            language="text"
+            value={text}
+            onChange={setText}
+            onChecked={setBroken}
+            readOnly={!canEdit}
+            minHeight={260}
+            okMessage="Valid models.ini syntax"
+          />
         )}
-        {save.isError ? <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(save.error)}</p> : null}
+        {save.isError ? <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(save.error)}</p> : null}
       </div>
     </DialogContent>
   );
@@ -430,7 +832,7 @@ function SaveBody({ install, onClose }: { install: { id: string; name: string };
         >
           <Input id="save-ini-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} autoComplete="off" />
         </Field>
-        {save.isError ? <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(save.error)}</p> : null}
+        {save.isError ? <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(save.error)}</p> : null}
       </div>
     </DialogContent>
   );

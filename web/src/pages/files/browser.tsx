@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
-import { AlertTriangle, ChevronRight, File as FileIcon, Folder, FolderPlus, HardDrive, MoreHorizontal, Pencil, Plus, Search, Trash2, X } from "lucide-react";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { AlertTriangle, ChevronRight, Download, File as FileIcon, FilePlus, FileText, Folder, FolderPlus, HardDrive, Laptop, MoreHorizontal, Pencil, Plus, Search, Trash2, Upload, X } from "lucide-react";
 import { toast } from "sonner";
-import { ApiError, api, errorMessage } from "@/lib/api";
-import type { FileEntry } from "@/lib/types";
+import { ApiError, api, apiUrl, errorMessage, getTarget, seg } from "@/lib/api";
+import { useAuth, useCan } from "@/lib/auth";
+import type { FileEntry, Task } from "@/lib/types";
 import { cn, formatBytes, timeAgo } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,14 +13,71 @@ import { Card, CardBody } from "@/components/ui/card";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/input";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
-import { Empty, Skeleton, Table } from "@/components/ui/misc";
+import { Empty, Progress, Skeleton, Table } from "@/components/ui/misc";
 import { SegmentedControl } from "@/components/ui/segmented";
+import { Select } from "@/components/ui/select";
+import { TaskProgress, useTask } from "@/pages/engines/shared";
+import { isOnline, type MeshStatus, type Peer } from "@/pages/network/types";
 import type { AddModelInitial } from "@/pages/models/add-dialog";
 import { MODEL_WEIGHT_RE, buildModelInitialFromLocalPaths, collectFolderModelInitial } from "./download";
 
 type Usage = { dir: string; total: number; missing: Record<string, string[]> };
 
 const join = (dir: string, name: string) => (dir === "." ? name : `${dir}/${name}`);
+
+const EDITABLE_TEXT_RE = /\.(ini|yaml|yml|json|txt|md|jinja|cfg|toml|log|conf|sh|py)$/i;
+const MAX_EDITABLE_BYTES = 2 * 1024 * 1024;
+const isEditableTextFile = (e: Pick<FileEntry, "dir" | "name" | "size">) =>
+  !e.dir && e.size <= MAX_EDITABLE_BYTES && EDITABLE_TEXT_RE.test(e.name);
+const isYamlFile = (name: string) => /\.ya?ml$/i.test(name);
+
+const LazyCodeEditor = lazy(() => import("@/components/code-editor").then((m) => ({ default: m.CodeEditor })));
+
+type UploadProgressState = {
+  filename: string;
+  percent: number;
+  index: number;
+  total: number;
+};
+
+function uploadFileXhr(
+  file: File,
+  dir: string,
+  csrf: string | undefined,
+  onProgress: (loaded: number, total: number) => void,
+  onXhr: (xhr: XMLHttpRequest) => void,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    onXhr(xhr);
+    xhr.open("POST", apiUrl("/files/upload"));
+    xhr.withCredentials = true;
+    if (csrf) xhr.setRequestHeader("X-CSRF-Token", csrf);
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable) onProgress(ev.loaded, ev.total);
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve();
+        return;
+      }
+      let body: unknown;
+      try {
+        body = xhr.responseText ? JSON.parse(xhr.responseText) : undefined;
+      } catch {
+        body = xhr.responseText;
+      }
+      const err = (body as { error?: { code?: string; message?: string } })?.error;
+      reject(new ApiError(xhr.status, err?.code ?? `http_${xhr.status}`, err?.message ?? (xhr.statusText || `Upload failed (${xhr.status})`), body));
+    };
+    xhr.onerror = () => reject(new Error("Network error during upload"));
+    xhr.onabort = () => reject(new DOMException("Upload canceled", "AbortError"));
+    const form = new FormData();
+    form.append("dir", dir);
+    form.append("file", file);
+    xhr.send(form);
+  });
+}
 
 function UsageCard() {
   const q = useQuery({ queryKey: ["files", "usage"], queryFn: () => api.get<Usage>("/files/usage") });
@@ -72,13 +130,14 @@ function UsageCard() {
 }
 
 function NameDialog({
-  open, onOpenChange, title, description, label, initial, cta, onSubmit,
+  open, onOpenChange, title, description, label, placeholder, initial, cta, onSubmit,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   title: string;
   description: string;
   label: string;
+  placeholder?: string;
   initial: string;
   cta: string;
   onSubmit: (v: string) => Promise<unknown>;
@@ -121,7 +180,7 @@ function NameDialog({
           }}
         >
           <Field label={label} htmlFor="nd-input" error={err}>
-            <Input id="nd-input" autoFocus value={v} onChange={(e) => setV(e.target.value)} />
+            <Input id="nd-input" autoFocus placeholder={placeholder} value={v} onChange={(e) => setV(e.target.value)} />
           </Field>
         </form>
       </DialogContent>
@@ -347,6 +406,341 @@ function BulkDeleteDialog({
   );
 }
 
+export function EditFileDialog({
+  file,
+  canManage,
+  onClose,
+}: {
+  file: { path: string; name: string } | null;
+  canManage: boolean;
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const [draft, setDraft] = useState("");
+  const [savedContent, setSavedContent] = useState("");
+  const [syncedPath, setSyncedPath] = useState<string | null>(null);
+
+  const fileQ = useQuery({
+    queryKey: ["files", "read", file?.path ?? ""],
+    enabled: !!file,
+    gcTime: 0,
+    queryFn: async () => {
+      const res = await api.get<{ content?: string; text?: string } | string>("/files/read", { path: file!.path });
+      if (typeof res === "string") return res;
+      if (typeof res?.content === "string") return res.content;
+      if (typeof res?.text === "string") return res.text;
+      return JSON.stringify(res, null, 2);
+    },
+  });
+
+  useEffect(() => {
+    setDraft("");
+    setSavedContent("");
+    setSyncedPath(null);
+  }, [file?.path]);
+
+  useEffect(() => {
+    if (file && fileQ.isSuccess && syncedPath !== file.path) {
+      setDraft(fileQ.data);
+      setSavedContent(fileQ.data);
+      setSyncedPath(file.path);
+    }
+  }, [file, fileQ.isSuccess, fileQ.data, syncedPath]);
+
+  const dirty = !!file && syncedPath === file.path && draft !== savedContent;
+
+  const save = useMutation({
+    mutationFn: () => api.put("/files/write", { path: file!.path, content: draft }),
+    onSuccess: () => {
+      setSavedContent(draft);
+      qc.invalidateQueries({ queryKey: ["files"] });
+      toast.success(`Saved ${file!.name}`);
+    },
+    onError: (e) => toast.error("Couldn't save file", { description: errorMessage(e) }),
+  });
+
+  return (
+    <Dialog open={!!file} onOpenChange={(o) => !o && onClose()}>
+      {file ? (
+        <DialogContent
+          wide
+          title={
+            <span className="flex items-center gap-2">
+              <span className="truncate">{canManage ? `Edit ${file.name}` : file.name}</span>
+              {dirty && canManage ? <Badge tone="warn">Unsaved</Badge> : null}
+            </span>
+          }
+          description={<span className="font-mono text-xs">{file.path}</span>}
+          footer={
+            <>
+              <Button variant="ghost" onClick={onClose}>
+                Close
+              </Button>
+              {canManage ? (
+                <Button variant="primary" loading={save.isPending} disabled={!fileQ.isSuccess || !dirty} onClick={() => save.mutate()}>
+                  Save
+                </Button>
+              ) : null}
+            </>
+          }
+        >
+          <div
+            className="space-y-2.5"
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+                e.preventDefault();
+                if (canManage && dirty && !save.isPending) save.mutate();
+              }
+            }}
+          >
+            {!canManage ? (
+              <p className="text-xs text-muted">Read-only view. You need file management permission to save edits.</p>
+            ) : null}
+            {fileQ.isPending ? (
+              <Skeleton className="h-[380px]" />
+            ) : fileQ.isError ? (
+              <p className="rounded-[3px] border border-bad/30 bg-bad-soft px-3 py-2 text-[13px] text-bad">{errorMessage(fileQ.error)}</p>
+            ) : (
+              <Suspense fallback={<Skeleton className="h-[380px]" />}>
+                <LazyCodeEditor
+                  value={draft}
+                  onChange={setDraft}
+                  language={isYamlFile(file.name) ? "yaml" : "text"}
+                  readOnly={!canManage}
+                  minHeight={380}
+                />
+              </Suspense>
+            )}
+          </div>
+        </DialogContent>
+      ) : null}
+    </Dialog>
+  );
+}
+
+type PullResponse = { task?: Task; task_id?: string; id?: string };
+type PullTaskItem = { taskId: string; name: string; dest: string };
+
+function PullTaskRow({ item }: { item: PullTaskItem }) {
+  const qc = useQueryClient();
+  const taskQ = useTask(item.taskId);
+  const invalidated = useRef(false);
+
+  useEffect(() => {
+    if (taskQ.data?.status === "done" && !invalidated.current) {
+      invalidated.current = true;
+      qc.invalidateQueries({ queryKey: ["files"] });
+    }
+  }, [taskQ.data?.status, qc]);
+
+  return (
+    <div className="rounded-[3px] border border-line bg-bg px-3 py-2">
+      <div className="mb-1 flex items-center justify-between gap-2 text-xs">
+        <span className="min-w-0 truncate font-mono text-fg" title={item.dest}>
+          {item.dest}
+        </span>
+        <Link to="/activity" className="shrink-0 text-accent hover:underline">
+          Activity
+        </Link>
+      </div>
+      <TaskProgress taskId={item.taskId} task={taskQ.data} fallbackLabel={`Pulling ${item.name}…`} />
+    </div>
+  );
+}
+
+export function PullFromPeerDialog({
+  open,
+  onOpenChange,
+  peers,
+  destDir,
+}: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  peers: Peer[];
+  destDir: string;
+}) {
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const [selectedPeerId, setSelectedPeerId] = useState<string>(() => peers[0]?.id ?? "");
+  const [peerPath, setPeerPath] = useState(".");
+  const [pullingPath, setPullingPath] = useState<string | null>(null);
+  const [activeTasks, setActiveTasks] = useState<PullTaskItem[]>([]);
+
+  const activePeerId = peers.some((p) => p.id === selectedPeerId) ? selectedPeerId : (peers[0]?.id ?? "");
+  const activePeer = peers.find((p) => p.id === activePeerId);
+
+  useEffect(() => {
+    setPeerPath(".");
+  }, [activePeerId]);
+
+  const peerFilesQ = useQuery({
+    queryKey: ["files", "peer", activePeerId, peerPath],
+    enabled: open && !!activePeerId,
+    queryFn: () => api.get<{ path: string; entries: FileEntry[] }>(`/nodes/${seg(activePeerId)}/files`, { path: peerPath }),
+  });
+
+  const entries = useMemo(() => {
+    const raw = peerFilesQ.data?.entries ?? [];
+    return [...raw].sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
+  }, [peerFilesQ.data]);
+
+  const crumbs = peerPath === "." ? [] : peerPath.split("/");
+
+  const pull = useMutation({
+    mutationFn: async (entry: FileEntry) => {
+      setPullingPath(entry.path);
+      const dest = join(destDir, entry.name);
+      const res = await api.post<PullResponse>("/files/pull", {
+        peer_id: activePeerId,
+        path: entry.path,
+        dest,
+      });
+      return { entry, dest, taskId: res?.task?.id ?? res?.task_id ?? res?.id };
+    },
+    onSuccess: ({ entry, dest, taskId }) => {
+      if (taskId) {
+        setActiveTasks((prev) => [{ taskId, name: entry.name, dest }, ...prev.filter((t) => t.taskId !== taskId)].slice(0, 5));
+      } else {
+        qc.invalidateQueries({ queryKey: ["files"] });
+      }
+      toast.success(`Pulling ${entry.name}`, {
+        description: `From ${activePeer?.name || activePeerId} → ${dest}`,
+        action: {
+          label: "Activity",
+          onClick: () => {
+            onOpenChange(false);
+            void navigate({ to: "/activity" });
+          },
+        },
+      });
+    },
+    onError: (e) => toast.error("Couldn't pull file", { description: errorMessage(e) }),
+    onSettled: () => setPullingPath(null),
+  });
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        wide
+        title="Pull from peer"
+        description={
+          <span>
+            Browse files on another online computer and pull them into{" "}
+            <span className="font-mono text-xs text-fg">{destDir === "." ? "Models folder" : destDir}</span>.
+          </span>
+        }
+        footer={
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+            Close
+          </Button>
+        }
+      >
+        <div className="space-y-3">
+          <Field label="Source computer" htmlFor="pull-peer-select">
+            <Select
+              id="pull-peer-select"
+              aria-label="Source computer"
+              value={activePeerId}
+              onChange={(v) => setSelectedPeerId(v)}
+              options={peers.map((p) => ({
+                value: p.id,
+                label: p.name || p.id,
+                hint: p.descriptor?.os ? `${p.descriptor.os}/${p.descriptor.arch}` : p.id,
+              }))}
+            />
+          </Field>
+
+          <div className="overflow-hidden rounded-[3px] border border-line bg-surface">
+            <div className="flex flex-wrap items-center gap-0.5 border-b border-line px-2.5 py-1.5 text-[13px]">
+              <button
+                type="button"
+                onClick={() => setPeerPath(".")}
+                className="inline-flex items-center gap-1.5 rounded-[2px] px-1.5 py-0.5 font-medium hover:bg-raised"
+              >
+                <Laptop className="size-3.5 text-muted" />
+                <span>{activePeer?.name || "Peer files"}</span>
+              </button>
+              {crumbs.map((c, i) => (
+                <span key={i} className="flex items-center gap-0.5">
+                  <ChevronRight className="size-3.5 text-faint" />
+                  <button
+                    type="button"
+                    className="rounded-[2px] px-1.5 py-0.5 hover:bg-raised"
+                    onClick={() => setPeerPath(crumbs.slice(0, i + 1).join("/"))}
+                  >
+                    {c}
+                  </button>
+                </span>
+              ))}
+            </div>
+
+            <div className="max-h-72 overflow-y-auto divide-y divide-line">
+              {peerFilesQ.isPending ? (
+                <div className="space-y-2 p-3">
+                  <Skeleton className="h-7" />
+                  <Skeleton className="h-7" />
+                  <Skeleton className="h-7" />
+                </div>
+              ) : peerFilesQ.isError ? (
+                <p className="p-3 text-[13px] text-bad">{errorMessage(peerFilesQ.error)}</p>
+              ) : entries.length === 0 ? (
+                <p className="p-4 text-center text-[13px] text-muted">This folder is empty.</p>
+              ) : (
+                entries.map((e) =>
+                  e.dir ? (
+                    <button
+                      key={e.path}
+                      type="button"
+                      onClick={() => setPeerPath(e.path)}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] hover:bg-raised"
+                    >
+                      <Folder className="size-4 shrink-0 text-accent" />
+                      <span className="min-w-0 flex-1 truncate font-medium">{e.name}</span>
+                      <span className="font-mono text-xs text-muted tabular">{formatBytes(e.size)}</span>
+                    </button>
+                  ) : (
+                    <div key={e.path} className="flex items-center gap-2 px-3 py-2 text-[13px] hover:bg-raised/60">
+                      <FileIcon className="size-4 shrink-0 text-muted" />
+                      <button
+                        type="button"
+                        disabled={pull.isPending}
+                        onClick={() => pull.mutate(e)}
+                        className="min-w-0 flex-1 truncate text-left hover:text-accent disabled:opacity-60"
+                        title={`Pull ${e.name} to ${join(destDir, e.name)}`}
+                      >
+                        {e.name}
+                      </button>
+                      <span className="font-mono text-xs text-muted tabular">{formatBytes(e.size)}</span>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        loading={pull.isPending && pullingPath === e.path}
+                        disabled={pull.isPending}
+                        onClick={() => pull.mutate(e)}
+                      >
+                        <Download /> Pull
+                      </Button>
+                    </div>
+                  ),
+                )
+              )}
+            </div>
+          </div>
+
+          {activeTasks.length > 0 ? (
+            <div className="space-y-2">
+              <div className="text-xs font-medium text-muted">Active pulls</div>
+              {activeTasks.map((item) => (
+                <PullTaskRow key={item.taskId} item={item} />
+              ))}
+            </div>
+          ) : null}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function FileBrowser({
   path, onPath, onAddModel, canManage,
 }: {
@@ -356,8 +750,25 @@ export function FileBrowser({
   canManage: boolean;
 }) {
   const qc = useQueryClient();
+  const auth = useAuth();
+  const csrf = auth.status === "signed-in" ? auth.me.csrf : undefined;
+  const canSystem = useCan("system.read");
   const q = useQuery({ queryKey: ["files", "list", path], queryFn: () => api.get<{ path: string; entries: FileEntry[] }>("/files", { path }) });
+  const meshQ = useQuery({
+    enabled: canManage && canSystem,
+    queryKey: ["mesh"],
+    queryFn: () => api.get<MeshStatus>("/mesh"),
+    staleTime: 15_000,
+  });
+  const onlinePeers = useMemo(
+    () => (meshQ.data?.peers ?? []).filter((p) => !p.revoked_at && isOnline(p) && p.id !== getTarget()),
+    [meshQ.data],
+  );
+
   const [mkdir, setMkdir] = useState(false);
+  const [newFile, setNewFile] = useState(false);
+  const [editing, setEditing] = useState<{ path: string; name: string } | null>(null);
+  const [pullOpen, setPullOpen] = useState(false);
   const [rename, setRename] = useState<FileEntry | null>(null);
   const [del, setDel] = useState<FileEntry | null>(null);
   const [bulkDel, setBulkDel] = useState<FileEntry[] | null>(null);
@@ -366,6 +777,12 @@ export function FileBrowser({
   const [unusedOnly, setUnusedOnly] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [inspectingFolder, setInspectingFolder] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [uploadState, setUploadState] = useState<UploadProgressState | null>(null);
+  const dragDepthRef = useRef(0);
+  const uploadInputRef = useRef<HTMLInputElement>(null);
+  const uploadXhrRef = useRef<XMLHttpRequest | null>(null);
+  const uploadCancelRef = useRef(false);
 
   useEffect(() => {
     setSelected(new Set());
@@ -437,12 +854,91 @@ export function FileBrowser({
     }
   };
 
+  const handleUploadFiles = async (files: File[]) => {
+    if (!canManage || files.length === 0 || uploadState) return;
+    uploadCancelRef.current = false;
+    let uploadedCount = 0;
+    try {
+      for (let i = 0; i < files.length; i++) {
+        if (uploadCancelRef.current) break;
+        const file = files[i];
+        setUploadState({ filename: file.name, percent: 0, index: i, total: files.length });
+        try {
+          await uploadFileXhr(
+            file,
+            path,
+            csrf,
+            (loaded, total) => {
+              const percent = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+              setUploadState({ filename: file.name, percent, index: i, total: files.length });
+            },
+            (xhr) => {
+              uploadXhrRef.current = xhr;
+            },
+          );
+          uploadedCount++;
+          qc.invalidateQueries({ queryKey: ["files"] });
+        } catch (err) {
+          if (err instanceof DOMException && err.name === "AbortError") {
+            toast.info("Upload canceled");
+            break;
+          }
+          toast.error(`Couldn't upload ${file.name}`, { description: errorMessage(err) });
+          break;
+        }
+      }
+      if (uploadedCount > 0 && !uploadCancelRef.current) {
+        toast.success(uploadedCount === 1 ? `Uploaded ${files[0].name}` : `Uploaded ${uploadedCount} files`);
+      }
+    } finally {
+      uploadXhrRef.current = null;
+      setUploadState(null);
+    }
+  };
+
+  const hasDraggedFiles = (dt: DataTransfer | null) => !!dt && Array.from(dt.types).includes("Files");
+
   const isFiltered = needle.length > 0 || unusedOnly;
 
   return (
-    <div>
+    <div
+      onDragEnter={(e) => {
+        if (!canManage || !hasDraggedFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        dragDepthRef.current += 1;
+        setDragging(true);
+      }}
+      onDragOver={(e) => {
+        if (!canManage || !hasDraggedFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+        if (!dragging) setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (!canManage) return;
+        if (!hasDraggedFiles(e.dataTransfer) && dragDepthRef.current === 0) return;
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) setDragging(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        dragDepthRef.current = 0;
+        setDragging(false);
+        if (!canManage) return;
+        const files = Array.from(e.dataTransfer?.files ?? []);
+        if (files.length > 0) void handleUploadFiles(files);
+      }}
+    >
       <UsageCard />
-      <Card variant="panel" className="overflow-hidden">
+      <Card variant="panel" className={cn("relative overflow-hidden", dragging && "border-dashed border-accent")}>
+        {dragging ? (
+          <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 border-2 border-dashed border-accent bg-surface/90 text-center">
+            <Upload className="size-6 text-accent" />
+            <p className="text-[13px] font-medium text-fg">
+              Drop files to upload to {path === "." ? "Models folder" : path}
+            </p>
+          </div>
+        ) : null}
         <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2">
           <nav aria-label="Folder path" className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5 text-[13px]">
             <button type="button" className="rounded-[3px] px-1.5 py-0.5 font-medium hover:bg-raised" onClick={() => onPath(".")}>
@@ -458,9 +954,33 @@ export function FileBrowser({
             ))}
           </nav>
           {canManage ? (
-            <Button size="sm" variant="outline" onClick={() => setMkdir(true)}>
-              <FolderPlus /> New folder
-            </Button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {onlinePeers.length > 0 ? (
+                <Button size="sm" variant="outline" onClick={() => setPullOpen(true)}>
+                  <Download /> Pull from peer
+                </Button>
+              ) : null}
+              <Button size="sm" variant="outline" disabled={!!uploadState} onClick={() => uploadInputRef.current?.click()}>
+                <Upload /> Upload
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => setNewFile(true)}>
+                <FilePlus /> New file
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => setMkdir(true)}>
+                <FolderPlus /> New folder
+              </Button>
+              <input
+                ref={uploadInputRef}
+                type="file"
+                multiple
+                hidden
+                onChange={(e) => {
+                  const files = Array.from(e.target.files ?? []);
+                  e.target.value = "";
+                  if (files.length > 0) void handleUploadFiles(files);
+                }}
+              />
+            </div>
           ) : null}
         </div>
 
@@ -508,6 +1028,33 @@ export function FileBrowser({
             </span>
           ) : null}
         </div>
+
+        {uploadState ? (
+          <div className="space-y-1.5 border-b border-line bg-surface px-3 py-2.5">
+            <div className="flex items-center justify-between gap-2 text-[12.5px]">
+              <span className="min-w-0 truncate font-medium">
+                Uploading {uploadState.filename}… {uploadState.percent}%
+                {uploadState.total > 1 ? (
+                  <span className="ml-1.5 font-normal text-muted tabular">
+                    ({uploadState.index + 1} / {uploadState.total})
+                  </span>
+                ) : null}
+              </span>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-6 px-2 text-xs"
+                onClick={() => {
+                  uploadCancelRef.current = true;
+                  uploadXhrRef.current?.abort();
+                }}
+              >
+                Cancel
+              </Button>
+            </div>
+            <Progress value={uploadState.percent / 100} label={`Uploading ${uploadState.filename}`} />
+          </div>
+        ) : null}
 
         {selectedEntries.length > 0 ? (
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-accent-soft/40 px-3 py-2">
@@ -607,6 +1154,17 @@ export function FileBrowser({
                         <Folder className="size-4 shrink-0 text-accent" />
                         <span className="truncate">{e.name}</span>
                       </button>
+                    ) : isEditableTextFile(e) ? (
+                      <button
+                        type="button"
+                        onClick={() => setEditing({ path: e.path, name: e.name })}
+                        className="flex max-w-full items-center gap-2 text-left hover:text-accent"
+                      >
+                        <FileText className="size-4 shrink-0 text-muted" />
+                        <span className="truncate" title={e.name}>
+                          {e.name}
+                        </span>
+                      </button>
                     ) : (
                       <span className="flex items-center gap-2">
                         <FileIcon className="size-4 shrink-0 text-muted" />
@@ -642,6 +1200,11 @@ export function FileBrowser({
                           </Button>
                         </MenuTrigger>
                         <MenuContent>
+                          {isEditableTextFile(e) ? (
+                            <MenuItem icon={<FileText />} onSelect={() => setEditing({ path: e.path, name: e.name })}>
+                              Edit
+                            </MenuItem>
+                          ) : null}
                           {!e.dir && MODEL_WEIGHT_RE.test(e.name) ? (
                             <MenuItem icon={<Plus />} onSelect={() => onAddModel(buildModelInitialFromLocalPaths([e.path]))}>
                               Add as model…
@@ -683,6 +1246,31 @@ export function FileBrowser({
             qc.invalidateQueries({ queryKey: ["files"] });
           }}
         />
+      ) : null}
+      {newFile ? (
+        <NameDialog
+          open
+          onOpenChange={setNewFile}
+          title="New file"
+          description={`It will be created inside ${path === "." ? "the models folder" : path}.`}
+          label="File name"
+          placeholder="preset.ini or notes.txt"
+          initial=""
+          cta="Create file"
+          onSubmit={async (name) => {
+            if (!name.includes("/") && rawEntries.some((e) => e.name === name)) {
+              throw new Error(`${name} already exists`);
+            }
+            const targetPath = join(path, name);
+            await api.put("/files/write", { path: targetPath, content: "" });
+            qc.invalidateQueries({ queryKey: ["files"] });
+            setEditing({ path: targetPath, name: targetPath.split("/").pop() || name });
+          }}
+        />
+      ) : null}
+      <EditFileDialog file={editing} canManage={canManage} onClose={() => setEditing(null)} />
+      {pullOpen && onlinePeers.length > 0 ? (
+        <PullFromPeerDialog open onOpenChange={setPullOpen} peers={onlinePeers} destDir={path} />
       ) : null}
       {rename ? (
         <NameDialog

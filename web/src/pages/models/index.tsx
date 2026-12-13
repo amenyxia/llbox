@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { Boxes, Check, ChevronDown, Download, FileDown, FileUp, FolderOpen, Layers, MessageSquare, Plus, Search, Share2, Upload } from "lucide-react";
+import { Boxes, Check, ChevronDown, Download, FileDown, FileUp, FolderOpen, Layers, MessageSquare, Plus, Search, Settings2, Share2, Upload } from "lucide-react";
 import { apiUrl } from "@/lib/api";
 import { usePref } from "@/lib/prefs";
 import { useCan } from "@/lib/auth";
@@ -26,13 +26,14 @@ import { LibraryCard, SaveExportDialog, useActivateLibraryIni, useActiveLibraryI
 import { RawIniEditor } from "./raw-ini";
 import { ImportFlow } from "../shared/import-flow";
 
-type ViewMode = "models" | "layers" | "ini";
+type ViewMode = "models" | "presets" | "layers" | "ini";
 type Group = "family" | "install" | "none";
 type QuickFilter = "all" | "loaded" | "vision";
 type SortBy = "name" | "vram" | "engine";
 
 const VIEW_OPTIONS = [
   { value: "models", label: "Models" },
+  { value: "presets", label: "Presets" },
   { value: "layers", label: "Layers" },
   { value: "ini", label: "Raw .ini" },
 ] as const;
@@ -52,7 +53,7 @@ const SORT_OPTIONS = [
 function readViewFromUrl(): ViewMode {
   if (typeof window === "undefined") return "models";
   const v = new URLSearchParams(window.location.search).get("view");
-  return v === "layers" || v === "ini" ? v : "models";
+  return v === "presets" || v === "layers" || v === "ini" ? v : "models";
 }
 
 type MeasuredModel = Model & {
@@ -159,12 +160,14 @@ function PresetSwitcher({
   runners,
   activating,
   onActivate,
+  onManage,
 }: {
   files: LibraryIni[];
   active: Record<string, string>;
   runners: Install[];
   activating: boolean;
   onActivate: (name: string, installId: string) => void;
+  onManage: () => void;
 }) {
   const single = runners.length === 1 ? runners[0] : null;
   const activeName = single ? active[single.id] : undefined;
@@ -210,6 +213,10 @@ function PresetSwitcher({
             </Fragment>
           ))
         )}
+        <MenuSeparator />
+        <MenuItem icon={<Settings2 />} onSelect={onManage}>
+          Manage presets…
+        </MenuItem>
       </MenuContent>
     </Menu>
   );
@@ -405,11 +412,14 @@ export function ModelsPage() {
             runners={runners}
             activating={activatePreset.isPending}
             onActivate={(name, installId) => activatePreset.mutate({ name, installId })}
+            onManage={() => setViewMode("presets")}
           />
         ) : null}
       </div>
 
-      {viewMode === "layers" ? (
+      {viewMode === "presets" ? (
+        <LibraryCard onImport={(f) => { setFromLibrary(f); setImporting(true); }} />
+      ) : viewMode === "layers" ? (
         <LayersEditor />
       ) : viewMode === "ini" ? (
         <RawIniEditor />
@@ -549,8 +559,6 @@ export function ModelsPage() {
               )}
             </>
           )}
-
-          <LibraryCard onImport={(f) => { setFromLibrary(f); setImporting(true); }} />
         </>
       )}
 
