@@ -1,10 +1,12 @@
 package files
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -113,5 +115,71 @@ func TestAbsRel(t *testing.T) {
 	}
 	if _, ok := m.Rel("/etc/passwd"); ok {
 		t.Fatal("outside path considered inside")
+	}
+}
+
+type failingReader struct {
+	data []byte
+	err  error
+	read bool
+}
+
+func (f *failingReader) Read(p []byte) (int, error) {
+	if !f.read {
+		f.read = true
+		n := copy(p, f.data)
+		return n, nil
+	}
+	return 0, f.err
+}
+
+func TestFileTextAndStream(t *testing.T) {
+	m, dir := setup(t)
+
+	if err := m.WriteText("notes/info.txt", []byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.ReadText("notes/info.txt", 1024)
+	if err != nil || string(got) != "hello" {
+		t.Fatalf("ReadText = %q, err = %v", got, err)
+	}
+	if _, err := m.ReadText("notes/info.txt", 4); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("ReadText over limit: %v", err)
+	}
+	if _, err := m.ReadText("qwen", 1024); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("ReadText dir: %v", err)
+	}
+	if _, err := m.ReadText("../etc/passwd", 1024); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("ReadText traversal: %v", err)
+	}
+	if err := m.WriteText("qwen", []byte("x")); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("WriteText onto dir: %v", err)
+	}
+
+	// SaveStream cleans up temp file when reader fails.
+	fr := &failingReader{data: []byte("partial"), err: errors.New("stream broken")}
+	if _, err := m.SaveStream("notes/broken.gguf", fr); err == nil {
+		t.Fatal("expected SaveStream error")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "notes", "broken.gguf")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("broken target should not exist: %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "notes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".llbox-tmp-") {
+			t.Fatalf("stale temp file left behind: %s", e.Name())
+		}
+	}
+
+	// SaveStream succeeds and updates usage.
+	n, err := m.SaveStream("notes/ok.gguf", bytes.NewReader([]byte("0123456789")))
+	if err != nil || n != 10 {
+		t.Fatalf("SaveStream = %d, %v", n, err)
+	}
+	if got := m.Usage(); got != 157+5+10 {
+		t.Fatalf("Usage = %d, want %d", got, 157+5+10)
 	}
 }

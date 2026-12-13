@@ -4,8 +4,12 @@
 package files
 
 import (
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -21,6 +25,7 @@ var (
 	ErrNotFound = errors.New("no such file or folder")
 	ErrExists   = errors.New("already exists")
 	ErrInvalid  = errors.New("invalid path")
+	ErrTooLarge = errors.New("file too large")
 )
 
 // Entry is one file or folder.
@@ -244,6 +249,150 @@ func (m *Manager) Delete(rel string) error {
 
 // Usage returns total bytes under the root.
 func (m *Manager) Usage() int64 { return m.usageMap()["."] }
+
+func (m *Manager) cleanFile(rel string) (string, error) {
+	norm := strings.ReplaceAll(rel, `\`, "/")
+	if norm == "" || strings.HasSuffix(norm, "/") {
+		return "", fmt.Errorf("%w: file path required", ErrInvalid)
+	}
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == ".." {
+			return "", fmt.Errorf("%w: %q", ErrInvalid, rel)
+		}
+	}
+	abs, err := m.Abs(rel)
+	if err != nil {
+		return "", err
+	}
+	c, ok := m.Rel(abs)
+	if !ok || c == "." {
+		return "", fmt.Errorf("%w: file path required", ErrInvalid)
+	}
+	return c, nil
+}
+
+// ReadText reads up to maxBytes from a regular file inside the root.
+func (m *Manager) ReadText(rel string, maxBytes int64) ([]byte, error) {
+	c, err := m.cleanFile(rel)
+	if err != nil {
+		return nil, err
+	}
+	r, err := m.root()
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	f, err := r.Open(c)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("%w: path is a directory", ErrInvalid)
+	}
+	if maxBytes >= 0 {
+		if info.Size() > maxBytes {
+			return nil, fmt.Errorf("%w: file exceeds %d bytes", ErrTooLarge, maxBytes)
+		}
+		data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(data)) > maxBytes {
+			return nil, fmt.Errorf("%w: file exceeds %d bytes", ErrTooLarge, maxBytes)
+		}
+		return data, nil
+	}
+	return io.ReadAll(f)
+}
+
+// WriteText atomically writes data to rel inside the root.
+func (m *Manager) WriteText(rel string, data []byte) error {
+	_, err := m.SaveStream(rel, bytes.NewReader(data))
+	return err
+}
+
+// SaveStream streams r into a temp file in the target directory inside the root
+// and atomically renames it to rel, cleaning up the temp file on error.
+func (m *Manager) SaveStream(rel string, r io.Reader) (int64, error) {
+	if r == nil {
+		return 0, fmt.Errorf("%w: nil reader", ErrInvalid)
+	}
+	c, err := m.cleanFile(rel)
+	if err != nil {
+		return 0, err
+	}
+	root, err := m.root()
+	if err != nil {
+		return 0, err
+	}
+	defer root.Close()
+
+	if info, err := root.Lstat(c); err == nil && info.IsDir() {
+		return 0, fmt.Errorf("%w: path is a directory", ErrInvalid)
+	}
+	dir := path.Dir(c)
+	if dir != "." {
+		if err := root.MkdirAll(dir, 0o755); err != nil {
+			return 0, mapErr(err)
+		}
+	}
+
+	tmpRel, f, err := createTempInRoot(root, dir)
+	if err != nil {
+		return 0, mapErr(err)
+	}
+	closed, renamed := false, false
+	defer func() {
+		if !closed {
+			_ = f.Close()
+		}
+		if !renamed {
+			_ = root.Remove(tmpRel)
+		}
+	}()
+
+	n, err := io.Copy(f, r)
+	if err != nil {
+		return n, err
+	}
+	closed = true
+	if err := f.Close(); err != nil {
+		return n, err
+	}
+	if err := root.Rename(tmpRel, c); err != nil {
+		return n, mapErr(err)
+	}
+	renamed = true
+	m.invalidate()
+	return n, nil
+}
+
+func createTempInRoot(root *os.Root, dir string) (string, *os.File, error) {
+	var buf [8]byte
+	for range 16 {
+		if _, err := rand.Read(buf[:]); err != nil {
+			return "", nil, err
+		}
+		name := ".llbox-tmp-" + hex.EncodeToString(buf[:])
+		rel := name
+		if dir != "." {
+			rel = dir + "/" + name
+		}
+		f, err := root.OpenFile(rel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err == nil {
+			return rel, f, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return "", nil, err
+		}
+	}
+	return "", nil, fmt.Errorf("create temp file: %w", ErrExists)
+}
 
 func (m *Manager) invalidate() {
 	m.mu.Lock()
