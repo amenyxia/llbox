@@ -1315,3 +1315,191 @@ export function serializePolicyYaml(policy: VisualPolicy): string {
 
   return lines.length > 0 ? lines.join("\n") + "\n" : "";
 }
+
+// ---------------------------------------------------------------------------
+// Policy analysis helpers (aligned with internal/sched/plan.go & policy.go)
+// ---------------------------------------------------------------------------
+
+export type TargetOption = {
+  id: string;
+  label: string;
+  kind: SelectorKind;
+  names: string[];
+};
+
+export function matchedTargets(pattern: string, targets: TargetOption[]): TargetOption[] {
+  return targets.filter((t) => matchesPattern(pattern, t.names));
+}
+
+export function targetGroups(policy: VisualPolicy, target: TargetOption): PolicyGroup[] {
+  return policy.groups.filter((g) => g.members.some((m) => matchesPattern(m, target.names)));
+}
+
+export function targetPriority(policy: VisualPolicy, target: TargetOption): number {
+  let best = 0;
+  let found = false;
+  for (const entry of policy.priority) {
+    if (matchesPattern(entry.pattern, target.names) && (!found || entry.priority > best)) {
+      best = entry.priority;
+      found = true;
+    }
+  }
+  return best;
+}
+
+export type CoexistenceRelation = "self" | "coexist" | "swap" | "evict" | "pinned";
+
+export type CoexistenceResult = {
+  relation: CoexistenceRelation;
+  reasons: string[];
+  via?: EvictVia;
+};
+
+function matchesEvictWhen(when: EvictWhen, loading: TargetOption, loadingGroups: PolicyGroup[]): boolean {
+  switch (when.kind) {
+    case "any":
+      return true;
+    case "target":
+      return matchesPattern(when.pattern, loading.names);
+    case "kind":
+      return loading.kind === when.value;
+    case "group":
+      return loadingGroups.some((g) => g.name === when.group);
+  }
+}
+
+function matchesSelector(sel: Selector, target: TargetOption, targetGroupList: PolicyGroup[]): boolean {
+  if (sel.kind && sel.kind !== target.kind) return false;
+  if (sel.target && !matchesPattern(sel.target, target.names)) return false;
+  if (sel.group && !targetGroupList.some((g) => g.name === sel.group)) return false;
+  return true;
+}
+
+function describeSelector(sel: Selector): string {
+  const parts: string[] = [];
+  if (sel.group) parts.push(`group '${sel.group}'`);
+  if (sel.target) parts.push(`'${sel.target}'`);
+  if (sel.kind) parts.push(`${sel.kind}s`);
+  return parts.length > 0 ? parts.join(" & ") : "everything";
+}
+
+function describeWhen(when: EvictWhen): string {
+  switch (when.kind) {
+    case "any":
+      return "anything";
+    case "target":
+      return `'${when.pattern}'`;
+    case "kind":
+      return `any ${when.value}`;
+    case "group":
+      return `group '${when.group}'`;
+  }
+}
+
+export function analyzeCoexistence(
+  policy: VisualPolicy,
+  loading: TargetOption,
+  running: TargetOption,
+): CoexistenceResult {
+  if (loading.id === running.id && loading.kind === running.kind) {
+    return { relation: "self", reasons: ["Same target"] };
+  }
+
+  const loadingGroups = targetGroups(policy, loading);
+  const runningGroups = targetGroups(policy, running);
+  const loadingGroupNames = new Set(loadingGroups.map((g) => g.name));
+  const runningGroupNames = new Set(runningGroups.map((g) => g.name));
+
+  const persistentGroups = runningGroups.filter((g) => g.mode === "persistent");
+  const evictReasons: string[] = [];
+  const swapReasons: string[] = [];
+  let evictVia: EvictVia | undefined;
+
+  for (const g of loadingGroups) {
+    if (g.mode === "exclusive" && !runningGroupNames.has(g.name)) {
+      evictReasons.push(`Loading belongs to exclusive group '${g.name}'`);
+    }
+  }
+  for (const g of runningGroups) {
+    if (g.mode === "exclusive" && !loadingGroupNames.has(g.name)) {
+      evictReasons.push(`Running belongs to exclusive group '${g.name}'`);
+    }
+  }
+
+  for (const g of loadingGroups) {
+    if (g.mode === "swap" && runningGroupNames.has(g.name)) {
+      swapReasons.push(`Both belong to swap group '${g.name}'`);
+    }
+  }
+
+  let evictDone = false;
+  let maxLoadedOne = false;
+  for (const rule of policy.rules) {
+    if (rule.type === "evict") {
+      if (evictDone) continue;
+      if (!matchesEvictWhen(rule.when, loading, loadingGroups)) continue;
+      evictDone = true;
+      if (matchesSelector(rule.target, running, runningGroups)) {
+        evictReasons.push(`Rule evicts ${describeSelector(rule.target)} when ${describeWhen(rule.when)} loads`);
+        if (rule.via) {
+          evictVia = rule.via;
+        }
+      }
+    } else if (rule.type === "max_loaded" && rule.maxLoaded === 1 && !maxLoadedOne) {
+      if (rule.whenRaw) {
+        const parsed = parseEvictWhen(rule.whenRaw);
+        if (parsed.supported && !matchesEvictWhen(parsed.when, loading, loadingGroups)) {
+          continue;
+        }
+      }
+      maxLoadedOne = true;
+      evictReasons.push("Policy limits max_loaded to 1");
+    }
+  }
+
+  if (persistentGroups.length > 0) {
+    const reasons = [
+      ...evictReasons,
+      ...swapReasons,
+      ...persistentGroups.map((g) => `Protected by persistent group '${g.name}'`),
+    ];
+    return { relation: "pinned", reasons };
+  }
+
+  if (evictReasons.length > 0) {
+    const reasons = [...evictReasons, ...swapReasons];
+    const via = maxLoadedOne && evictVia === "free" ? "stop" : evictVia;
+    return via ? { relation: "evict", reasons, via } : { relation: "evict", reasons };
+  }
+
+  if (swapReasons.length > 0) {
+    return { relation: "swap", reasons: swapReasons };
+  }
+
+  return {
+    relation: "coexist",
+    reasons: ["Can run together (subject to available memory)"],
+  };
+}
+
+export function uniqueGroupName(existing: PolicyGroup[], base: string): string {
+  const taken = new Set(existing.map((g) => g.name));
+  let clean = base
+    .trim()
+    .replace(/[^A-Za-z0-9._-]+/g, "-")
+    .replace(/^[^A-Za-z0-9]+/, "")
+    .replace(/-+$/, "");
+  if (!clean) clean = "group";
+
+  const candidate0 = clean.slice(0, 64);
+  if (!taken.has(candidate0)) return candidate0;
+
+  let n = 2;
+  while (true) {
+    const suffix = `-${n}`;
+    const prefix = clean.slice(0, 64 - suffix.length);
+    const candidate = `${prefix}${suffix}`;
+    if (!taken.has(candidate)) return candidate;
+    n++;
+  }
+}
