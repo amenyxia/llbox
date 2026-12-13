@@ -17,6 +17,14 @@ export type DocTopic =
   | "settings"
   | "api";
 
+export type SubdocDef = {
+  id: string;
+  title: string;
+  summary: string;
+  keywords: string[];
+  render: () => ReactNode;
+};
+
 export type TopicDef = {
   id: DocTopic;
   title: string;
@@ -24,7 +32,7 @@ export type TopicDef = {
   keywords: string[];
   icon: ReactNode;
   appRoute?: { to: string; label: string };
-  render: () => ReactNode;
+  subdocs: SubdocDef[];
 };
 
 export function Section({

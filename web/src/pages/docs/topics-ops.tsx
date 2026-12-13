@@ -4,6 +4,50 @@ import { Badge } from "@/components/ui/badge";
 import { Table } from "@/components/ui/misc";
 import { BulletList, Callout, CodeBlock, GlossaryGrid, Section, StepList, type TopicDef } from "./shared";
 
+const API_KEY_GRANTS_JSON = `{
+  "name": "laptop-coding",
+  "grants": {
+    "models": ["qwen*", "*-8b", "re:^qwen3-(8|14)b$", "d:qwen*", "s:*"],
+    "protocols": ["openai", "anthropic", "mcp"],
+    "nodes": ["desktop", "server"],
+    "choose_computer": true
+  },
+  "allow_cidrs": ["192.168.1.0/24", "100.64.0.0/10", "127.0.0.1/32"]
+}`;
+
+const SCHEDULING_YAML_EXAMPLE = `# Named groups & coexistence behavior (swap | exclusive | persistent | shared)
+groups:
+  chat:
+    mode: swap          # only one chat model loaded at a time
+    members: ["qwen*", "llama*"]
+  embeddings:
+    mode: shared        # coexists in VRAM alongside chat models
+    members: ["nomic-embed*"]
+  image-gen:
+    mode: exclusive     # evicts other groups when loaded
+    members: ["comfyui", "flux*"]
+
+# Keep high-priority models warm to prevent reload thrashing (stickiness)
+priority:
+  "nomic-embed*": 10
+
+# Always reserve VRAM/RAM headroom for the OS and desktop
+reserve:
+  gpu0: 1GiB
+  ram: 4GiB
+
+# Idle timeouts & explicit coexistence/eviction overrides
+rules:
+  - idle:
+      group: chat
+      after: 30m
+      via: free
+  - when: '\${{ loading.group == "image-gen" }}'
+    evict:
+      group: chat
+      via: stop
+  - max_loaded: 3`;
+
 const CURL_HOTSWAP = `curl -X POST http://localhost:8470/api/v2/system/hotswap \\
   -H "Authorization: Bearer llb_..." \\
   -H "Content-Type: application/json" \\
@@ -16,6 +60,11 @@ const CURL_OPENAI = `curl http://localhost:8474/v1/chat/completions \\
     "model": "qwen3:8b",
     "messages": [{"role": "user", "content": "Summarize how VRAM eviction works."}]
   }'`;
+
+const CURL_OPENAI_TRANSCRIPTION = `curl http://localhost:8474/v1/audio/transcriptions \\
+  -H "Authorization: Bearer llb_..." \\
+  -F file=@audio.wav \\
+  -F model=whisper-large`;
 
 const CURL_ANTHROPIC = `curl http://localhost:8474/anthropic/v1/messages \\
   -H "x-api-key: llb_..." \\
@@ -75,74 +124,82 @@ export const OPS_TOPICS: TopicDef[] = [
       "system log",
       "debug",
     ],
-    render: () => (
-      <>
-        <Section
-          title="Four observability tabs"
-          description="Everything happening right now on your node — plus what ran earlier."
-        >
-          <BulletList
-            items={[
-              {
-                label: "Live events",
-                text: "A real-time stream (SSE) showing model loads and unloads, task progress updates, engine instance state changes, and mesh peer events as they happen.",
-              },
-              {
-                label: "Request history",
-                text: "A searchable, sortable log of recent API and UI requests showing which model, API key, and computer handled each call, along with status codes and timing breakdowns.",
-              },
-              {
-                label: "Tasks",
-                text: "Tracks background jobs such as Hugging Face downloads, engine installs/builds, and recipe updates with step-by-step progress and a cancel button for active jobs.",
-              },
-              {
-                label: "System logs",
-                text: "Live tail of the llbox daemon log with text filtering, auto-refresh, and one-click copy — ideal when checking startup messages, scheduler decisions, or mesh links.",
-              },
-            ]}
-          />
-        </Section>
+    subdocs: [
+      {
+        id: "tabs-and-metrics",
+        title: "Monitoring & metrics",
+        summary: "Inspect live node events, request timings (TTFT, tok/s), background jobs, system logs, and opt-in debug payloads.",
+        keywords: ["live events", "sse", "request history", "tasks", "system logs", "ttft", "tok/s", "prompt tokens", "completion tokens", "debug logging"],
+        render: () => (
+          <>
+            <Section
+              title="Four observability tabs"
+              description="Everything happening right now on your node — plus what ran earlier."
+            >
+              <BulletList
+                items={[
+                  {
+                    label: "Live events",
+                    text: "A real-time stream (SSE) showing model loads and unloads, task progress updates, engine instance state changes, and mesh peer events as they happen.",
+                  },
+                  {
+                    label: "Request history",
+                    text: "A searchable, sortable log of recent API and UI requests showing which model, API key, and computer handled each call, along with status codes and timing breakdowns.",
+                  },
+                  {
+                    label: "Tasks",
+                    text: "Tracks background jobs such as Hugging Face downloads, engine installs/builds, and recipe updates with step-by-step progress and a cancel button for active jobs.",
+                  },
+                  {
+                    label: "System logs",
+                    text: "Live tail of the llbox daemon log with text filtering, auto-refresh, and one-click copy — ideal when checking startup messages, scheduler decisions, or mesh links.",
+                  },
+                ]}
+              />
+            </Section>
 
-        <Section
-          title="Understanding Request History metrics"
-          description="Plain-English definitions for the numbers shown on every inference call."
-        >
-          <GlossaryGrid
-            items={[
-              {
-                term: "TTFT (Time to First Token)",
-                meaning:
-                  "How long you waited from sending the request until the very first response token arrived. This includes any model load wait plus prompt processing time.",
-              },
-              {
-                term: "tok/s (Generation speed)",
-                meaning:
-                  "How many output tokens per second the model produced after the first token appeared. Higher means faster streaming replies.",
-              },
-              {
-                term: "Prompt tokens (tokens in)",
-                meaning:
-                  "How many tokens were in your input — system instructions, conversation history, tool definitions, and your latest message.",
-              },
-              {
-                term: "Completion tokens (tokens out)",
-                meaning:
-                  "How many tokens the model generated in its reply (including reasoning/thinking tokens and tool calls).",
-              },
-            ]}
-          />
+            <Section
+              title="Understanding Request History metrics"
+              description="Plain-English definitions for the numbers shown on every inference call."
+            >
+              <GlossaryGrid
+                items={[
+                  {
+                    term: "TTFT (Time to First Token)",
+                    meaning:
+                      "How long you waited from sending the request until the very first response token arrived. This includes any model load wait plus prompt processing time.",
+                  },
+                  {
+                    term: "tok/s (Generation speed)",
+                    meaning:
+                      "How many output tokens per second the model produced after the first token appeared. Higher means faster streaming replies.",
+                  },
+                  {
+                    term: "Prompt tokens (tokens in)",
+                    meaning:
+                      "How many tokens were in your input — system instructions, conversation history, tool definitions, and your latest message.",
+                  },
+                  {
+                    term: "Completion tokens (tokens out)",
+                    meaning:
+                      "How many tokens the model generated in its reply (including reasoning/thinking tokens and tool calls).",
+                  },
+                ]}
+              />
 
-          <Callout tone="warn" title="Temporary per-key debug prompt/response logging">
-            By default, llbox records timing, token counts, and metadata — not your full prompts or model replies. When troubleshooting a broken client payload or tool call, you can turn on temporary per-key debug logging. It is strictly opt-in and automatically expires after a short time window to protect user privacy and keep disk usage bounded.
-          </Callout>
-        </Section>
-      </>
-    ),
+              <Callout tone="warn" title="Temporary per-key debug prompt/response logging">
+                By default, llbox records timing, token counts, and metadata — not your full prompts or model replies. When troubleshooting a broken client payload or tool call, you can turn on temporary per-key debug logging. It is strictly opt-in and automatically expires after a short time window to protect user privacy and keep disk usage bounded.
+              </Callout>
+            </Section>
+          </>
+        ),
+      },
+    ],
   },
   {
     id: "access",
     title: "Access & API Keys",
-    summary: "Accounts, roles, sessions, API key creation, custom prefixes, model/node grants, limits, and shared links.",
+    summary: "Accounts, built-in and custom roles, sessions, API key creation, grant pattern syntax, CIDR allowlists, limits, and shared links.",
     icon: <KeyRound />,
     appRoute: { to: "/access", label: "Open Access" },
     keywords: [
@@ -150,6 +207,8 @@ export const OPS_TOPICS: TopicDef[] = [
       "accounts",
       "users",
       "roles",
+      "capabilities",
+      "sessions",
       "permissions",
       "api key",
       "keys",
@@ -163,115 +222,199 @@ export const OPS_TOPICS: TopicDef[] = [
       "rate limit",
       "share",
     ],
-    render: () => (
-      <>
-        <Section
-          title="Accounts, roles & sessions"
-          description="Control who can sign into the web UI and which actions they are allowed to take."
-        >
-          <BulletList
-            items={[
-              {
-                label: "Accounts",
-                text: "Create and manage user accounts, reset passwords, or disable access for teammates or household members without sharing an owner login.",
-              },
-              {
-                label: "Built-in vs. custom roles",
-                text: (
-                  <>
-                    Start with built-in roles or create custom roles using granular capabilities such as{" "}
-                    <code>models.read</code>, <code>models.load</code>, <code>models.edit</code>,{" "}
-                    <code>installs.manage</code>, <code>files.write</code>, and <code>keys.manage</code>.
-                  </>
-                ),
-              },
-              {
-                label: "Active sessions",
-                text: "Inspect signed-in browser/CLI sessions and revoke individual sessions immediately if a device is lost or no longer trusted.",
-              },
-            ]}
-          />
-        </Section>
+    subdocs: [
+      {
+        id: "accounts-and-roles",
+        title: "Accounts & roles",
+        summary: "Manage user accounts, built-in vs. custom capability roles, and active browser or CLI sessions.",
+        keywords: ["accounts", "roles", "capabilities", "models.read", "models.load", "models.edit", "installs.manage", "files.write", "keys.manage", "system.read", "sessions", "revoke"],
+        render: () => (
+          <>
+            <Section
+              title="Accounts, roles & sessions"
+              description="Control who can sign into the web UI and which actions they are allowed to take."
+            >
+              <BulletList
+                items={[
+                  {
+                    label: "Accounts",
+                    text: "Create and manage user accounts, reset passwords, or disable access for teammates or household members without sharing an owner login.",
+                  },
+                  {
+                    label: "Built-in vs. custom roles",
+                    text: "Start with built-in roles (such as Owner, Operator, or Viewer) or create custom roles tailored to specific teammates by combining granular capabilities.",
+                  },
+                  {
+                    label: "Active sessions",
+                    text: "Inspect signed-in browser and CLI sessions and revoke individual sessions immediately if a device is lost or no longer trusted.",
+                  },
+                ]}
+              />
+            </Section>
 
-        <Section
-          title="Creating your first API key"
-          description="Issue a dedicated secret for any AI app, script, or coding assistant."
-          badge="Quick guide"
-        >
-          <StepList
-            steps={[
-              {
-                title: "Open Access → API keys",
-                body: (
-                  <>
-                    Go to <Link to="/access" className="text-accent hover:underline">Access</Link> and select{" "}
-                    <strong>Create key</strong>.
-                  </>
-                ),
-              },
-              {
-                title: "Name the key & pick allowed protocols",
-                body: (
-                  <>
-                    Give it a clear label (like <em>Cursor laptop</em> or <em>Claude Code</em>) and enable only the protocols it needs: <strong>OpenAI</strong> (<code>/v1/*</code>), <strong>Anthropic</strong> (<code>/anthropic/v1/*</code>), and/or <strong>MCP</strong> (<code>/mcp</code>).
-                  </>
-                ),
-              },
-              {
-                title: "Optionally scope models or computers",
-                body: "Leave grants open for full access, or restrict the key to specific model patterns, specific linked computers, IP ranges, or spend/rate caps.",
-              },
-              {
-                title: "Copy the secret once",
-                body: "llbox hashes API keys immediately after creation and never displays the full secret again. Store it in your app config or password manager.",
-              },
-            ]}
-          />
-        </Section>
+            <Section
+              title="Role capability reference"
+              description="Capabilities you can assign to custom roles or scoped management keys."
+            >
+              <Table>
+                <thead>
+                  <tr>
+                    <th>Capability</th>
+                    <th>What it allows</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><code>models.read</code></td>
+                    <td className="text-muted">View configured models, presets, and active status.</td>
+                  </tr>
+                  <tr>
+                    <td><code>models.load</code></td>
+                    <td className="text-muted">Load, unload, and send prompts to models via Playground or gateway APIs.</td>
+                  </tr>
+                  <tr>
+                    <td><code>models.edit</code></td>
+                    <td className="text-muted">Create, modify, or delete model entries, presets, and parameter layers.</td>
+                  </tr>
+                  <tr>
+                    <td><code>installs.manage</code></td>
+                    <td className="text-muted">Install, update, start, stop, or remove runner engines and services from Catalog.</td>
+                  </tr>
+                  <tr>
+                    <td><code>files.write</code></td>
+                    <td className="text-muted">Download Hugging Face weights, upload files, pull from peers, and delete local model files.</td>
+                  </tr>
+                  <tr>
+                    <td><code>keys.manage</code></td>
+                    <td className="text-muted">Create, edit, rotate, and revoke API keys and shared preset links.</td>
+                  </tr>
+                  <tr>
+                    <td><code>system.read</code></td>
+                    <td className="text-muted">Inspect hardware telemetry, daemon logs, active tasks, and mesh peer status.</td>
+                  </tr>
+                </tbody>
+              </Table>
+            </Section>
+          </>
+        ),
+      },
+      {
+        id: "api-keys-and-grants",
+        title: "API keys, grants & syntax",
+        summary: "Create scoped API keys with wildcard, glob, regex, and node-pinned model grants, custom prefixes, CIDR rules, and limits.",
+        keywords: ["api key", "llb_", "prefix", "grant", "wildcard", "glob", "re:", "regex", "d:", "s:", "choose_computer", "cidr", "expiry", "rate limit", "spend", "shared links"],
+        render: () => (
+          <>
+            <Section
+              title="Creating an API key"
+              description="Issue a dedicated secret for any AI app, script, or coding assistant."
+              badge="4 steps"
+            >
+              <StepList
+                steps={[
+                  {
+                    title: "Open Access → API keys",
+                    body: (
+                      <>
+                        Go to <Link to="/access" className="text-accent hover:underline">Access</Link> and select{" "}
+                        <strong>Create key</strong>.
+                      </>
+                    ),
+                  },
+                  {
+                    title: "Name the key & pick allowed protocols",
+                    body: (
+                      <>
+                        Give it a clear label (like <em>Cursor laptop</em> or <em>Claude Code</em>) and enable only the protocols it needs:{" "}
+                        <strong>OpenAI</strong> (<code>/v1/*</code>), <strong>Anthropic</strong> (<code>/anthropic/v1/*</code>), and/or{" "}
+                        <strong>MCP</strong> (<code>/mcp</code>).
+                      </>
+                    ),
+                  },
+                  {
+                    title: "Optionally scope models, nodes, or limits",
+                    body: "Grant all models with * or restrict the key to specific model patterns, linked computers, IP/CIDR subnets, expiry dates, or rate/spend caps. Use the live key preview tester to verify access.",
+                  },
+                  {
+                    title: "Copy the secret once",
+                    body: "llbox hashes API keys immediately after creation and never displays the full secret again. Store it in your app config or password manager.",
+                  },
+                ]}
+              />
+            </Section>
 
-        <Section
-          title="Grants, prefixes & limits"
-          description="Fine-grained guardrails for every API key and shared preset."
-        >
-          <BulletList
-            items={[
-              {
-                label: "Custom key prefix",
-                text: (
-                  <>
-                    Keys start with <code>llb_</code> by default, or an owner can configure a custom 2–16 character prefix ending in <code>_</code> or <code>-</code> (for example, <code>acme_</code>). Existing <code>llb_</code> keys keep working seamlessly.
-                  </>
-                ),
-              },
-              {
-                label: "Model grants (globs & regexes) + live preview",
-                text: (
-                  <>
-                    Match models with wildcards (<code>*</code>, <code>qwen*</code>), anchored regular expressions (<code>re:^qwen3-(8|14)b$</code>), or node-scoped patterns (<code>d:qwen*</code>). Use the built-in <strong>live key preview tester</strong> while editing to verify which models and routes the key can reach.
-                  </>
-                ),
-              },
-              {
-                label: "Node grants & choose_computer",
-                text: (
-                  <>
-                    Restrict which linked computers a key may route to, and toggle <code>choose_computer</code> to decide whether the client is allowed to force a specific machine with prefixes like <code>d:model</code>.
-                  </>
-                ),
-              },
-              {
-                label: "IP/CIDR allowlists, expiry & limits",
-                text: "Pin a key to trusted subnets (e.g. 192.168.1.0/24 or 10.0.0.5/32), set an automatic expiration date, and enforce requests-per-minute (RPM), concurrency, or daily/monthly token and spend caps.",
-              },
-              {
-                label: "Shared links",
-                text: "Share selected model configs or presets safely via read-only links without exposing API keys, account logins, or Hugging Face tokens.",
-              },
-            ]}
-          />
-        </Section>
-      </>
-    ),
+            <Section
+              title="Concrete grant syntax reference"
+              description="Pattern matching rules for model grants, node pinning, and custom key prefixes."
+            >
+              <Table>
+                <thead>
+                  <tr>
+                    <th>Pattern / Rule</th>
+                    <th>Example</th>
+                    <th>Behavior</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Wildcard all models</td>
+                    <td><code>*</code></td>
+                    <td className="text-muted">Allows every model on permitted computers.</td>
+                  </tr>
+                  <tr>
+                    <td>Prefix / glob match</td>
+                    <td><code>qwen*</code>, <code>*-8b</code></td>
+                    <td className="text-muted">Matches model IDs using standard shell-style <code>*</code> and <code>?</code> globs.</td>
+                  </tr>
+                  <tr>
+                    <td>Regex match</td>
+                    <td><code>re:^qwen3-(8|14)b$</code></td>
+                    <td className="text-muted">Matches using a Go regular expression prefixed with <code>re:</code>.</td>
+                  </tr>
+                  <tr>
+                    <td>Node-pinned glob</td>
+                    <td><code>d:qwen*</code>, <code>s:*</code></td>
+                    <td className="text-muted">Restricts the pattern to a specific computer prefix (such as <code>d:</code> or <code>s:</code>).</td>
+                  </tr>
+                  <tr>
+                    <td>Custom key prefix</td>
+                    <td><code>acme_</code>, <code>lab-</code></td>
+                    <td className="text-muted">
+                      2–16 ASCII characters starting with a letter/digit and ending in <code>_</code> or <code>-</code>. Existing{" "}
+                      <code>llb_</code> keys continue to work alongside custom prefixes.
+                    </td>
+                  </tr>
+                </tbody>
+              </Table>
+
+              <CodeBlock title="Example API key grant & CIDR allowlist structure" code={API_KEY_GRANTS_JSON} />
+
+              <BulletList
+                items={[
+                  {
+                    label: "IP/CIDR allowlists",
+                    text: (
+                      <>
+                        Pin a key to trusted networks such as <code>192.168.1.0/24</code> (LAN), <code>100.64.0.0/10</code> (Tailscale/CGNAT), or{" "}
+                        <code>127.0.0.1/32</code> (localhost only).
+                      </>
+                    ),
+                  },
+                  {
+                    label: "Expiry dates & rate/token/spend limits",
+                    text: "Set an automatic expiration timestamp and enforce requests-per-minute (RPM), concurrency, or daily/monthly token and spend caps per key.",
+                  },
+                  {
+                    label: "Shared links",
+                    text: "Share selected model configs or presets via read-only links without exposing API keys, account logins, or Hugging Face tokens.",
+                  },
+                ]}
+              />
+            </Section>
+          </>
+        ),
+      },
+    ],
   },
   {
     id: "network",
@@ -294,115 +437,140 @@ export const OPS_TOPICS: TopicDef[] = [
       "hotswap",
       "zero downtime",
     ],
-    render: () => (
-      <>
-        <Section
-          title="Linking multiple computers step-by-step"
-          description="Combine desktops, laptops, and GPU servers into one unified gateway."
-        >
-          <StepList
-            steps={[
-              {
-                title: "Generate an invite",
-                body: (
-                  <>
-                    Open <Link to="/network" className="text-accent hover:underline">Network → Link a computer</Link> or run <code>llbox link invite</code> in a terminal on an existing node.
-                  </>
-                ),
-              },
-              {
-                title: "Run the join command on the second computer",
-                body: (
-                  <>
-                    Paste and run <code>llbox join &lt;code&gt;</code> on the new machine. Peers connect automatically over LAN, VPN, or encrypted NAT relay.
-                  </>
-                ),
-              },
-              {
-                title: "Pick its short prefix",
-                body: (
-                  <>
-                    Assign a memorable short prefix such as <code>d:</code> (desktop), <code>s:</code> (server), or <code>m:</code> (Mac) so you can target that machine explicitly in model strings like <code>d:qwen3:8b</code>.
-                  </>
-                ),
-              },
-              {
-                title: "Verify it appears online",
-                body: "Confirm the new peer shows Online in Network and in the top-bar computer switcher. You can now manage its models, engines, and files from any linked UI.",
-              },
-            ]}
-          />
-        </Section>
+    subdocs: [
+      {
+        id: "linking-computers",
+        title: "Linking computers & workers",
+        summary: "Connect desktops, laptops, and dedicated GPU workers into a unified mesh with short node prefixes.",
+        keywords: ["llbox link invite", "llbox join", "llbox status", "prefix", "d:", "s:", "m:", "own computer", "worker"],
+        render: () => (
+          <>
+            <Section
+              title="Linking multiple computers step-by-step"
+              description="Combine desktops, laptops, and GPU servers into one unified gateway."
+              badge="4 steps"
+            >
+              <StepList
+                steps={[
+                  {
+                    title: "Generate an invite",
+                    body: (
+                      <>
+                        Open <Link to="/network" className="text-accent hover:underline">Network → Link a computer</Link> or run{" "}
+                        <code>llbox link invite</code> in a terminal on an existing node.
+                      </>
+                    ),
+                  },
+                  {
+                    title: "Run the join command on the second computer",
+                    body: (
+                      <>
+                        Paste and run <code>llbox join &lt;code&gt;</code> on the new machine. Peers connect automatically over LAN, VPN, or encrypted NAT relay.
+                      </>
+                    ),
+                  },
+                  {
+                    title: "Pick its short prefix",
+                    body: (
+                      <>
+                        Assign a memorable short prefix such as <code>d:</code> (desktop), <code>s:</code> (server), or <code>m:</code> (Mac) so you can target that machine explicitly in model strings like{" "}
+                        <code>d:qwen3:8b</code>.
+                      </>
+                    ),
+                  },
+                  {
+                    title: "Verify it appears online",
+                    body: (
+                      <>
+                        Run <code>llbox status</code> over SSH or confirm the peer shows Online in{" "}
+                        <Link to="/network" className="text-accent hover:underline">Network</Link> and the top-bar computer switcher.
+                      </>
+                    ),
+                  },
+                ]}
+              />
+            </Section>
 
-        <Section
-          title="Own computer vs. Worker"
-          description="Choose the right trust level when linking another machine."
-        >
-          <GlossaryGrid
-            items={[
-              {
-                term: "Own computer (full peer)",
-                meaning:
-                  "Your personal machines. Syncs accounts, API keys, presets, UI preferences, and encrypted config backups so every machine shares your setup.",
-              },
-              {
-                term: "Worker (isolated compute)",
-                meaning:
-                  "Borrowed or dedicated GPU boxes. Only runs the engines and models you send to it — never receives your accounts, API keys, Hugging Face tokens, or config backups.",
-              },
-              {
-                term: "What syncs across own computers",
-                meaning:
-                  "Accounts, roles, API key hashes/grants, shared .ini presets, scheduling policies, and encrypted configuration snapshots.",
-              },
-              {
-                term: "What always stays local & private",
-                meaning:
-                  "Downloaded model weight files, local directory paths, Hugging Face tokens, and runtime GPU state stay on each individual machine.",
-              },
-            ]}
-          />
-        </Section>
+            <Section
+              title="Own computer vs. Worker"
+              description="Choose the right trust level when linking another machine."
+            >
+              <GlossaryGrid
+                items={[
+                  {
+                    term: "Own computer (full peer)",
+                    meaning:
+                      "Your personal machines. Syncs accounts, API keys, presets, UI preferences, and encrypted config backups so every machine shares your setup.",
+                  },
+                  {
+                    term: "Worker (isolated compute)",
+                    meaning:
+                      "Borrowed or dedicated GPU boxes. Only runs the engines and models you send to it — never receives your accounts, API keys, Hugging Face tokens, or config backups.",
+                  },
+                  {
+                    term: "What syncs across own computers",
+                    meaning:
+                      "Accounts, roles, API key hashes/grants, shared .ini presets, scheduling policies, and encrypted configuration snapshots.",
+                  },
+                  {
+                    term: "What always stays local & private",
+                    meaning:
+                      "Downloaded model weight files, local directory paths, Hugging Face tokens, and runtime GPU state stay on each individual machine.",
+                  },
+                ]}
+              />
+            </Section>
+          </>
+        ),
+      },
+      {
+        id: "backups-and-hotswap",
+        title: "Backups & 0-downtime hotswap",
+        summary: "Automatic encrypted peer backups, replacing failed hardware via CLI, and zero-downtime binary upgrades.",
+        keywords: ["backup", "encrypted", "replace", "llbox link replace", "hotswap", "zero downtime", "8470", "curl"],
+        render: () => (
+          <>
+            <Section
+              title="Automatic config backups & replacing a machine"
+              description="Recover your setup if hardware fails without rebuilding configs from scratch."
+            >
+              <BulletList
+                items={[
+                  {
+                    label: "Encrypted peer snapshots",
+                    text: "Own computers automatically exchange encrypted configuration backups (model definitions, presets, recipes, and scheduling rules — never weights or raw secrets).",
+                  },
+                  {
+                    label: "Replacing a dead computer",
+                    text: (
+                      <>
+                        Install llbox on the replacement hardware and run <code>llbox link replace &lt;name&gt;</code> to restore that node&apos;s identity, short prefix, and configuration snapshot onto the new machine.
+                      </>
+                    ),
+                  },
+                ]}
+              />
+            </Section>
 
-        <Section
-          title="Automatic config backups & replacing a machine"
-          description="Recover your setup if hardware fails without rebuilding configs from scratch."
-        >
-          <BulletList
-            items={[
-              {
-                label: "Encrypted peer snapshots",
-                text: "Own computers automatically exchange encrypted configuration backups (model definitions, presets, recipes, and scheduling rules — never weights or raw secrets).",
-              },
-              {
-                label: "Replacing a dead computer",
-                text: (
-                  <>
-                    Install llbox on the replacement hardware and run <code>llbox link replace &lt;name&gt;</code> to restore that node&apos;s identity, prefix, and configuration snapshot onto the new machine.
-                  </>
-                ),
-              },
-            ]}
-          />
-        </Section>
-
-        <Section
-          title="0-downtime hotswap"
-          description="Upgrade the llbox binary while keeping active requests and loaded models alive."
-          badge="Zero downtime"
-        >
-          <p className="text-muted">
-            When you upgrade llbox, a hotswap starts the new binary, hands off open listening sockets smoothly, and keeps already-loaded model runners running in GPU memory — so active streaming responses finish without interruption.
-          </p>
-          <CodeBlock title="Trigger a 0-downtime binary hotswap (management port 8470)" code={CURL_HOTSWAP} />
-        </Section>
-      </>
-    ),
+            <Section
+              title="0-downtime hotswap"
+              description="Upgrade the llbox binary while keeping active requests and loaded models alive."
+              badge="Zero downtime"
+            >
+              <p className="text-muted">
+                When you upgrade llbox, a hotswap starts the new binary, hands off open listening sockets smoothly, and keeps already-loaded model runners running in GPU memory — so active streaming responses finish without interruption.
+              </p>
+              <CodeBlock title="Trigger a 0-downtime binary hotswap (management port 8470)" code={CURL_HOTSWAP} />
+            </Section>
+          </>
+        ),
+      },
+    ],
   },
   {
     id: "settings",
     title: "Settings & Scheduling",
-    summary: "Beginner's guide to the Visual Scheduling Editor, memory caching, Simple vs. Advanced features, pricing, and appearance.",
+    summary: "Beginner's guide to the Visual Scheduling Editor, scheduling YAML syntax, memory caching, Simple vs. Advanced features, pricing, and appearance.",
     icon: <Settings />,
     appRoute: { to: "/settings", label: "Open Settings" },
     keywords: [
@@ -424,90 +592,126 @@ export const OPS_TOPICS: TopicDef[] = [
       "costs",
       "theme",
       "accent",
+      "llbox ui",
     ],
-    render: () => (
-      <>
-        <Section
-          title="Visual Scheduling Editor (Beginner's Guide)"
-          description="Control which models share GPU memory and which ones step aside automatically."
-          badge="Visual editor"
-        >
-          <BulletList
-            items={[
-              {
-                label: "Why scheduling matters",
-                text: "GPUs have limited VRAM. When a request asks for a model that isn't loaded yet, the scheduler checks available VRAM (respecting your desktop/OS reserve headroom), decides what can stay loaded alongside it, and unloads older or conflicting models first.",
-              },
-              {
-                label: "Named Groups",
-                text: (
-                  <>
-                    Group related models together — for example, <code>chat</code>, <code>embeddings</code>, and <code>image-gen</code> — so you can apply clear rules to whole categories instead of configuring every model one by one.
-                  </>
-                ),
-              },
-              {
-                label: "Coexistence Matrix",
-                text: (
-                  <>
-                    Click cells in the grid to declare which groups may stay loaded in VRAM at the same time. For example, allow <code>embeddings</code> to coexist with <code>chat</code>, while marking <code>image-gen</code> as exclusive so loading it automatically swaps out other heavy models.
-                  </>
-                ),
-              },
-              {
-                label: "Rules, Overrides & Stickiness",
-                text: "Set idle timeouts (automatically unload after N minutes of inactivity), configure stickiness (keep a recently used model warm for a grace window so rapid alternating requests don't cause reload thrashing), and pin high-priority models. Every change updates a Live YAML preview that stays 100% compatible with MCP and manual YAML editing.",
-              },
-            ]}
-          />
-        </Section>
+    subdocs: [
+      {
+        id: "visual-scheduling",
+        title: "Visual Scheduling Editor",
+        summary: "Configure VRAM eviction, Named Groups, the Coexistence Matrix, idle timeouts, stickiness, and underlying scheduling YAML.",
+        keywords: ["scheduling", "vram", "eviction", "groups", "chat", "embeddings", "image-gen", "coexistence", "matrix", "idle", "stickiness", "priority", "reserve", "yaml"],
+        render: () => (
+          <>
+            <Section
+              title="Visual Scheduling Editor (Beginner's Guide)"
+              description="Control which models share GPU memory and which ones step aside automatically."
+              badge="Visual editor"
+            >
+              <BulletList
+                items={[
+                  {
+                    label: "Why VRAM eviction matters",
+                    text: "GPUs have limited VRAM. When a request asks for a model that isn't loaded yet, the scheduler checks available VRAM (respecting your OS/desktop reserve headroom), decides what can stay loaded alongside it, and evicts lower-priority or conflicting models first.",
+                  },
+                  {
+                    label: "Named Groups",
+                    text: (
+                      <>
+                        Group related models together — for example, <code>chat</code>, <code>embeddings</code>, and <code>image-gen</code> — so you can apply clear rules to whole categories instead of configuring every model individually.
+                      </>
+                    ),
+                  },
+                  {
+                    label: "Coexistence Matrix",
+                    text: (
+                      <>
+                        Click cells in the matrix to see and control which groups may share VRAM at the same time. For example, set <code>embeddings</code> to <code>shared</code> so it stays loaded alongside <code>chat</code>, while setting <code>image-gen</code> to <code>exclusive</code> so loading it automatically swaps out other heavy models.
+                      </>
+                    ),
+                  },
+                  {
+                    label: "Rules, Overrides & Stickiness",
+                    text: "Set idle timeouts (automatically unload after N minutes of inactivity via free or stop), tune stickiness and per-model priorities so recently used or pinned models resist eviction and avoid reload thrashing, and add explicit conditional eviction overrides. Every change syncs live with the underlying YAML policy.",
+                  },
+                ]}
+              />
+            </Section>
 
-        <Section
-          title="Model memory caching"
-          description="Real measured VRAM + RAM footprints instead of guesswork."
-        >
-          <p className="text-muted">
-            Rather than guessing memory usage from file size alone, llbox measures the actual VRAM and system RAM a model consumes once loaded (including KV cache and context settings) and caches that footprint for future scheduling plans. You can toggle <strong>Cache measured model memory</strong> on or off — or click <strong>Clear</strong> to reset stored measurements — under{" "}
-            <Link to="/settings" className="text-accent hover:underline">Settings</Link>.
-          </p>
-        </Section>
+            <Section
+              title="Scheduling YAML syntax"
+              description="The visual editor reads and writes this exact YAML format — copy or edit it directly under Settings → Scheduling → YAML."
+            >
+              <CodeBlock title="Realistic scheduling policy YAML (groups, coexistence modes, priority, reserve & rules)" code={SCHEDULING_YAML_EXAMPLE} />
+              <Callout tone="tip" title="Dry-run before applying">
+                Use <strong>Try it first</strong> in{" "}
+                <Link to="/settings" className="text-accent hover:underline">Settings → Scheduling</Link> to simulate loading any model and inspect which models would stay loaded or be evicted without touching GPU memory.
+              </Callout>
+            </Section>
+          </>
+        ),
+      },
+      {
+        id: "features-and-memory",
+        title: "Features, memory cache & appearance",
+        summary: "Measured model memory caching, Simple vs. Advanced feature toggles, electricity pricing for :cheap routing, themes, and Web UI binding.",
+        keywords: ["memory cache", "vram", "ram", "your features", "simple", "advanced", "pricing", ":cheap", "theme", "accent", "llbox ui"],
+        render: () => (
+          <>
+            <Section
+              title="Model memory caching"
+              description="Real measured VRAM + RAM footprints instead of guesswork."
+            >
+              <p className="text-muted">
+                Rather than guessing memory usage from file size alone, llbox measures the actual VRAM and system RAM a model consumes once loaded (including KV cache and context settings) and caches that footprint for future scheduling plans. You can toggle <strong>Cache measured model memory</strong> on or off — or click <strong>Clear</strong> to reset stored measurements — under{" "}
+                <Link to="/settings" className="text-accent hover:underline">Settings</Link>.
+              </p>
+            </Section>
 
-        <Section
-          title="Your features, Pricing & Appearance"
-          description="Tailor the UI complexity, cost routing, and look & feel per account."
-        >
-          <BulletList
-            items={[
-              {
-                label: "Your features (Simple vs. Advanced)",
-                text: (
-                  <>
-                    Each user can start with <em>Just the basics</em> or toggle individual capabilities under <strong>Settings → Your features</strong>: <code>costs</code>, <code>limits</code>, <code>macros</code>, <code>linking</code>, <code>workers</code>, <code>customize</code>, and <code>raw_flags</code>. Hiding UI panels never disables the underlying APIs.
-                  </>
-                ),
-              },
-              {
-                label: "Pricing & :cheap routing",
-                text: "Configure an hourly machine rate or power draw (watts × kWh) per computer to track estimated cost per million tokens and unlock automatic :cheap model routing across linked nodes.",
-              },
-              {
-                label: "Appearance & Web UI exposure",
-                text: (
-                  <>
-                    Switch between Light, Dark, and System themes, pick your accent color, and control where the web UI listens (<code>llbox ui on</code>, <code>llbox ui local</code>, or <code>llbox ui off</code> for headless gateway-only servers).
-                  </>
-                ),
-              },
-            ]}
-          />
-        </Section>
-      </>
-    ),
+            <Section
+              title="Your features, Pricing & Appearance"
+              description="Tailor UI complexity, cost-aware routing, theme, and Web UI exposure per account or node."
+            >
+              <BulletList
+                items={[
+                  {
+                    label: "Your features (Simple vs. Advanced)",
+                    text: (
+                      <>
+                        Start in <em>Just the basics</em> or toggle individual capabilities per account under <strong>Settings → Your features</strong>:{" "}
+                        <code>costs</code>, <code>limits</code>, <code>macros</code>, <code>linking</code>, <code>workers</code>,{" "}
+                        <code>customize</code>, and <code>raw_flags</code>. Hiding UI panels never disables the underlying APIs.
+                      </>
+                    ),
+                  },
+                  {
+                    label: "Hourly & electricity pricing (:cheap routing)",
+                    text: "Configure an hourly machine rate or power draw (watts × kWh) per computer to estimate cost per million tokens and unlock automatic :cheap model routing across linked nodes.",
+                  },
+                  {
+                    label: "Appearance (Light / Dark / System & accent color)",
+                    text: "Switch between Light, Dark, and System themes and pick an accent color tailored to your workspace.",
+                  },
+                  {
+                    label: "Web UI exposure (llbox ui)",
+                    text: (
+                      <>
+                        Control where the management dashboard listens from the CLI with <code>llbox ui on</code> (LAN/network),{" "}
+                        <code>llbox ui local</code> (localhost only), or <code>llbox ui off</code> (headless gateway-only server).
+                      </>
+                    ),
+                  },
+                ]}
+              />
+            </Section>
+          </>
+        ),
+      },
+    ],
   },
   {
     id: "api",
     title: "Gateway & API",
-    summary: "Default ports (8474 & 8470), OpenAI / Anthropic / MCP endpoints, copyable client configs, and error troubleshooting.",
+    summary: "Default ports (8474 & 8470), OpenAI / Anthropic / MCP endpoints, copyable curl and Claude Code configs, MCP setup, and troubleshooting.",
     icon: <Terminal />,
     keywords: [
       "api",
@@ -528,132 +732,159 @@ export const OPS_TOPICS: TopicDef[] = [
       "401",
       "403",
       "404",
+      "503",
       "8474",
       "8470",
     ],
-    render: () => (
-      <>
-        <Section
-          title="Ports & HTTP inference endpoints"
-          description="Connect any OpenAI-compatible, Anthropic-compatible, or MCP client with your API key."
-        >
-          <Callout tone="info" title="Ports at a glance">
-            The default <strong>Gateway API port is <code>8474</code></strong> (use this for AI apps, OpenAI/Anthropic SDKs, Claude Code, and HTTP MCP). The default <strong>Web UI &amp; Management API port is <code>8470</code></strong>.
-          </Callout>
+    subdocs: [
+      {
+        id: "openai-and-anthropic",
+        title: "OpenAI & Anthropic APIs",
+        summary: "Gateway port 8474 vs. management port 8470, protocol routes, multipart uploads, curl examples, and Claude Code env vars.",
+        keywords: ["8474", "8470", "openai", "anthropic", "/v1/", "/anthropic/v1/", "multipart/form-data", "audio", "transcriptions", "images", "curl", "claude code"],
+        render: () => (
+          <>
+            <Section
+              title="Ports & HTTP inference endpoints"
+              description="Connect any OpenAI-compatible, Anthropic-compatible, or MCP client with your API key."
+            >
+              <Callout tone="info" title="Ports at a glance">
+                The default <strong>Gateway API port is <code>8474</code></strong> (use this for AI apps, OpenAI/Anthropic SDKs, Claude Code, and HTTP MCP). The default <strong>Web UI &amp; Management API port is <code>8470</code></strong>.
+              </Callout>
 
-          <Table>
-            <thead>
-              <tr>
-                <th>Protocol</th>
-                <th>Base URL / Paths (on <code>:8474</code>)</th>
-                <th>Notes</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>
-                  <Badge tone="accent">OpenAI</Badge>
-                </td>
-                <td>
-                  <code>/v1/*</code> (<code>/v1/chat/completions</code>, <code>/v1/completions</code>,{" "}
-                  <code>/v1/embeddings</code>, <code>/v1/models</code>, <code>/v1/audio/transcriptions</code>,{" "}
-                  <code>/v1/images/edits</code>)
-                </td>
-                <td className="text-muted">
-                  Send <code>Authorization: Bearer &lt;key&gt;</code>. Supports JSON streaming, tool calling, vision,{" "}
-                  <code>multipart/form-data</code> routes (Whisper audio, image edits), and custom runner endpoints.
-                </td>
-              </tr>
-              <tr>
-                <td>
-                  <Badge tone="accent">Anthropic</Badge>
-                </td>
-                <td>
-                  <code>/anthropic/v1/*</code> (<code>/anthropic/v1/messages</code>, <code>/anthropic/v1/models</code>)
-                </td>
-                <td className="text-muted">
-                  Built for Claude Code and Anthropic SDKs using <code>ANTHROPIC_BASE_URL</code> and{" "}
-                  <code>x-api-key</code>.
-                </td>
-              </tr>
-              <tr>
-                <td>
-                  <Badge tone="accent">MCP</Badge>
-                </td>
-                <td>
-                  <code>/mcp</code> (HTTP) or <code>llbox mcp</code> (stdio)
-                </td>
-                <td className="text-muted">
-                  Streamable HTTP and stdio Model Context Protocol endpoints, gated by the key&apos;s MCP protocol grant.
-                </td>
-              </tr>
-            </tbody>
-          </Table>
+              <Table>
+                <thead>
+                  <tr>
+                    <th>Protocol</th>
+                    <th>Base URL / Paths (on <code>:8474</code>)</th>
+                    <th>Notes</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>
+                      <Badge tone="accent">OpenAI</Badge>
+                    </td>
+                    <td>
+                      <code>/v1/*</code> (<code>/v1/chat/completions</code>, <code>/v1/completions</code>,{" "}
+                      <code>/v1/embeddings</code>, <code>/v1/models</code>, <code>/v1/audio/transcriptions</code>,{" "}
+                      <code>/v1/images/edits</code>)
+                    </td>
+                    <td className="text-muted">
+                      Send <code>Authorization: Bearer &lt;key&gt;</code>. Supports JSON streaming, tool calling, vision,{" "}
+                      <code>multipart/form-data</code> routes (Whisper audio transcriptions, image edits), and custom runner endpoints.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <Badge tone="accent">Anthropic</Badge>
+                    </td>
+                    <td>
+                      <code>/anthropic/v1/*</code> (<code>/anthropic/v1/messages</code>, <code>/anthropic/v1/models</code>)
+                    </td>
+                    <td className="text-muted">
+                      Built for Claude Code and Anthropic SDKs using <code>ANTHROPIC_BASE_URL</code> and{" "}
+                      <code>x-api-key</code>.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <Badge tone="accent">MCP</Badge>
+                    </td>
+                    <td>
+                      <code>/mcp</code> (HTTP) or <code>llbox mcp</code> (stdio)
+                    </td>
+                    <td className="text-muted">
+                      Streamable HTTP and stdio Model Context Protocol endpoints, gated by the key&apos;s MCP protocol grant.
+                    </td>
+                  </tr>
+                </tbody>
+              </Table>
+            </Section>
 
-          <CodeBlock title="OpenAI Chat Completions (curl)" code={CURL_OPENAI} />
-          <CodeBlock title="Anthropic Messages API (curl)" code={CURL_ANTHROPIC} />
-          <CodeBlock title="Claude Code environment variables" code={CLAUDE_CODE_ENV} />
-        </Section>
+            <Section
+              title="Copyable client & curl examples"
+              description="Test inference endpoints on http://localhost:8474 or configure Claude Code in seconds."
+            >
+              <CodeBlock title="OpenAI Chat Completions (curl)" code={CURL_OPENAI} />
+              <CodeBlock title="OpenAI multipart audio transcription (curl)" code={CURL_OPENAI_TRANSCRIPTION} />
+              <CodeBlock title="Anthropic Messages API (curl)" code={CURL_ANTHROPIC} />
+              <CodeBlock title="Claude Code environment variables" code={CLAUDE_CODE_ENV} />
+            </Section>
+          </>
+        ),
+      },
+      {
+        id: "mcp-and-troubleshooting",
+        title: "MCP & troubleshooting",
+        summary: "Configure stdio or Streamable HTTP MCP for Claude Desktop, Cursor, and Windsurf, and diagnose 401/403/404/503 errors.",
+        keywords: ["mcp", "stdio", "streamable http", "claude desktop", "cursor", "windsurf", "401", "403", "404", "503", "vram full", "troubleshooting"],
+        render: () => (
+          <>
+            <Section
+              title="MCP for Claude Desktop, Cursor & Windsurf"
+              description="Give AI editors tools to inspect nodes, check models, manage scheduling, and run prompts."
+              badge="MCP"
+            >
+              <p className="text-muted">
+                Use <code>llbox mcp</code> over stdio for local desktop apps, or connect remote MCP clients directly to{" "}
+                <code>http://localhost:8474/mcp</code> over Streamable HTTP. Make sure the API key has the <strong>MCP</strong> protocol grant enabled in{" "}
+                <Link to="/access" className="text-accent hover:underline">Access → API keys</Link>.
+              </p>
+              <CodeBlock title="Claude Desktop / Cursor / Windsurf — stdio config (llbox mcp)" code={MCP_STDIO_JSON} />
+              <CodeBlock title="Streamable HTTP MCP client config (http://localhost:8474/mcp)" code={MCP_HTTP_JSON} />
+            </Section>
 
-        <Section
-          title="MCP for Claude Desktop, Cursor & Windsurf"
-          description="Give AI editors tools to inspect nodes, check models, manage scheduling, and run prompts."
-          badge="MCP"
-        >
-          <p className="text-muted">
-            Use <code>llbox mcp</code> over stdio for local desktop apps, or connect remote MCP clients directly to{" "}
-            <code>http://localhost:8474/mcp</code>. Make sure the API key has the <strong>MCP</strong> protocol grant enabled in{" "}
-            <Link to="/access" className="text-accent hover:underline">Access → API keys</Link>.
-          </p>
-          <CodeBlock title="Claude Desktop / Cursor / Windsurf — stdio config (mcpServers)" code={MCP_STDIO_JSON} />
-          <CodeBlock title="Remote HTTP MCP client config" code={MCP_HTTP_JSON} />
-        </Section>
-
-        <Section
-          title="Common troubleshooting"
-          description="Quick fixes for the most common gateway HTTP error codes."
-        >
-          <Table>
-            <thead>
-              <tr>
-                <th>Status</th>
-                <th>Likely cause</th>
-                <th>How to fix</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><code>401 Unauthorized</code></td>
-                <td className="text-muted">Missing, malformed, expired, or revoked API key.</td>
-                <td className="text-muted">
-                  Check that you are sending <code>Authorization: Bearer &lt;key&gt;</code> (or <code>x-api-key</code> for Anthropic) and confirm the key is active in <Link to="/access" className="text-accent hover:underline">Access</Link>.
-                </td>
-              </tr>
-              <tr>
-                <td><code>403 Forbidden</code></td>
-                <td className="text-muted">The key lacks permission for the model, protocol, computer, or client IP.</td>
-                <td className="text-muted">
-                  Open the key in <Link to="/access" className="text-accent hover:underline">Access</Link> and check its protocol checkboxes, model glob/regex grants (using the live preview tester), node grants, and CIDR allowlist.
-                </td>
-              </tr>
-              <tr>
-                <td><code>404 Model not found</code></td>
-                <td className="text-muted">Model ID typo, inactive preset, or offline node prefix.</td>
-                <td className="text-muted">
-                  Verify the model name in <Link to="/models" className="text-accent hover:underline">Models</Link> (or <code>GET /v1/models</code>), make sure its preset is activated, and check that any node prefix (like <code>d:</code>) is online in <Link to="/network" className="text-accent hover:underline">Network</Link>.
-                </td>
-              </tr>
-              <tr>
-                <td><code>503</code> / VRAM full</td>
-                <td className="text-muted">Not enough free VRAM and existing loaded models could not be evicted.</td>
-                <td className="text-muted">
-                  Click the <strong>Loaded</strong> pill in the top bar to unload idle models, or adjust group coexistence and eviction rules in <Link to="/settings" className="text-accent hover:underline">Settings → Scheduling</Link>.
-                </td>
-              </tr>
-            </tbody>
-          </Table>
-        </Section>
-      </>
-    ),
+            <Section
+              title="Common troubleshooting"
+              description="Quick fixes for the most common gateway HTTP error codes."
+            >
+              <Table>
+                <thead>
+                  <tr>
+                    <th>Status</th>
+                    <th>Likely cause</th>
+                    <th>How to fix</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><code>401 Unauthorized</code></td>
+                    <td className="text-muted">Missing, malformed, expired, or revoked API key.</td>
+                    <td className="text-muted">
+                      Check that you are sending <code>Authorization: Bearer &lt;key&gt;</code> (or <code>x-api-key</code> for Anthropic) and confirm the key is active in{" "}
+                      <Link to="/access" className="text-accent hover:underline">Access</Link>.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><code>403 Forbidden</code></td>
+                    <td className="text-muted">The key lacks permission for the model, protocol, computer, or client IP.</td>
+                    <td className="text-muted">
+                      Open the key in <Link to="/access" className="text-accent hover:underline">Access</Link> and check its protocol checkboxes, model glob/regex grants (using the live preview tester), node grants, and CIDR allowlist.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><code>404 Model not found</code></td>
+                    <td className="text-muted">Model ID typo, inactive preset, or offline node prefix.</td>
+                    <td className="text-muted">
+                      Verify the model name in <Link to="/models" className="text-accent hover:underline">Models</Link> (or <code>GET /v1/models</code>), make sure its preset is activated, and check that any node prefix (like <code>d:</code>) is online in{" "}
+                      <Link to="/network" className="text-accent hover:underline">Network</Link>.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><code>503</code> / VRAM full</td>
+                    <td className="text-muted">Not enough free VRAM and existing loaded models could not be evicted.</td>
+                    <td className="text-muted">
+                      Click the <strong>Loaded</strong> pill in the top bar to unload idle models, or adjust group coexistence and eviction rules in{" "}
+                      <Link to="/settings" className="text-accent hover:underline">Settings → Scheduling</Link>.
+                    </td>
+                  </tr>
+                </tbody>
+              </Table>
+            </Section>
+          </>
+        ),
+      },
+    ],
   },
 ];

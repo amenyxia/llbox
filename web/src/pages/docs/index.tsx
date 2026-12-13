@@ -1,11 +1,11 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { ArrowLeft, ArrowRight, BookOpen, ExternalLink, Search, Sparkles, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, BookOpen, ChevronDown, ChevronRight, ExternalLink, Search, Sparkles, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { buttonClass } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/misc";
-import { type DocTopic, type TopicDef } from "./shared";
+import { type DocTopic, type SubdocDef, type TopicDef } from "./shared";
 import { CORE_TOPICS } from "./topics-core";
 import { OPS_TOPICS } from "./topics-ops";
 
@@ -13,6 +13,35 @@ export type { DocTopic } from "./shared";
 
 const TOPICS: TopicDef[] = [...CORE_TOPICS, ...OPS_TOPICS];
 const TOPIC_MAP = new Map<string, TopicDef>(TOPICS.map((t) => [t.id, t]));
+
+type FilteredEntry = {
+  topic: TopicDef;
+  subdocs: SubdocDef[];
+};
+
+function matchesTerms(text: string, terms: string[]): boolean {
+  const lower = text.toLowerCase();
+  return terms.every((term) => lower.includes(term));
+}
+
+function readSubFromUrl(): string | null {
+  if (typeof window === "undefined") return null;
+  return new URLSearchParams(window.location.search).get("sub");
+}
+
+function resolveSubId(topic: TopicDef, candidate: string | null | undefined): string {
+  if (candidate && topic.subdocs.some((s) => s.id === candidate)) {
+    return candidate;
+  }
+  return topic.subdocs[0]?.id ?? "";
+}
+
+function replaceSubQuery(subId: string) {
+  if (typeof window === "undefined" || !subId) return;
+  const url = new URL(window.location.href);
+  url.searchParams.set("sub", subId);
+  window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+}
 
 function DocsSearchInput({
   value,
@@ -55,19 +84,86 @@ export function DocsPage({ topic }: { topic?: string }) {
   const [query, setQuery] = useState("");
   const activeId: DocTopic = topic && TOPIC_MAP.has(topic) ? (topic as DocTopic) : "overview";
   const unknownTopic = Boolean(topic && !TOPIC_MAP.has(topic));
-  const currentIndex = TOPICS.findIndex((t) => t.id === activeId);
-  const current = TOPICS[currentIndex];
-  const prev = currentIndex > 0 ? TOPICS[currentIndex - 1] : null;
-  const next = currentIndex < TOPICS.length - 1 ? TOPICS[currentIndex + 1] : null;
+  const current = TOPICS.find((t) => t.id === activeId) ?? TOPICS[0];
 
-  const filteredTopics = useMemo(() => {
+  const [subId, setSubId] = useState<string>(() => resolveSubId(current, readSubFromUrl()));
+  const pendingSubRef = useRef<{ topicId: DocTopic; subId: string } | null>(null);
+  const didMountRef = useRef(false);
+
+  useEffect(() => {
+    const pending = pendingSubRef.current;
+    if (pending && pending.topicId === activeId) {
+      pendingSubRef.current = null;
+      const resolved = resolveSubId(current, pending.subId);
+      setSubId(resolved);
+      replaceSubQuery(resolved);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      didMountRef.current = true;
+      return;
+    }
+
+    const fromUrl = readSubFromUrl();
+    const resolved = resolveSubId(current, fromUrl);
+    setSubId(resolved);
+    if (fromUrl && fromUrl !== resolved) {
+      replaceSubQuery(resolved);
+    }
+    if (didMountRef.current) {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } else {
+      didMountRef.current = true;
+    }
+  }, [activeId, current]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setSubId(resolveSubId(current, readSubFromUrl()));
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [current]);
+
+  const activeSubdoc = current.subdocs.find((s) => s.id === subId) ?? current.subdocs[0];
+  const activeSubId = activeSubdoc?.id ?? "";
+
+  const selectSubdoc = (nextSubId: string) => {
+    const resolved = resolveSubId(current, nextSubId);
+    setSubId(resolved);
+    replaceSubQuery(resolved);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const hasQuery = query.trim().length > 0;
+
+  const filteredEntries = useMemo<FilteredEntry[]>(() => {
     const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    if (terms.length === 0) return TOPICS;
-    return TOPICS.filter((t) => {
-      const haystack = `${t.title} ${t.summary} ${t.keywords.join(" ")}`.toLowerCase();
-      return terms.every((term) => haystack.includes(term));
-    });
+    if (terms.length === 0) {
+      return TOPICS.map((t) => ({ topic: t, subdocs: t.subdocs }));
+    }
+
+    const results: FilteredEntry[] = [];
+    for (const t of TOPICS) {
+      const matchingSubdocs = t.subdocs.filter((s) =>
+        matchesTerms(`${t.title} ${s.title} ${s.summary} ${s.keywords.join(" ")}`, terms),
+      );
+      if (matchingSubdocs.length > 0) {
+        results.push({ topic: t, subdocs: matchingSubdocs });
+        continue;
+      }
+      if (matchesTerms(`${t.title} ${t.summary} ${t.keywords.join(" ")}`, terms)) {
+        results.push({ topic: t, subdocs: t.subdocs });
+      }
+    }
+    return results;
   }, [query]);
+
+  const flatSubdocs = useMemo(
+    () => TOPICS.flatMap((t) => t.subdocs.map((s) => ({ topic: t, subdoc: s }))),
+    [],
+  );
+  const flatIndex = flatSubdocs.findIndex((item) => item.topic.id === current.id && item.subdoc.id === activeSubId);
+  const prevEntry = flatIndex > 0 ? flatSubdocs[flatIndex - 1] : null;
+  const nextEntry = flatIndex >= 0 && flatIndex < flatSubdocs.length - 1 ? flatSubdocs[flatIndex + 1] : null;
 
   return (
     <div>
@@ -94,18 +190,23 @@ export function DocsPage({ topic }: { topic?: string }) {
         }
       />
 
-      {/* Mobile topic search + strip */}
+      {/* Mobile topic search + strips */}
       <div className="mb-4 space-y-2 lg:hidden">
         <DocsSearchInput value={query} onChange={setQuery} />
         <div className="flex gap-1.5 overflow-x-auto pb-1" role="navigation" aria-label="Documentation topics">
-          {filteredTopics.length > 0 ? (
-            filteredTopics.map((t) => {
+          {filteredEntries.length > 0 ? (
+            filteredEntries.map(({ topic: t, subdocs }) => {
               const on = t.id === activeId;
               return (
                 <Link
                   key={t.id}
                   to="/docs/$topic"
                   params={{ topic: t.id }}
+                  onClick={() => {
+                    if (hasQuery && subdocs[0]) {
+                      pendingSubRef.current = { topicId: t.id, subId: subdocs[0].id };
+                    }
+                  }}
                   className={cn(
                     "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[3px] border px-2.5 text-[13px] font-medium transition-colors [&_svg]:size-3.5",
                     on ? "border-accent bg-accent-soft text-accent" : "border-line bg-surface text-muted hover:text-fg",
@@ -125,31 +226,109 @@ export function DocsPage({ topic }: { topic?: string }) {
             </div>
           )}
         </div>
+
+        {current.subdocs.length > 1 ? (
+          <div className="flex gap-1.5 overflow-x-auto pb-1" role="navigation" aria-label="Topic sections">
+            {current.subdocs.map((s) => {
+              const subOn = s.id === activeSubId;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => selectSubdoc(s.id)}
+                  aria-current={subOn ? "page" : undefined}
+                  className={cn(
+                    "inline-flex h-7 shrink-0 items-center rounded-[3px] border px-2.5 text-[12px] font-medium transition-colors",
+                    subOn ? "border-accent bg-accent-soft text-accent" : "border-line bg-surface text-muted hover:text-fg",
+                  )}
+                >
+                  {s.title}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-[220px_minmax(0,1fr)]">
-        {/* Desktop topic sidebar */}
+      <div className="grid gap-6 lg:grid-cols-[240px_minmax(0,1fr)]">
+        {/* Desktop topic -> subdoc sidebar tree */}
         <nav aria-label="Documentation topics" className="hidden lg:block">
           <div className="sticky top-20 space-y-2 rounded-[3px] border border-line bg-surface p-2">
             <DocsSearchInput value={query} onChange={setQuery} />
             <div className="flex flex-col gap-0.5">
-              {filteredTopics.length > 0 ? (
-                filteredTopics.map((t) => {
+              {filteredEntries.length > 0 ? (
+                filteredEntries.map(({ topic: t, subdocs }) => {
                   const on = t.id === activeId;
+                  const showSubdocs = hasQuery ? subdocs.length > 0 : on && t.subdocs.length > 0;
+                  const hasMultipleSubdocs = t.subdocs.length > 1;
                   return (
-                    <Link
-                      key={t.id}
-                      to="/docs/$topic"
-                      params={{ topic: t.id }}
-                      aria-current={on ? "page" : undefined}
-                      className={cn(
-                        "flex h-8.5 items-center gap-2.5 rounded-r-[3px] rounded-l-none border-l-2 px-2.5 text-[13.5px] font-medium transition-colors [&_svg]:size-4",
-                        on ? "border-accent bg-raised/70 text-fg" : "border-transparent text-muted hover:bg-raised/50 hover:text-fg",
-                      )}
-                    >
-                      <span className={on ? "text-accent" : "text-muted"}>{t.icon}</span>
-                      <span className="truncate">{t.title}</span>
-                    </Link>
+                    <div key={t.id} className="space-y-0.5">
+                      <Link
+                        to="/docs/$topic"
+                        params={{ topic: t.id }}
+                        aria-current={on && !hasMultipleSubdocs ? "page" : undefined}
+                        onClick={(e) => {
+                          if (t.id === activeId) {
+                            e.preventDefault();
+                            const target = hasQuery && subdocs[0] ? subdocs[0].id : t.subdocs[0]?.id;
+                            if (target) selectSubdoc(target);
+                          } else if (hasQuery && subdocs[0]) {
+                            pendingSubRef.current = { topicId: t.id, subId: subdocs[0].id };
+                          }
+                        }}
+                        className={cn(
+                          "flex h-8.5 items-center gap-2 rounded-r-[3px] rounded-l-none border-l-2 px-2.5 text-[13.5px] font-medium transition-colors [&_svg]:size-4",
+                          on ? "border-accent bg-raised/70 text-fg" : "border-transparent text-muted hover:bg-raised/50 hover:text-fg",
+                        )}
+                      >
+                        <span className={on ? "text-accent" : "text-muted"}>{t.icon}</span>
+                        <span className="min-w-0 flex-1 truncate">{t.title}</span>
+                        {hasMultipleSubdocs ? (
+                          <span className="shrink-0 text-faint [&_svg]:size-3.5">
+                            {showSubdocs ? <ChevronDown /> : <ChevronRight />}
+                          </span>
+                        ) : null}
+                      </Link>
+
+                      {showSubdocs ? (
+                        <div className="ml-3 flex flex-col gap-0.5 border-l border-line pl-2">
+                          {subdocs.map((s) => {
+                            const subOn = on && s.id === activeSubId;
+                            if (on) {
+                              return (
+                                <button
+                                  key={s.id}
+                                  type="button"
+                                  onClick={() => selectSubdoc(s.id)}
+                                  aria-current={subOn ? "page" : undefined}
+                                  className={cn(
+                                    "flex min-h-7 w-full items-center rounded-r-[3px] rounded-l-none border-l-2 px-2 py-1 text-left text-[12.5px] transition-colors",
+                                    subOn
+                                      ? "border-accent bg-raised/70 font-medium text-fg"
+                                      : "border-transparent text-muted hover:bg-raised/50 hover:text-fg",
+                                  )}
+                                >
+                                  <span className="truncate">{s.title}</span>
+                                </button>
+                              );
+                            }
+                            return (
+                              <Link
+                                key={s.id}
+                                to="/docs/$topic"
+                                params={{ topic: t.id }}
+                                onClick={() => {
+                                  pendingSubRef.current = { topicId: t.id, subId: s.id };
+                                }}
+                                className="flex min-h-7 items-center rounded-r-[3px] rounded-l-none border-l-2 border-transparent px-2 py-1 text-[12.5px] text-muted transition-colors hover:bg-raised/50 hover:text-fg"
+                              >
+                                <span className="truncate">{s.title}</span>
+                              </Link>
+                            );
+                          })}
+                        </div>
+                      ) : null}
+                    </div>
                   );
                 })
               ) : (
@@ -173,31 +352,77 @@ export function DocsPage({ topic }: { topic?: string }) {
           ) : null}
 
           <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line pb-3">
-            <div>
-              <h2 className="text-lg font-semibold tracking-[-0.02em]">{current.title}</h2>
-              <p className="mt-0.5 text-[13px] text-muted">{current.summary}</p>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-muted">
+                <span>{current.title}</span>
+                {activeSubdoc ? (
+                  <>
+                    <span className="text-faint">›</span>
+                    <span className="text-fg">{activeSubdoc.title}</span>
+                  </>
+                ) : null}
+              </div>
+              <h2 className="mt-0.5 text-lg font-semibold tracking-[-0.02em]">{activeSubdoc?.title ?? current.title}</h2>
+              <p className="mt-0.5 text-[13px] text-muted">{activeSubdoc?.summary ?? current.summary}</p>
             </div>
             <Badge tone="neutral" className="font-mono">
               /docs/{current.id}
+              {activeSubId ? `?sub=${activeSubId}` : ""}
             </Badge>
           </div>
 
-          <div className="space-y-4">{current.render()}</div>
+          <div className="space-y-4">{activeSubdoc ? activeSubdoc.render() : null}</div>
 
           <div className="flex items-center justify-between gap-3 border-t border-line pt-4">
-            {prev ? (
-              <Link to="/docs/$topic" params={{ topic: prev.id }} className={buttonClass("ghost", "sm")}>
-                <ArrowLeft />
-                {prev.title}
-              </Link>
+            {prevEntry ? (
+              prevEntry.topic.id === current.id ? (
+                <button
+                  type="button"
+                  onClick={() => selectSubdoc(prevEntry.subdoc.id)}
+                  className={buttonClass("ghost", "sm")}
+                >
+                  <ArrowLeft />
+                  {prevEntry.subdoc.title}
+                </button>
+              ) : (
+                <Link
+                  to="/docs/$topic"
+                  params={{ topic: prevEntry.topic.id }}
+                  onClick={() => {
+                    pendingSubRef.current = { topicId: prevEntry.topic.id, subId: prevEntry.subdoc.id };
+                  }}
+                  className={buttonClass("ghost", "sm")}
+                >
+                  <ArrowLeft />
+                  {prevEntry.topic.title}: {prevEntry.subdoc.title}
+                </Link>
+              )
             ) : (
               <span />
             )}
-            {next ? (
-              <Link to="/docs/$topic" params={{ topic: next.id }} className={buttonClass("ghost", "sm")}>
-                {next.title}
-                <ArrowRight />
-              </Link>
+            {nextEntry ? (
+              nextEntry.topic.id === current.id ? (
+                <button
+                  type="button"
+                  onClick={() => selectSubdoc(nextEntry.subdoc.id)}
+                  className={buttonClass("ghost", "sm")}
+                >
+                  {nextEntry.subdoc.title}
+                  <ArrowRight />
+                </button>
+              ) : (
+                <Link
+                  to="/docs/$topic"
+                  params={{ topic: nextEntry.topic.id }}
+                  onClick={() => {
+                    pendingSubRef.current = { topicId: nextEntry.topic.id, subId: nextEntry.subdoc.id };
+                  }}
+                  className={buttonClass("ghost", "sm")}
+                >
+                  {nextEntry.topic.title}: {nextEntry.subdoc.title}
+                  <ArrowRight />
+                </Link>
+              )
             ) : null}
           </div>
         </div>

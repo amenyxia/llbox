@@ -12,9 +12,13 @@ import (
 	"github.com/amenyxia/llbox/internal/problem"
 )
 
-// familyKey is an llbox extension written by ExportINI only when a model's
-// family differs from the ID-derived default, so exports round-trip.
-const familyKey = "llbox-family"
+// familyKey and tagsKey are llbox extensions written by ExportINI so exports
+// round-trip: familyKey only when a model's family differs from the ID-derived
+// default, and tagsKey only when a model has tags.
+const (
+	familyKey = "llbox-family"
+	tagsKey   = "llbox-tags"
+)
 
 // ImportResult summarises an INI import.
 type ImportResult struct {
@@ -119,11 +123,28 @@ func settings(sec *iniSection, cat Canonicalizer, warns *[]string) map[string]st
 }
 
 type importedModel struct {
-	id     string
-	family string
-	files  map[string]string // role -> path
-	extra  []File            // shards and other files resolved from hf-repo
-	params map[string]string
+	id      string
+	family  string
+	tags    []string
+	hasTags bool
+	files   map[string]string // role -> path
+	extra   []File            // shards and other files resolved from hf-repo
+	params  map[string]string
+}
+
+func parseTags(raw string) []string {
+	parts := strings.Split(raw, ",")
+	seen := make(map[string]bool, len(parts))
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		t := strings.TrimSpace(p)
+		if t == "" || seen[t] {
+			continue
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
+	return out
 }
 
 // ImportINI reads a models.ini into installID's layers and models. [*] is the
@@ -267,6 +288,9 @@ func (s *Store) ImportINI(ctx context.Context, installID string, data []byte, ca
 					im.files[RoleDraft] = paths.portable("["+sec.name+"]", k, v, &warns)
 				case k == familyKey:
 					im.family = v
+				case k == tagsKey:
+					im.tags = parseTags(v)
+					im.hasTags = true
 				case strings.HasPrefix(k, "cost."):
 					warns = append(warns, fmt.Sprintf("[%s]: skipped legacy pricing key %q (configure pricing under Settings → Pricing)", sec.name, k))
 				default:
@@ -339,6 +363,9 @@ func (s *Store) ImportINI(ctx context.Context, installID string, data []byte, ca
 				} else {
 					existing.Family = DefaultFamily(im.id)
 				}
+				if im.hasTags {
+					existing.Tags = im.tags
+				}
 				if err := existing.normalize(); err != nil {
 					return fmt.Errorf("[%s]: %w", im.id, err)
 				}
@@ -347,7 +374,7 @@ func (s *Store) ImportINI(ctx context.Context, installID string, data []byte, ca
 				}
 				res.Updated = append(res.Updated, im.id)
 			case err == ErrNotFound:
-				m := Model{ID: im.id, InstallID: installID, Family: im.family, Files: files, Params: im.params}
+				m := Model{ID: im.id, InstallID: installID, Family: im.family, Tags: im.tags, Files: files, Params: im.params}
 				if err := m.normalize(); err != nil {
 					return fmt.Errorf("[%s]: %w", im.id, err)
 				}
@@ -479,6 +506,9 @@ func (s *Store) ExportINI(ctx context.Context, installID string, paths *Paths) (
 		}
 		if m.Family != DefaultFamily(m.ID) {
 			fmt.Fprintf(&b, "%s = %s\n", familyKey, m.Family)
+		}
+		if len(m.Tags) > 0 {
+			fmt.Fprintf(&b, "%s = %s\n", tagsKey, strings.Join(m.Tags, ", "))
 		}
 		writeParams(&b, paths.absoluteParams(m.Params))
 	}
