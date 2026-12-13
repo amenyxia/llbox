@@ -167,11 +167,43 @@ func buildConfig(goos string, scope paths.Scope, exe, dataDir, runAs string) *se
 		}
 	default:
 		opt["Restart"] = "on-failure"
-		if scope == paths.System {
+		wantedBy := "multi-user.target"
+		if scope == paths.User {
+			wantedBy = "default.target"
+		} else {
 			cfg.UserName = runAs
 		}
+		// kardianos/service hardcodes WantedBy=multi-user.target (which doesn't
+		// exist on systemd --user instances, preventing auto-start on boot) and
+		// RestartSec=120. Provide a clean unit template with RestartSec=5 and
+		// the right target for the scope.
+		opt["SystemdScript"] = systemdUnitTemplate(wantedBy)
 	}
 	return cfg
+}
+
+func systemdUnitTemplate(wantedBy string) string {
+	return `[Unit]
+Description={{.Description}}
+ConditionFileIsExecutable={{.Path|cmdEscape}}
+{{range $i, $dep := .Dependencies}}
+{{$dep}} {{end}}
+StartLimitIntervalSec=60
+StartLimitBurst=10
+
+[Service]
+ExecStart={{.Path|cmdEscape}}{{range .Arguments}} {{.|cmd}}{{end}}
+{{if .ChRoot}}RootDirectory={{.ChRoot|cmd}}
+{{end}}{{if .WorkingDirectory}}WorkingDirectory={{.WorkingDirectory|cmdEscape}}
+{{end}}{{if .UserName}}User={{.UserName}}
+{{end}}{{if .ReloadSignal}}ExecReload=/bin/kill -{{.ReloadSignal}} "$MAINPID"
+{{end}}{{if .PIDFile}}PIDFile={{.PIDFile|cmd}}
+{{end}}{{if .Restart}}Restart={{.Restart}}
+{{end}}RestartSec=5
+EnvironmentFile=-/etc/sysconfig/{{.Name}}
+
+[Install]
+WantedBy=` + wantedBy + "\n"
 }
 
 // installed reports whether the service exists. Unknown states are errors

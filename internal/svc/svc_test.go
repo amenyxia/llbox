@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/kardianos/service"
@@ -75,6 +76,19 @@ func TestBuildConfig(t *testing.T) {
 			for k, v := range tc.opts {
 				if c.Option[k] != v {
 					t.Errorf("option %s=%v want %v", k, c.Option[k], v)
+				}
+			}
+			if tc.goos == "linux" {
+				script, _ := c.Option["SystemdScript"].(string)
+				wantTarget := "WantedBy=multi-user.target"
+				if tc.scope == paths.User {
+					wantTarget = "WantedBy=default.target"
+				}
+				if !strings.Contains(script, wantTarget) {
+					t.Errorf("SystemdScript missing %q:\n%s", wantTarget, script)
+				}
+				if !strings.Contains(script, "RestartSec=5") {
+					t.Errorf("SystemdScript missing RestartSec=5:\n%s", script)
 				}
 			}
 		})
