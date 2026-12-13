@@ -1,0 +1,1 @@
+import{st as e}from"./index-DWj7aKfV.js";function t(t,n,r){let[i,a]=e(`tab.${t}`,n);return[r.includes(i)?i:n,a]}export{t};

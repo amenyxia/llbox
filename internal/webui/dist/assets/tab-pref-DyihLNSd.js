@@ -1,1 +1,0 @@
-import{ct as e}from"./index-BuFagxP8.js";function t(t,n,r){let[i,a]=e(`tab.${t}`,n);return[r.includes(i)?i:n,a]}export{t};

@@ -24,7 +24,6 @@ import { Kbd, Progress, Spinner } from "@/components/ui/misc";
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { Tooltip } from "@/components/ui/tooltip";
 import { ComputerSwitcher } from "@/components/computer-switcher";
-import { ManagingBanner, SharedNote } from "@/components/remote";
 import { CommandPalette, useCommandPalette } from "./palette";
 import { usePrefsAndResume } from "./resume";
 import { KeyboardShortcuts } from "@/app/shortcuts";
@@ -388,9 +387,6 @@ function AccountMenu() {
   );
 }
 
-/** Pages that always show this computer's shared data, whichever one is selected. */
-const SHARED_PAGES = ["/network", "/access"];
-
 /** Picks the computer being managed (`?on=`) and rebuilds the screen when it changes. */
 export function Shell() {
   const on = useSearch({ strict: false }).on ?? "";
@@ -423,7 +419,6 @@ function ShellFrame({ node }: { node: string }) {
   const [drawer, setDrawer] = useState(false);
   const path = useRouterState({ select: (s) => s.location.pathname });
   useEffect(() => setDrawer(false), [path]);
-  const isSharedPage = SHARED_PAGES.some((p) => path === p || path.startsWith(p + "/"));
 
   return (
     <div className="flex min-h-dvh">
@@ -497,7 +492,6 @@ function ShellFrame({ node }: { node: string }) {
           </div>
         </header>
         <main id="main" tabIndex={-1} className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 outline-none sm:px-6 lg:py-7">
-          {isSharedPage ? <SharedNote /> : <ManagingBanner />}
           <Outlet />
         </main>
       </div>
