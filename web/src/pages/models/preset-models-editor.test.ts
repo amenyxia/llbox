@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { parseIniDocument, serializeIniDocument, type IniDocument } from "./preset-models-editor";
+import {
+  parseIniDocument,
+  parseSectionEntries,
+  serializeIniDocument,
+  serializeSectionEntries,
+  type IniDocument,
+} from "./preset-models-editor";
 
 describe("parseIniDocument", () => {
   it("parses preamble, global [*], family/tag layers, and model sections", () => {
@@ -185,5 +191,88 @@ describe("serializeIniDocument", () => {
     const reserialized = serializeIniDocument(parsed);
     expect(reserialized).toBe(canonical);
     expect(parseIniDocument(reserialized)).toEqual(parsed);
+  });
+});
+
+describe("parseSectionEntries", () => {
+  it("parses key = value lines, ignoring blank lines and #/; comments", () => {
+    const raw = [
+      "",
+      "# Section comment",
+      "; Semicolon comment",
+      "  ctx-size = 8192  ",
+      "flash-attn = true",
+      "invalid-line-without-equals",
+      "= missing-key",
+      "",
+    ].join("\n");
+
+    expect(parseSectionEntries(raw)).toEqual([
+      { key: "ctx-size", value: "8192" },
+      { key: "flash-attn", value: "true" },
+    ]);
+  });
+
+  it("splits only on the first '=' so values containing '=' stay intact", () => {
+    const raw = [
+      "override-tensor = blk\\.0\\.ffn=CPU,blk\\.1\\.ffn=CPU",
+      'chat-template-kwargs = {"expr": "a=b=c"}',
+      "empty-val =",
+    ].join("\n");
+
+    expect(parseSectionEntries(raw)).toEqual([
+      { key: "override-tensor", value: "blk\\.0\\.ffn=CPU,blk\\.1\\.ffn=CPU" },
+      { key: "chat-template-kwargs", value: '{"expr": "a=b=c"}' },
+      { key: "empty-val", value: "" },
+    ]);
+  });
+
+  it("ignores an optional leading [section] header line if pasted", () => {
+    const raw = [
+      "# Pasted section",
+      "[Qwen-27B]",
+      "model = /models/qwen.gguf",
+      "n-gpu-layers = 99",
+    ].join("\n");
+
+    expect(parseSectionEntries(raw)).toEqual([
+      { key: "model", value: "/models/qwen.gguf" },
+      { key: "n-gpu-layers", value: "99" },
+    ]);
+  });
+
+  it("handles empty input and CRLF line endings", () => {
+    expect(parseSectionEntries("")).toEqual([]);
+    expect(parseSectionEntries("\n\n[OnlyHeader]\n")).toEqual([]);
+    expect(parseSectionEntries("a = 1\r\nb = 2\r\n")).toEqual([
+      { key: "a", value: "1" },
+      { key: "b", value: "2" },
+    ]);
+  });
+});
+
+describe("serializeSectionEntries", () => {
+  it("formats non-empty-key entries as key = value joined by newline", () => {
+    expect(
+      serializeSectionEntries([
+        { key: "  ", value: "ignored" },
+        { key: " ctx-size ", value: " 8192 " },
+        { key: "override-tensor", value: "a=b,c=d" },
+      ]),
+    ).toBe("ctx-size = 8192\noverride-tensor = a=b,c=d");
+    expect(serializeSectionEntries([])).toBe("");
+  });
+
+  it("round-trips with parseSectionEntries", () => {
+    const canonical = [
+      "model = /models/qwen.gguf",
+      "ctx-size = 16384",
+      'chat-template-kwargs = {"a": "x=y"}',
+    ].join("\n");
+
+    const parsed = parseSectionEntries(canonical);
+    const reserialized = serializeSectionEntries(parsed);
+    expect(reserialized).toBe(canonical);
+    expect(parseSectionEntries(reserialized)).toEqual(parsed);
   });
 });

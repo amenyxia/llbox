@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  ArrowLeft,
   ArrowLeftRight,
   Boxes,
   ChevronDown,
@@ -12,6 +13,7 @@ import {
   Search,
   SlidersHorizontal,
   Trash2,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
@@ -44,6 +46,58 @@ function trimTrailingBlankLines(lines: string[]): string[] {
   return lines.slice(0, end);
 }
 
+function parseSectionHeaderName(trimmed: string): string | null {
+  if (!trimmed.startsWith("[")) return null;
+  const end = trimmed.indexOf("]");
+  if (end <= 1) return null;
+  const name = trimmed.slice(1, end).trim();
+  return name || null;
+}
+
+function parseEntryLine(trimmed: string): IniEntry | null {
+  if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) return null;
+  const eq = trimmed.indexOf("=");
+  if (eq <= 0) return null;
+  const key = trimmed.slice(0, eq).trim();
+  if (!key) return null;
+  return { key, value: trimmed.slice(eq + 1).trim() };
+}
+
+/** Parse raw `key = value` lines for a single section, ignoring comments, blank lines, and an optional leading `[section]` header. */
+export function parseSectionEntries(text: string): IniEntry[] {
+  const entries: IniEntry[] = [];
+  let sawLeadingHeader = false;
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) {
+      continue;
+    }
+    if (!sawLeadingHeader && entries.length === 0) {
+      const end = trimmed.indexOf("]");
+      if (trimmed.startsWith("[") && end > 1 && trimmed.slice(end + 1).trim() === "" && trimmed.slice(1, end).trim()) {
+        sawLeadingHeader = true;
+        continue;
+      }
+    }
+    const entry = parseEntryLine(trimmed);
+    if (entry) entries.push(entry);
+  }
+
+  return entries;
+}
+
+/** Serialize section entries as normalized `key = value` lines joined by `\n`. */
+export function serializeSectionEntries(entries: IniEntry[]): string {
+  const lines: string[] = [];
+  for (const entry of entries) {
+    const key = entry.key.trim();
+    if (!key) continue;
+    lines.push(`${key} = ${entry.value.trim()}`);
+  }
+  return lines.join("\n");
+}
+
 /** Parse a models.ini string into preamble lines and typed sections. */
 export function parseIniDocument(text: string): IniDocument {
   const preamble: string[] = [];
@@ -52,20 +106,15 @@ export function parseIniDocument(text: string): IniDocument {
 
   for (const rawLine of text.split(/\r?\n/)) {
     const trimmed = rawLine.trim();
-    if (trimmed.startsWith("[")) {
-      const end = trimmed.indexOf("]");
-      if (end > 1) {
-        const name = trimmed.slice(1, end).trim();
-        if (name) {
-          current = {
-            name,
-            kind: classifySectionKind(name),
-            entries: [],
-          };
-          sections.push(current);
-          continue;
-        }
-      }
+    const sectionName = parseSectionHeaderName(trimmed);
+    if (sectionName) {
+      current = {
+        name: sectionName,
+        kind: classifySectionKind(sectionName),
+        entries: [],
+      };
+      sections.push(current);
+      continue;
     }
 
     if (!current) {
@@ -73,16 +122,10 @@ export function parseIniDocument(text: string): IniDocument {
       continue;
     }
 
-    if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) {
-      continue;
+    const entry = parseEntryLine(trimmed);
+    if (entry) {
+      current.entries.push(entry);
     }
-
-    const eq = trimmed.indexOf("=");
-    if (eq <= 0) continue;
-    const key = trimmed.slice(0, eq).trim();
-    if (!key) continue;
-    const value = trimmed.slice(eq + 1).trim();
-    current.entries.push({ key, value });
   }
 
   return {
@@ -102,13 +145,8 @@ export function serializeIniDocument(doc: IniDocument): string {
   for (const section of doc.sections) {
     const name = section.name.trim();
     if (!name) continue;
-    const lines = [`[${name}]`];
-    for (const entry of section.entries) {
-      const key = entry.key.trim();
-      if (!key) continue;
-      lines.push(`${key} = ${entry.value.trim()}`);
-    }
-    blocks.push(lines.join("\n"));
+    const body = serializeSectionEntries(section.entries);
+    blocks.push(body ? `[${name}]\n${body}` : `[${name}]`);
   }
 
   if (blocks.length === 0) return "";
@@ -127,81 +165,149 @@ type IndexedSection = {
   index: number;
 };
 
-function SectionRow({
+function SectionListRow({
   section,
-  expanded,
   canEdit,
-  onToggle,
+  onSelect,
   onDeleteSection,
-  onUpdateEntry,
-  onDeleteEntry,
-  onAddEntry,
 }: {
   section: IniSection;
-  expanded: boolean;
   canEdit: boolean;
-  onToggle: () => void;
+  onSelect: () => void;
   onDeleteSection: () => void;
-  onUpdateEntry: (entryIndex: number, patch: Partial<IniEntry>) => void;
-  onDeleteEntry: (entryIndex: number) => void;
-  onAddEntry: () => void;
 }) {
   const basename = section.kind === "model" ? modelFileBasename(section.entries) : null;
   const count = section.entries.length;
 
   return (
-    <div className="border-t border-line first:border-t-0">
-      <div
-        role="button"
-        tabIndex={0}
-        aria-expanded={expanded}
-        onClick={onToggle}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            onToggle();
-          }
-        }}
-        className={cn(
-          "flex w-full cursor-pointer items-center gap-2.5 px-4 py-2.5 text-left transition-colors select-none",
-          "hover:bg-raised/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30",
-        )}
-      >
-        <span className="shrink-0 text-muted">
-          {expanded ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
-        </span>
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
-          <span className="truncate font-mono text-[13px] font-medium text-fg">{section.name}</span>
-          {section.kind === "global" ? <Badge tone="accent">global</Badge> : null}
-          {section.kind === "layer" ? <Badge tone="neutral">layer</Badge> : null}
-          {basename ? (
-            <span className="truncate font-mono text-xs text-muted" title={basename}>
-              {basename}
-            </span>
-          ) : null}
-        </div>
-        <Badge tone="neutral" className="tabular">
-          {count} {count === 1 ? "param" : "params"}
-        </Badge>
-        {canEdit ? (
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label={`Delete section ${section.name}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onDeleteSection();
-            }}
-          >
-            <Trash2 />
-          </Button>
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={onSelect}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onSelect();
+        }
+      }}
+      className={cn(
+        "flex w-full cursor-pointer items-center gap-2.5 border-t border-line px-4 py-2.5 text-left transition-colors select-none first:border-t-0",
+        "hover:bg-raised/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30",
+      )}
+    >
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
+        <span className="truncate font-mono text-[13px] font-medium text-fg">{section.name}</span>
+        {section.kind === "global" ? <Badge tone="accent">global</Badge> : null}
+        {section.kind === "layer" ? <Badge tone="neutral">layer</Badge> : null}
+        {basename ? (
+          <span className="truncate font-mono text-xs text-muted" title={basename}>
+            {basename}
+          </span>
         ) : null}
       </div>
+      <Badge tone="neutral" className="tabular">
+        {count} {count === 1 ? "param" : "params"}
+      </Badge>
+      {canEdit ? (
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          aria-label={`Delete section ${section.name}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onDeleteSection();
+          }}
+        >
+          <Trash2 />
+        </Button>
+      ) : null}
+      <ChevronRight className="size-4 shrink-0 text-muted" />
+    </div>
+  );
+}
 
-      {expanded ? (
-        <div className="border-t border-line bg-raised/20 px-4 py-3">
+function SectionDetailView({
+  section,
+  sectionFilter,
+  canEdit,
+  rawText,
+  onBack,
+  onDeleteSection,
+  onUpdateEntry,
+  onDeleteEntry,
+  onAddEntry,
+  onRawChange,
+  onRawFocus,
+  onRawBlur,
+}: {
+  section: IniSection;
+  sectionFilter: SectionFilter;
+  canEdit: boolean;
+  rawText: string;
+  onBack: () => void;
+  onDeleteSection: () => void;
+  onUpdateEntry: (entryIndex: number, patch: Partial<IniEntry>) => void;
+  onDeleteEntry: (entryIndex: number) => void;
+  onAddEntry: () => void;
+  onRawChange: (nextRaw: string) => void;
+  onRawFocus: () => void;
+  onRawBlur: () => void;
+}) {
+  const basename = section.kind === "model" ? modelFileBasename(section.entries) : null;
+  const count = section.entries.length;
+  const backLabel =
+    sectionFilter === "layers"
+      ? "Back to layers"
+      : sectionFilter === "models"
+        ? "Back to models"
+        : "Back to sections";
+
+  return (
+    <div className="space-y-4">
+      <Card variant="panel" className="px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <Button size="sm" variant="ghost" onClick={onBack}>
+              <ArrowLeft /> {backLabel}
+            </Button>
+            <span className="h-4 w-px bg-line" aria-hidden="true" />
+            <span className="truncate font-mono text-[13px] font-semibold text-fg">[{section.name}]</span>
+            {section.kind === "global" ? <Badge tone="accent">global</Badge> : null}
+            {section.kind === "layer" ? <Badge tone="neutral">layer</Badge> : null}
+            {basename ? (
+              <span className="truncate font-mono text-xs text-muted" title={basename}>
+                {basename}
+              </span>
+            ) : null}
+            <Badge tone="neutral" className="tabular">
+              {count} {count === 1 ? "param" : "params"}
+            </Badge>
+          </div>
+
+          {canEdit ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="text-bad hover:bg-bad-soft hover:text-bad"
+              onClick={onDeleteSection}
+            >
+              <Trash2 /> Delete section
+            </Button>
+          ) : null}
+        </div>
+      </Card>
+
+      <Card variant="panel" className="overflow-hidden">
+        <div className="flex items-center justify-between gap-2 border-b border-line bg-raised/35 px-4 py-2.5">
+          <span className="text-[13px] font-semibold">Parameters</span>
+        </div>
+
+        <div className="px-4 py-3">
           {section.entries.length === 0 ? (
-            <p className="text-xs text-muted">No parameters in this section yet.</p>
+            <p className="text-xs text-muted">
+              No parameters in this section yet.
+              {canEdit ? " Add a parameter below or edit the raw .ini block." : ""}
+            </p>
           ) : (
             <div className="space-y-2">
               {section.entries.map((entry, entryIdx) => (
@@ -246,7 +352,35 @@ function SectionRow({
             </div>
           ) : null}
         </div>
-      ) : null}
+      </Card>
+
+      <Card variant="panel" className="overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-raised/35 px-4 py-2.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="text-[13px] font-semibold">Raw parameters</span>
+            <code className="rounded-[2px] border border-line bg-surface px-1.5 py-0.5 font-mono text-xs text-fg">
+              [{section.name}]
+            </code>
+          </div>
+          <span className="text-xs text-muted">
+            Edit key = value lines for this section only — stays synced with the fields above.
+          </span>
+        </div>
+
+        <div className="p-4">
+          <textarea
+            aria-label={`Raw parameters for ${section.name}`}
+            value={rawText}
+            disabled={!canEdit}
+            spellCheck={false}
+            onFocus={onRawFocus}
+            onBlur={onRawBlur}
+            onChange={(e) => onRawChange(e.target.value)}
+            placeholder={"ctx-size = 8192\nn-gpu-layers = 99"}
+            className="min-h-36 w-full resize-y rounded-[3px] border border-line bg-surface px-3 py-2 font-mono text-xs leading-relaxed text-fg focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+          />
+        </div>
+      </Card>
     </div>
   );
 }
@@ -388,12 +522,13 @@ export function PresetModelsEditor({
   const [dirty, setDirty] = useState(false);
   const [search, setSearch] = useState("");
   const [defaultsOpen, setDefaultsOpen] = useState(true);
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const [selectedSectionName, setSelectedSectionName] = useState<string | null>(null);
+  const [rawText, setRawText] = useState("");
   const [addingSection, setAddingSection] = useState(false);
   const lastPresetRef = useRef(presetName);
   const lastFilterRef = useRef(sectionFilter);
   const lastAddSeqRef = useRef(0);
+  const rawFocusedRef = useRef(false);
 
   useEffect(() => {
     if (addRequestSeq > 0 && addRequestSeq !== lastAddSeqRef.current) {
@@ -409,18 +544,32 @@ export function PresetModelsEditor({
       setDoc({ preamble: [], sections: [] });
       setDirty(false);
       setSearch("");
-      setExpanded(new Set());
-      setCollapsed(new Set());
+      setSelectedSectionName(null);
+      setRawText("");
+      rawFocusedRef.current = false;
     }
     if (lastFilterRef.current !== sectionFilter) {
       lastFilterRef.current = sectionFilter;
       setSearch("");
+      setSelectedSectionName(null);
+      setRawText("");
+      rawFocusedRef.current = false;
     }
     if (iniQuery.data !== undefined && (switchedPreset || !dirty)) {
-      setDoc(parseIniDocument(iniQuery.data.text ?? ""));
+      const nextDoc = parseIniDocument(iniQuery.data.text ?? "");
+      setDoc(nextDoc);
       setDirty(false);
+      if (!switchedPreset && selectedSectionName !== null) {
+        const nextSec = nextDoc.sections.find((s) => s.name === selectedSectionName);
+        if (!nextSec) {
+          setSelectedSectionName(null);
+          setRawText("");
+        } else if (!rawFocusedRef.current) {
+          setRawText(serializeSectionEntries(nextSec.entries));
+        }
+      }
     }
-  }, [presetName, sectionFilter, iniQuery.data, iniQuery.dataUpdatedAt, dirty]);
+  }, [presetName, sectionFilter, iniQuery.data, iniQuery.dataUpdatedAt, dirty, selectedSectionName]);
 
   const save = useMutation({
     mutationFn: () => api.put(`/library/ini/${seg(presetName)}`, { text: serializeIniDocument(doc) }),
@@ -437,65 +586,58 @@ export function PresetModelsEditor({
     setDirty(true);
   };
 
-  const isSectionExpanded = (name: string) =>
-    sectionFilter === "layers" ? !collapsed.has(name) : expanded.has(name);
+  const selectedSectionIndex = useMemo(
+    () => (selectedSectionName === null ? -1 : doc.sections.findIndex((s) => s.name === selectedSectionName)),
+    [doc.sections, selectedSectionName],
+  );
+  const selectedSection = selectedSectionIndex >= 0 ? doc.sections[selectedSectionIndex] : null;
 
-  const toggleSection = (name: string) => {
-    if (sectionFilter === "layers") {
-      setCollapsed((prev) => {
-        const next = new Set(prev);
-        if (next.has(name)) next.delete(name);
-        else next.add(name);
-        return next;
-      });
-      return;
-    }
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      if (next.has(name)) next.delete(name);
-      else next.add(name);
-      return next;
-    });
+  const selectSection = (section: IniSection) => {
+    rawFocusedRef.current = false;
+    setSelectedSectionName(section.name);
+    setRawText(serializeSectionEntries(section.entries));
   };
 
-  const updateEntry = (sectionIndex: number, entryIndex: number, patch: Partial<IniEntry>) => {
+  const clearSelection = () => {
+    rawFocusedRef.current = false;
+    setSelectedSectionName(null);
+    setRawText("");
+  };
+
+  const updateSelectedEntries = (transform: (entries: IniEntry[]) => IniEntry[]) => {
+    if (selectedSectionIndex < 0 || !selectedSection) return;
+    const nextEntries = transform(selectedSection.entries);
     mutateDoc((prev) => ({
       ...prev,
       sections: prev.sections.map((sec, sIdx) =>
-        sIdx === sectionIndex
-          ? {
-              ...sec,
-              entries: sec.entries.map((entry, eIdx) => (eIdx === entryIndex ? { ...entry, ...patch } : entry)),
-            }
-          : sec,
+        sIdx === selectedSectionIndex ? { ...sec, entries: nextEntries } : sec,
       ),
     }));
+    setRawText(serializeSectionEntries(nextEntries));
   };
 
-  const deleteEntry = (sectionIndex: number, entryIndex: number) => {
+  const updateEntry = (entryIndex: number, patch: Partial<IniEntry>) => {
+    updateSelectedEntries((entries) =>
+      entries.map((entry, eIdx) => (eIdx === entryIndex ? { ...entry, ...patch } : entry)),
+    );
+  };
+
+  const deleteEntry = (entryIndex: number) => {
+    updateSelectedEntries((entries) => entries.filter((_, eIdx) => eIdx !== entryIndex));
+  };
+
+  const addEntry = () => {
+    updateSelectedEntries((entries) => [...entries, { key: "", value: "" }]);
+  };
+
+  const handleRawChange = (nextRaw: string) => {
+    setRawText(nextRaw);
+    if (selectedSectionIndex < 0) return;
+    const nextEntries = parseSectionEntries(nextRaw);
     mutateDoc((prev) => ({
       ...prev,
       sections: prev.sections.map((sec, sIdx) =>
-        sIdx === sectionIndex
-          ? {
-              ...sec,
-              entries: sec.entries.filter((_, eIdx) => eIdx !== entryIndex),
-            }
-          : sec,
-      ),
-    }));
-  };
-
-  const addEntry = (sectionIndex: number) => {
-    mutateDoc((prev) => ({
-      ...prev,
-      sections: prev.sections.map((sec, sIdx) =>
-        sIdx === sectionIndex
-          ? {
-              ...sec,
-              entries: [...sec.entries, { key: "", value: "" }],
-            }
-          : sec,
+        sIdx === selectedSectionIndex ? { ...sec, entries: nextEntries } : sec,
       ),
     }));
   };
@@ -505,18 +647,9 @@ export function PresetModelsEditor({
       ...prev,
       sections: prev.sections.filter((_, sIdx) => sIdx !== sectionIndex),
     }));
-    setExpanded((prev) => {
-      if (!prev.has(name)) return prev;
-      const next = new Set(prev);
-      next.delete(name);
-      return next;
-    });
-    setCollapsed((prev) => {
-      if (!prev.has(name)) return prev;
-      const next = new Set(prev);
-      next.delete(name);
-      return next;
-    });
+    if (selectedSectionName === name) {
+      clearSelection();
+    }
   };
 
   const addSection = (name: string) => {
@@ -528,22 +661,25 @@ export function PresetModelsEditor({
     if (kind === "global" || kind === "layer") {
       setDefaultsOpen(true);
     }
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      next.add(name);
-      return next;
-    });
-    setCollapsed((prev) => {
-      if (!prev.has(name)) return prev;
-      const next = new Set(prev);
-      next.delete(name);
-      return next;
-    });
+    rawFocusedRef.current = false;
+    setSelectedSectionName(name);
+    setRawText("");
   };
 
   const discard = () => {
-    setDoc(parseIniDocument(iniQuery.data?.text ?? ""));
+    const nextDoc = parseIniDocument(iniQuery.data?.text ?? "");
+    setDoc(nextDoc);
     setDirty(false);
+    rawFocusedRef.current = false;
+    if (selectedSectionName !== null) {
+      const nextSec = nextDoc.sections.find((s) => s.name === selectedSectionName);
+      if (!nextSec) {
+        setSelectedSectionName(null);
+        setRawText("");
+      } else {
+        setRawText(serializeSectionEntries(nextSec.entries));
+      }
+    }
   };
 
   const { defaultSections, modelSections } = useMemo(() => {
@@ -580,11 +716,17 @@ export function PresetModelsEditor({
   const addButtonLabel = ADD_SECTION_COPY[sectionFilter].submitLabel;
   const searchPlaceholder = sectionFilter === "layers" ? "Filter layers…" : "Filter model sections…";
   const searchAriaLabel = sectionFilter === "layers" ? "Filter layers" : "Filter model sections";
+  const inDetailView = selectedSection !== null && !iniQuery.isLoading && !iniQuery.isError;
 
   return (
     <div className="space-y-4">
       <Card variant="panel">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-raised/35 px-4 py-2.5">
+        <div
+          className={cn(
+            "flex flex-wrap items-center justify-between gap-2 bg-raised/35 px-4 py-2.5",
+            !inDetailView ? "border-b border-line" : null,
+          )}
+        >
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <span className="truncate text-[13px] font-semibold">{presetName}</span>
             {dirty ? <Badge tone="warn">unsaved edits</Badge> : null}
@@ -621,23 +763,35 @@ export function PresetModelsEditor({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3">
-          <div className="relative min-w-52 flex-1 sm:max-w-xs">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted" />
-            <Input
-              aria-label={searchAriaLabel}
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={searchPlaceholder}
-              className="h-8 pl-8 text-[13px]"
-            />
+        {!inDetailView ? (
+          <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3">
+            <div className="relative min-w-52 flex-1 sm:max-w-xs">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted" />
+              <Input
+                aria-label={searchAriaLabel}
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={searchPlaceholder}
+                className={cn("h-8 pl-8 text-[13px]", search ? "pr-8" : null)}
+              />
+              {search ? (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => setSearch("")}
+                  className="absolute top-1/2 right-2 -translate-y-1/2 rounded-[2px] p-0.5 text-muted transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
+                >
+                  <X className="size-3.5" />
+                </button>
+              ) : null}
+            </div>
+            {canEdit ? (
+              <Button size="sm" variant="secondary" disabled={unavailable} onClick={() => setAddingSection(true)}>
+                <Plus /> {addButtonLabel}
+              </Button>
+            ) : null}
           </div>
-          {canEdit ? (
-            <Button size="sm" variant="secondary" disabled={unavailable} onClick={() => setAddingSection(true)}>
-              <Plus /> {addButtonLabel}
-            </Button>
-          ) : null}
-        </div>
+        ) : null}
       </Card>
 
       {iniQuery.isLoading ? (
@@ -649,6 +803,25 @@ export function PresetModelsEditor({
             Retry
           </Button>
         </div>
+      ) : selectedSection ? (
+        <SectionDetailView
+          section={selectedSection}
+          sectionFilter={sectionFilter}
+          canEdit={canEdit}
+          rawText={rawText}
+          onBack={clearSelection}
+          onDeleteSection={() => deleteSection(selectedSectionIndex, selectedSection.name)}
+          onUpdateEntry={updateEntry}
+          onDeleteEntry={deleteEntry}
+          onAddEntry={addEntry}
+          onRawChange={handleRawChange}
+          onRawFocus={() => {
+            rawFocusedRef.current = true;
+          }}
+          onRawBlur={() => {
+            rawFocusedRef.current = false;
+          }}
+        />
       ) : sectionFilter === "layers" ? (
         defaultSections.length === 0 ? (
           <Empty
@@ -670,22 +843,17 @@ export function PresetModelsEditor({
             No layers match “{search.trim()}”.
           </Card>
         ) : (
-          <div className="space-y-3">
+          <Card variant="panel" className="overflow-hidden">
             {filteredLayers.map(({ section, index }) => (
-              <Card key={`${section.name}-${index}`} variant="panel" className="overflow-hidden">
-                <SectionRow
-                  section={section}
-                  expanded={isSectionExpanded(section.name)}
-                  canEdit={canEdit}
-                  onToggle={() => toggleSection(section.name)}
-                  onDeleteSection={() => deleteSection(index, section.name)}
-                  onUpdateEntry={(eIdx, patch) => updateEntry(index, eIdx, patch)}
-                  onDeleteEntry={(eIdx) => deleteEntry(index, eIdx)}
-                  onAddEntry={() => addEntry(index)}
-                />
-              </Card>
+              <SectionListRow
+                key={`${section.name}-${index}`}
+                section={section}
+                canEdit={canEdit}
+                onSelect={() => selectSection(section)}
+                onDeleteSection={() => deleteSection(index, section.name)}
+              />
             ))}
-          </div>
+          </Card>
         )
       ) : sectionFilter === "models" && modelSections.length === 0 ? (
         <Empty
@@ -742,16 +910,12 @@ export function PresetModelsEditor({
               {defaultsOpen ? (
                 <div className="border-t border-line">
                   {defaultSections.map(({ section, index }) => (
-                    <SectionRow
+                    <SectionListRow
                       key={`${section.name}-${index}`}
                       section={section}
-                      expanded={isSectionExpanded(section.name)}
                       canEdit={canEdit}
-                      onToggle={() => toggleSection(section.name)}
+                      onSelect={() => selectSection(section)}
                       onDeleteSection={() => deleteSection(index, section.name)}
-                      onUpdateEntry={(eIdx, patch) => updateEntry(index, eIdx, patch)}
-                      onDeleteEntry={(eIdx) => deleteEntry(index, eIdx)}
-                      onAddEntry={() => addEntry(index)}
                     />
                   ))}
                 </div>
@@ -780,16 +944,12 @@ export function PresetModelsEditor({
             ) : (
               <div>
                 {filteredModels.map(({ section, index }) => (
-                  <SectionRow
+                  <SectionListRow
                     key={`${section.name}-${index}`}
                     section={section}
-                    expanded={isSectionExpanded(section.name)}
                     canEdit={canEdit}
-                    onToggle={() => toggleSection(section.name)}
+                    onSelect={() => selectSection(section)}
                     onDeleteSection={() => deleteSection(index, section.name)}
-                    onUpdateEntry={(eIdx, patch) => updateEntry(index, eIdx, patch)}
-                    onDeleteEntry={(eIdx) => deleteEntry(index, eIdx)}
-                    onAddEntry={() => addEntry(index)}
                   />
                 ))}
               </div>
