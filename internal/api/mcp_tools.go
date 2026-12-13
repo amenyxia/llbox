@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -107,12 +108,25 @@ func mcpSystemTools() []mcpTool {
 			}},
 
 		// ---- mesh ----
-		{name: "mesh_nodes", title: "List linked computers", cap: auth.SystemRead,
+		{name: "mesh_nodes", title: "List linked computers", cap: auth.SystemRead, readOnly: true,
 			desc:  "This node and the other llbox nodes linked with it (same owner): whether each is online, its GPUs and RAM, and which models and apps it serves and has loaded. Requests for a model another node serves are routed there automatically.",
 			props: map[string]any{},
 			run: func(s *mcpSession, a args) (any, error) {
 				var out any
 				return out, s.call(http.MethodGet, "/api/v2/mesh", nil, &out)
+			}},
+
+		// ---- diagnostics ----
+		{name: "system_telemetry", title: "Live hardware telemetry", cap: auth.SystemRead, readOnly: true,
+			desc: "Live CPU, RAM, GPU utilization/VRAM, and top processes on this node.",
+			run: func(s *mcpSession, _ args) (any, error) {
+				return s.get("/api/v2/system/telemetry")
+			}},
+		{name: "system_logs", title: "Read daemon logs", cap: auth.SystemRead, readOnly: true,
+			desc:  "Recent lines from the llbox daemon log.",
+			props: map[string]any{"lines": integer("how many recent lines (default 200, max 2000)")},
+			run: func(s *mcpSession, a args) (any, error) {
+				return s.get("/api/v2/system/logs?lines=" + strconv.Itoa(a.num("lines", 200)))
 			}},
 
 		// ---- activity ----
@@ -141,6 +155,17 @@ func mcpSystemTools() []mcpTool {
 					l.Lines = l.Lines[len(l.Lines)-200:]
 				}
 				return strings.Join(l.Lines, "\n"), nil
+			}},
+		{name: "cancel_task", title: "Cancel a task", cap: auth.InstallsManage, destructive: true,
+			desc:     "Cancel a running background task.",
+			props:    map[string]any{"id": str("task id")},
+			required: []string{"id"},
+			run: func(s *mcpSession, a args) (any, error) {
+				id, err := a.need("id")
+				if err != nil {
+					return nil, err
+				}
+				return "Canceled task " + id + ".", s.call(http.MethodPost, "/api/v2/tasks/"+esc(id)+"/cancel", nil, nil)
 			}},
 		{name: "history", title: "Request history", cap: auth.HistoryRead, readOnly: true,
 			desc:  "Recent requests to this node (who, what, result), newest first.",
@@ -193,10 +218,17 @@ func mcpModelTools() []mcpTool {
 		{name: "create_model", title: "Add a model", cap: auth.ModelsEdit,
 			desc: "Add a model to a runner install. files: [{path (relative to the models folder or absolute), role: model|mmproj|draft|other}]. params: engine settings by name (aliases like c or ngl work).",
 			props: map[string]any{"id": str("routing id, e.g. Qwen3-8B"), "install_id": str("runner install id"),
+				"name": str("display name"), "tags": strList("tags for grouping and parameter layers"),
 				"files": map[string]any{"type": "array", "items": object("{path, role}")}, "params": object("settings"), "notes": str("notes")},
 			required: []string{"id", "install_id", "files"},
 			run: func(s *mcpSession, a args) (any, error) {
 				body := map[string]any{"id": a.str("id"), "install_id": a.str("install_id"), "files": a["files"]}
+				if n := a.str("name"); n != "" {
+					body["name"] = n
+				}
+				if tags, ok := a["tags"]; ok && tags != nil {
+					body["tags"] = tags
+				}
 				if p := a.obj("params"); p != nil {
 					body["params"] = stringify(p)
 				}
@@ -206,10 +238,58 @@ func mcpModelTools() []mcpTool {
 				var out any
 				return out, s.call(http.MethodPost, "/api/v2/models", body, &out)
 			}},
+		{name: "update_model", title: "Update a model", cap: auth.ModelsEdit,
+			desc: "Update a model's display name, tags, notes, or file list.",
+			props: map[string]any{"id": str("model id"), "name": str("display name"), "tags": strList("tags"),
+				"notes": str("notes"), "files": map[string]any{"type": "array", "items": object("{path, role}")}},
+			required: []string{"id"},
+			run: func(s *mcpSession, a args) (any, error) {
+				id, err := a.need("id")
+				if err != nil {
+					return nil, err
+				}
+				body := map[string]any{}
+				if _, ok := a["name"]; ok {
+					body["name"] = a.str("name")
+				}
+				if _, ok := a["notes"]; ok {
+					body["notes"] = a.str("notes")
+				}
+				if v, ok := a["tags"]; ok {
+					body["tags"] = v
+				}
+				if v, ok := a["files"]; ok {
+					body["files"] = v
+				}
+				var out any
+				return out, s.call(http.MethodPatch, "/api/v2/models/"+esc(id), body, &out)
+			}},
+		{name: "delete_model", title: "Delete a model", cap: auth.ModelsEdit, destructive: true,
+			desc:     "Remove a model configuration (does not delete model files on disk).",
+			props:    map[string]any{"id": str("model id")},
+			required: []string{"id"},
+			run: func(s *mcpSession, a args) (any, error) {
+				id, err := a.need("id")
+				if err != nil {
+					return nil, err
+				}
+				return "Deleted model " + id + ".", s.call(http.MethodDelete, "/api/v2/models/"+esc(id), nil, nil)
+			}},
+		{name: "check_model", title: "Check a model", cap: auth.ModelsRead, readOnly: true,
+			desc:     "Check whether a model is ready to load (files on disk, missing downloads, configuration problems).",
+			props:    map[string]any{"id": str("model id")},
+			required: []string{"id"},
+			run: func(s *mcpSession, a args) (any, error) {
+				id, err := a.need("id")
+				if err != nil {
+					return nil, err
+				}
+				return s.get("/api/v2/models/" + esc(id) + "/check")
+			}},
 		{name: "set_model_params", title: "Change model settings", cap: auth.ModelsEdit,
-			desc: "Set or remove settings on one model (the model layer). Values are strings; \"\" means a bare flag. Takes effect the next time the model loads (use load after unload to apply).",
+			desc: "Set or remove settings on one model (the model layer). Values are strings; \"\" means a bare flag. Takes effect the next time the model loads (use load after unload to apply). Requires models.read to read current settings.",
 			props: map[string]any{"id": str("model id"), "set": object("settings to set, e.g. {\"ctx-size\": \"16384\"}"),
-				"remove": strList("setting names to remove")},
+				"remove": strList("setting names to remove (aliases like ngl or c work)")},
 			required: []string{"id"},
 			run: func(s *mcpSession, a args) (any, error) {
 				id, err := a.need("id")
@@ -217,24 +297,46 @@ func mcpModelTools() []mcpTool {
 					return nil, err
 				}
 				var m struct {
-					Params map[string]string `json:"params"`
+					InstallID string            `json:"install_id"`
+					Params    map[string]string `json:"params"`
 				}
 				if err := s.call(http.MethodGet, "/api/v2/models/"+esc(id), nil, &m); err != nil {
+					var ae *apiError
+					if errors.As(err, &ae) && ae.Status == http.StatusForbidden {
+						return nil, fmt.Errorf("set_model_params requires models.read capability to read current settings (%s)", err.Error())
+					}
 					return nil, err
 				}
 				if m.Params == nil {
 					m.Params = map[string]string{}
 				}
+				cat, _ := s.a.catalogFor(s.r.Context(), m.InstallID)
 				for k, v := range stringify(a.obj("set")) {
+					if cat != nil {
+						ck := cat.Canonical(k)
+						if ck != k {
+							delete(m.Params, k)
+						}
+						k = ck
+					}
 					m.Params[k] = v
 				}
 				if rm, ok := a["remove"].([]any); ok {
 					for _, k := range rm {
-						delete(m.Params, fmt.Sprint(k))
+						key := fmt.Sprint(k)
+						delete(m.Params, key)
+						if cat != nil {
+							delete(m.Params, cat.Canonical(key))
+						}
 					}
 				}
 				var out any
 				return out, s.call(http.MethodPatch, "/api/v2/models/"+esc(id), map[string]any{"params": m.Params}, &out)
+			}},
+		{name: "list_profiles", title: "List profiles", cap: auth.ModelsRead, readOnly: true,
+			desc: "List available settings profiles.",
+			run: func(s *mcpSession, _ args) (any, error) {
+				return s.get("/api/v2/profiles")
 			}},
 		{name: "set_profile", title: "Switch profile", cap: auth.ModelsEdit,
 			desc:     "Choose the active settings profile for a runner install (\"\" for none). Applies to models loaded afterwards.",
@@ -246,6 +348,87 @@ func mcpModelTools() []mcpTool {
 					return nil, err
 				}
 				return "Profile set.", s.call(http.MethodPut, "/api/v2/installs/"+esc(id)+"/profile", map[string]any{"profile": a.str("profile")}, nil)
+			}},
+
+		// ---- presets (.ini) ----
+		{name: "list_presets", title: "List model presets", cap: auth.ModelsRead, readOnly: true,
+			desc: "List shared .ini model presets and which preset is currently active on each install.",
+			run: func(s *mcpSession, _ args) (any, error) {
+				var fl struct {
+					Files any `json:"files"`
+				}
+				if err := s.call(http.MethodGet, "/api/v2/library/ini", nil, &fl); err != nil {
+					return nil, err
+				}
+				var ac struct {
+					Active any `json:"active"`
+				}
+				if err := s.call(http.MethodGet, "/api/v2/library/ini/active", nil, &ac); err != nil {
+					return nil, err
+				}
+				return map[string]any{"files": fl.Files, "active": ac.Active}, nil
+			}},
+		{name: "get_preset", title: "Get a model preset", cap: auth.ModelsRead, readOnly: true,
+			desc:     "Read a shared .ini model preset by name.",
+			props:    map[string]any{"name": str("preset name")},
+			required: []string{"name"},
+			run: func(s *mcpSession, a args) (any, error) {
+				name, err := a.need("name")
+				if err != nil {
+					return nil, err
+				}
+				return s.get("/api/v2/library/ini/" + esc(name))
+			}},
+		{name: "activate_preset", title: "Activate a model preset", cap: auth.ModelsEdit,
+			desc:     "Import and activate a shared .ini preset on a runner install.",
+			props:    map[string]any{"name": str("preset name"), "install_id": str("runner install id"), "replace": boolean("replace existing models on this install (default true)")},
+			required: []string{"name", "install_id"},
+			run: func(s *mcpSession, a args) (any, error) {
+				name, err := a.need("name")
+				if err != nil {
+					return nil, err
+				}
+				inst, err := a.need("install_id")
+				if err != nil {
+					return nil, err
+				}
+				body := map[string]any{"install_id": inst}
+				if v, ok := a["replace"].(bool); ok {
+					body["replace"] = v
+				}
+				var out any
+				return out, s.call(http.MethodPost, "/api/v2/library/ini/"+esc(name)+"/activate", body, &out)
+			}},
+		{name: "deactivate_preset", title: "Deactivate a model preset", cap: auth.ModelsEdit,
+			desc:     "Clear the active .ini preset marker for a runner install.",
+			props:    map[string]any{"install_id": str("runner install id")},
+			required: []string{"install_id"},
+			run: func(s *mcpSession, a args) (any, error) {
+				inst, err := a.need("install_id")
+				if err != nil {
+					return nil, err
+				}
+				var out any
+				return out, s.call(http.MethodPost, "/api/v2/library/ini/deactivate", map[string]any{"install_id": inst}, &out)
+			}},
+
+		// ---- scheduling ----
+		{name: "get_scheduling_policy", title: "Get scheduling policy", cap: auth.ModelsRead, readOnly: true,
+			desc: "Read the current memory scheduling policy (YAML and parsed form).",
+			run: func(s *mcpSession, _ args) (any, error) {
+				return s.get("/api/v2/scheduler/policy")
+			}},
+		{name: "set_scheduling_policy", title: "Set scheduling policy", cap: auth.SettingsManage,
+			desc:     "Validate, store, and apply a new memory scheduling policy YAML.",
+			props:    map[string]any{"yaml": str("scheduling policy YAML")},
+			required: []string{"yaml"},
+			run: func(s *mcpSession, a args) (any, error) {
+				y, err := a.need("yaml")
+				if err != nil {
+					return nil, err
+				}
+				var out any
+				return out, s.call(http.MethodPut, "/api/v2/scheduler/policy", map[string]any{"yaml": y}, &out)
 			}},
 		{name: "plan_load", title: "Preview a load", cap: auth.ModelsRead, readOnly: true,
 			desc:     "Dry run: what loading a model would unload (and how), and whether it fits in memory. Changes nothing.",
@@ -276,23 +459,40 @@ func mcpModelTools() []mcpTool {
 				return out, s.call(http.MethodPost, "/api/v2/models/"+esc(id)+"/start"+q, nil, &out)
 			}},
 		{name: "unload", title: "Unload a model", cap: auth.ModelsLoad, destructive: true,
-			desc:     "Stop a loaded model, freeing its memory.",
-			props:    map[string]any{"model": str("model id")},
+			desc:     "Stop a loaded model or instance, freeing its memory. Accepts a model id (requires models.read) or an instance id (install/model or service install id).",
+			props:    map[string]any{"model": str("model id or instance id (install/model)")},
 			required: []string{"model"},
 			run: func(s *mcpSession, a args) (any, error) {
 				id, err := a.need("model")
 				if err != nil {
 					return nil, err
 				}
-				inst, err := s.instanceOf(id)
-				if err != nil {
-					return nil, err
+				inst := id
+				var lookupForbidden bool
+				if !strings.Contains(id, "/") {
+					if resolved, rerr := s.instanceOf(id); rerr == nil {
+						inst = resolved
+					} else {
+						var ae *apiError
+						if errors.As(rerr, &ae) && ae.Status == http.StatusForbidden {
+							lookupForbidden = true
+						} else if !errors.As(rerr, &ae) || ae.Status != http.StatusNotFound {
+							return nil, rerr
+						}
+					}
 				}
 				instPath, err := escPathSegments(inst)
 				if err != nil {
 					return nil, err
 				}
-				return "Unloaded " + id + ".", s.call(http.MethodPost, "/api/v2/instances/"+instPath+"/stop", nil, nil)
+				if err := s.call(http.MethodPost, "/api/v2/instances/"+instPath+"/stop", nil, nil); err != nil {
+					var ae *apiError
+					if lookupForbidden && errors.As(err, &ae) && ae.Status == http.StatusNotFound {
+						return nil, fmt.Errorf("unloading by model id requires models.read; pass an instance id (install/model) instead")
+					}
+					return nil, err
+				}
+				return "Unloaded " + id + ".", nil
 			}},
 
 		// ---- testing ----
@@ -306,9 +506,13 @@ func mcpModelTools() []mcpTool {
 				if err != nil {
 					return nil, err
 				}
+				text, err := a.need("prompt")
+				if err != nil {
+					return nil, err
+				}
 				var out any
 				return out, s.call(http.MethodPost, "/api/v2/models/"+esc(id)+"/prompt",
-					map[string]any{"prompt": a.str("prompt"), "system": a.str("system"), "max_tokens": a.num("max_tokens", 256)}, &out)
+					map[string]any{"prompt": text, "system": a.str("system"), "max_tokens": a.num("max_tokens", 256)}, &out)
 			}},
 		{name: "benchmark", title: "Benchmark a model", cap: auth.ModelsLoad,
 			desc:     "Measure a model's speed with a fixed prompt: prompt processing and generation tokens/second and time to first token. Run it before and after changing settings.",
@@ -382,6 +586,66 @@ func mcpEngineTools() []mcpTool {
 					return nil, fmt.Errorf("%s", e)
 				}
 				return out, nil
+			}},
+		{name: "start_service", title: "Start a service", cap: auth.ModelsLoad,
+			desc:     "Start a service install (such as ComfyUI) and wait until it is ready.",
+			props:    map[string]any{"install": str("service install id"), "wait": boolean("wait until ready (default true)"), "force": boolean("ignore the memory estimate")},
+			required: []string{"install"},
+			run: func(s *mcpSession, a args) (any, error) {
+				id, err := a.need("install")
+				if err != nil {
+					return nil, err
+				}
+				wait := true
+				if v, ok := a["wait"].(bool); ok {
+					wait = v
+				}
+				var params []string
+				if wait {
+					params = append(params, "wait=1")
+				}
+				if a.boolean("force") {
+					params = append(params, "force=1")
+				}
+				q := ""
+				if len(params) > 0 {
+					q = "?" + strings.Join(params, "&")
+				}
+				var out any
+				return out, s.call(http.MethodPost, "/api/v2/installs/"+esc(id)+"/start"+q, nil, &out)
+			}},
+		{name: "restart_instance", title: "Restart an instance", cap: auth.ModelsLoad,
+			desc:     "Restart a running or stopped model or service instance.",
+			props:    map[string]any{"target": str("model id or instance id")},
+			required: []string{"target"},
+			run: func(s *mcpSession, a args) (any, error) {
+				target, err := a.need("target")
+				if err != nil {
+					return nil, err
+				}
+				inst := s.resolveInstance(target)
+				instPath, err := escPathSegments(inst)
+				if err != nil {
+					return nil, err
+				}
+				var out any
+				return out, s.call(http.MethodPost, "/api/v2/instances/"+instPath+"/restart", nil, &out)
+			}},
+		{name: "free_instance", title: "Free instance memory", cap: auth.ModelsLoad,
+			desc:     "Ask an instance to release its GPU/RAM memory without stopping its process (where supported by the recipe).",
+			props:    map[string]any{"target": str("model id or instance id")},
+			required: []string{"target"},
+			run: func(s *mcpSession, a args) (any, error) {
+				target, err := a.need("target")
+				if err != nil {
+					return nil, err
+				}
+				inst := s.resolveInstance(target)
+				instPath, err := escPathSegments(inst)
+				if err != nil {
+					return nil, err
+				}
+				return "Freed " + inst + ".", s.call(http.MethodPost, "/api/v2/instances/"+instPath+"/free", nil, nil)
 			}},
 		{name: "logs", title: "Read logs", cap: auth.ModelsRead, readOnly: true,
 			desc: "Recent output of a running or stopped instance (a model id or a service install id), optionally only lines containing some text.",
@@ -607,6 +871,8 @@ func stringify(m map[string]any) map[string]string {
 			} else {
 				out[k] = "false"
 			}
+		case float64:
+			out[k] = strconv.FormatFloat(x, 'f', -1, 64)
 		case nil:
 			out[k] = ""
 		default:

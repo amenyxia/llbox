@@ -4,6 +4,7 @@ import { ArrowLeftRight, Boxes, Check, ChevronDown, Download, FileDown, FileUp, 
 import { apiUrl } from "@/lib/api";
 import { usePref } from "@/lib/prefs";
 import { useCan } from "@/lib/auth";
+import { useFeature } from "@/lib/features";
 import { useHardware, useInstalls, useInstances, useModels, useTelemetry } from "@/lib/queries";
 import type { Model } from "@/lib/types";
 import { cn, formatBytes } from "@/lib/utils";
@@ -185,10 +186,11 @@ export function ModelsPage() {
   const canInstalls = useCan("installs.read");
   const canEdit = useCan("models.edit");
   const canSystem = useCan("system.read");
+  const rawOn = useFeature("raw_flags");
   const models = useModels(undefined, canRead);
   const installs = useInstalls(canInstalls);
   const instances = useInstances(canRead);
-  const libraryIni = useLibraryIni(canRead);
+  const libraryIni = useLibraryIni(canRead && rawOn);
   const activeIni = useActiveLibraryIni(canRead);
   const activatePreset = useActivateLibraryIni();
   const deactivatePreset = useDeactivateLibraryIni();
@@ -315,14 +317,16 @@ export function ModelsPage() {
       .map(([id]) => id);
   }, [selectedPreset, runners, activeIni.data]);
 
-  const isEditingActivePreset = selectedPreset === null || activeInstallIdsForSelected.length > 0;
-  const isEditingNonActivePreset = viewMode === "models" && !!selectedPreset && !isEditingActivePreset;
-  const primaryAddLabel = viewMode === "models" && selectedPreset ? `Add to ${selectedPreset}` : "Add model";
+  const effectiveViewMode: ViewMode = rawOn ? viewMode : "models";
+  const effectiveEditorSubMode: EditorSubMode = rawOn ? editorSubMode : "models";
+  const isEditingActivePreset = !rawOn || selectedPreset === null || activeInstallIdsForSelected.length > 0;
+  const isEditingNonActivePreset = rawOn && effectiveViewMode === "models" && !!selectedPreset && !isEditingActivePreset;
+  const primaryAddLabel = rawOn && effectiveViewMode === "models" && selectedPreset ? `Add to ${selectedPreset}` : "Add model";
   const handlePrimaryAdd = () => {
     if (isEditingNonActivePreset) {
-      if (editorSubMode === "ini") {
+      if (effectiveEditorSubMode === "ini") {
         setEditorSubModeState("models");
-        syncUrl(viewMode, "models", editingPreset);
+        syncUrl(effectiveViewMode, "models", editingPreset);
       }
       setPresetAddSeq((s) => s + 1);
       return;
@@ -347,7 +351,7 @@ export function ModelsPage() {
   // Press `/` anywhere outside an input to focus model search.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (viewMode !== "models" || editorSubMode !== "models" || !isEditingActivePreset) return;
+      if (effectiveViewMode !== "models" || effectiveEditorSubMode !== "models" || !isEditingActivePreset) return;
       if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement | null)?.isContentEditable) return;
@@ -356,7 +360,7 @@ export function ModelsPage() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [viewMode, editorSubMode, isEditingActivePreset]);
+  }, [effectiveViewMode, effectiveEditorSubMode, isEditingActivePreset]);
 
   const allTags = useMemo(() => {
     const set = new Set<string>();
@@ -434,54 +438,56 @@ export function ModelsPage() {
         actions={
           canEdit ? (
             <>
-              <Menu>
-                <MenuTrigger asChild>
-                  <Button variant="outline">
-                    <FileDown /> Import / Export
-                  </Button>
-                </MenuTrigger>
-                <MenuContent>
-                  <MenuItem icon={<FileUp />} onSelect={() => { setFromLibrary(null); setImporting(true); }}>
-                    Import models.ini…
-                  </MenuItem>
-                  <MenuItem icon={<Share2 />} onSelect={() => setImportingShared(true)}>
-                    Import shared models…
-                  </MenuItem>
-                  {(viewMode === "models" && selectedPreset) || runners.length > 0 ? <MenuSeparator /> : null}
-                  {viewMode === "models" && selectedPreset ? (
-                    <MenuItem
-                      icon={<Download />}
-                      onSelect={() => window.open(apiUrl(`/library/ini/${encodeURIComponent(selectedPreset)}?download=1`), "_self")}
-                    >
-                      Download {selectedPreset}.ini
+              {rawOn ? (
+                <Menu>
+                  <MenuTrigger asChild>
+                    <Button variant="outline">
+                      <FileDown /> Import / Export
+                    </Button>
+                  </MenuTrigger>
+                  <MenuContent>
+                    <MenuItem icon={<FileUp />} onSelect={() => { setFromLibrary(null); setImporting(true); }}>
+                      Import models.ini…
                     </MenuItem>
-                  ) : null}
-                  {runners.length === 1 ? (
-                    <>
-                      <MenuItem icon={<Download />} onSelect={() => window.open(apiUrl(`/installs/${encodeURIComponent(runners[0].id)}/models.ini`), "_self")}>
-                        Export live models.ini
-                      </MenuItem>
-                      <MenuItem icon={<Download />} onSelect={() => window.open(apiUrl(`/installs/${encodeURIComponent(runners[0].id)}/models.ini?absolute=1`), "_self")}>
-                        Export for llama-server (local paths)
-                      </MenuItem>
-                      <MenuItem icon={<Upload />} onSelect={() => setSaving({ id: runners[0].id, name: runners[0].name })}>
-                        Save live engine to presets…
-                      </MenuItem>
-                    </>
-                  ) : runners.length > 1 ? (
-                    <MenuItem
-                      icon={<Download />}
-                      onSelect={() => {
-                        setExportRunner((cur) => (runners.some((r) => r.id === cur) ? cur : runners[0].id));
-                        setExporting(true);
-                      }}
-                    >
-                      Export / save live engine…
+                    <MenuItem icon={<Share2 />} onSelect={() => setImportingShared(true)}>
+                      Import shared models…
                     </MenuItem>
-                  ) : null}
-                </MenuContent>
-              </Menu>
-              {viewMode === "models" && !(editorSubMode === "layers" && isEditingActivePreset) ? (
+                    {(effectiveViewMode === "models" && selectedPreset) || runners.length > 0 ? <MenuSeparator /> : null}
+                    {effectiveViewMode === "models" && selectedPreset ? (
+                      <MenuItem
+                        icon={<Download />}
+                        onSelect={() => window.open(apiUrl(`/library/ini/${encodeURIComponent(selectedPreset)}?download=1`), "_self")}
+                      >
+                        Download {selectedPreset}.ini
+                      </MenuItem>
+                    ) : null}
+                    {runners.length === 1 ? (
+                      <>
+                        <MenuItem icon={<Download />} onSelect={() => window.open(apiUrl(`/installs/${encodeURIComponent(runners[0].id)}/models.ini`), "_self")}>
+                          Export live models.ini
+                        </MenuItem>
+                        <MenuItem icon={<Download />} onSelect={() => window.open(apiUrl(`/installs/${encodeURIComponent(runners[0].id)}/models.ini?absolute=1`), "_self")}>
+                          Export for llama-server (local paths)
+                        </MenuItem>
+                        <MenuItem icon={<Upload />} onSelect={() => setSaving({ id: runners[0].id, name: runners[0].name })}>
+                          Save live engine to presets…
+                        </MenuItem>
+                      </>
+                    ) : runners.length > 1 ? (
+                      <MenuItem
+                        icon={<Download />}
+                        onSelect={() => {
+                          setExportRunner((cur) => (runners.some((r) => r.id === cur) ? cur : runners[0].id));
+                          setExporting(true);
+                        }}
+                      >
+                        Export / save live engine…
+                      </MenuItem>
+                    ) : null}
+                  </MenuContent>
+                </Menu>
+              ) : null}
+              {effectiveViewMode === "models" && !(effectiveEditorSubMode === "layers" && isEditingActivePreset) ? (
                 <Button variant="primary" onClick={handlePrimaryAdd}>
                   <Plus /> {primaryAddLabel}
                 </Button>
@@ -491,11 +497,13 @@ export function ModelsPage() {
         }
       />
 
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-        <SegmentedControl label="Models view mode" value={viewMode} onChange={setViewMode} options={VIEW_OPTIONS} />
-      </div>
+      {rawOn ? (
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+          <SegmentedControl label="Models view mode" value={effectiveViewMode} onChange={setViewMode} options={VIEW_OPTIONS} />
+        </div>
+      ) : null}
 
-      {viewMode === "presets" ? (
+      {effectiveViewMode === "presets" ? (
         <LibraryCard
           onImport={(f) => {
             setFromLibrary(f);
@@ -505,108 +513,110 @@ export function ModelsPage() {
         />
       ) : (
         <>
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-[3px] border border-line bg-surface px-3 py-2">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              {(libraryIni.data?.length ?? 0) > 0 ? (
-                <>
-                  <div className="w-60 max-w-full">
-                    <Select
-                      aria-label="Editing preset"
-                      placeholder="Select preset…"
-                      value={selectedPreset ?? undefined}
-                      onChange={setEditingPreset}
-                      options={presetOptions}
-                      className="h-8 text-[13px]"
-                    />
-                  </div>
-                  {activeInstallIdsForSelected.length > 0 ? (
-                    <>
-                      <Badge tone="ok">
-                        <Check /> Active
-                      </Badge>
-                      {canEdit ? (
-                        activeInstallIdsForSelected.length === 1 ? (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            loading={deactivatePreset.isPending}
-                            onClick={() => deactivatePreset.mutate({ installId: activeInstallIdsForSelected[0] })}
-                          >
-                            <Square /> Deactivate
-                          </Button>
-                        ) : (
-                          <Menu>
-                            <MenuTrigger asChild>
-                              <Button size="sm" variant="outline" loading={deactivatePreset.isPending}>
-                                <Square /> Deactivate <ChevronDown className="size-3.5 text-muted" />
-                              </Button>
-                            </MenuTrigger>
-                            <MenuContent align="start">
-                              <MenuLabel>Deactivate {selectedPreset} on</MenuLabel>
-                              {activeInstallIdsForSelected.map((id) => (
-                                <MenuItem key={id} onSelect={() => deactivatePreset.mutate({ installId: id })}>
-                                  {runners.find((r) => r.id === id)?.name ?? id}
-                                </MenuItem>
-                              ))}
-                            </MenuContent>
-                          </Menu>
-                        )
-                      ) : null}
-                    </>
-                  ) : selectedPreset && canEdit && runners.length > 0 ? (
-                    preferredRunnerForSelected ? (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        loading={activatePreset.isPending}
-                        onClick={() => activatePreset.mutate({ name: selectedPreset, installId: preferredRunnerForSelected.id })}
-                      >
-                        <ArrowLeftRight /> {activeIni.data?.[preferredRunnerForSelected.id] ? "Switch to this preset" : "Activate preset"}
-                      </Button>
-                    ) : (
-                      <Menu>
-                        <MenuTrigger asChild>
-                          <Button size="sm" variant="outline" loading={activatePreset.isPending}>
-                            <ArrowLeftRight /> {runners.some((r) => Boolean(activeIni.data?.[r.id])) ? "Switch to this preset" : "Activate preset"} <ChevronDown className="size-3.5 text-muted" />
-                          </Button>
-                        </MenuTrigger>
-                        <MenuContent align="start">
-                          <MenuLabel>{runners.some((r) => Boolean(activeIni.data?.[r.id])) ? "Switch engine to" : "Activate"} {selectedPreset}</MenuLabel>
-                          {runners.map((r) => (
-                            <MenuItem
-                              key={r.id}
-                              icon={activeIni.data?.[r.id] === selectedPreset ? <Check className="text-ok" /> : undefined}
-                              onSelect={() => activatePreset.mutate({ name: selectedPreset, installId: r.id })}
+          {rawOn ? (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-[3px] border border-line bg-surface px-3 py-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                {(libraryIni.data?.length ?? 0) > 0 ? (
+                  <>
+                    <div className="w-60 max-w-full">
+                      <Select
+                        aria-label="Editing preset"
+                        placeholder="Select preset…"
+                        value={selectedPreset ?? undefined}
+                        onChange={setEditingPreset}
+                        options={presetOptions}
+                        className="h-8 text-[13px]"
+                      />
+                    </div>
+                    {activeInstallIdsForSelected.length > 0 ? (
+                      <>
+                        <Badge tone="ok">
+                          <Check /> Active
+                        </Badge>
+                        {canEdit ? (
+                          activeInstallIdsForSelected.length === 1 ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              loading={deactivatePreset.isPending}
+                              onClick={() => deactivatePreset.mutate({ installId: activeInstallIdsForSelected[0] })}
                             >
-                              {`${r.name} (${activeIni.data?.[r.id] ? "switch" : "activate"})`}
-                            </MenuItem>
-                          ))}
-                        </MenuContent>
-                      </Menu>
-                    )
-                  ) : null}
-                </>
-              ) : (
-                <span className="text-xs text-muted">Live engine configuration</span>
-              )}
+                              <Square /> Deactivate
+                            </Button>
+                          ) : (
+                            <Menu>
+                              <MenuTrigger asChild>
+                                <Button size="sm" variant="outline" loading={deactivatePreset.isPending}>
+                                  <Square /> Deactivate <ChevronDown className="size-3.5 text-muted" />
+                                </Button>
+                              </MenuTrigger>
+                              <MenuContent align="start">
+                                <MenuLabel>Deactivate {selectedPreset} on</MenuLabel>
+                                {activeInstallIdsForSelected.map((id) => (
+                                  <MenuItem key={id} onSelect={() => deactivatePreset.mutate({ installId: id })}>
+                                    {runners.find((r) => r.id === id)?.name ?? id}
+                                  </MenuItem>
+                                ))}
+                              </MenuContent>
+                            </Menu>
+                          )
+                        ) : null}
+                      </>
+                    ) : selectedPreset && canEdit && runners.length > 0 ? (
+                      preferredRunnerForSelected ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          loading={activatePreset.isPending}
+                          onClick={() => activatePreset.mutate({ name: selectedPreset, installId: preferredRunnerForSelected.id })}
+                        >
+                          <ArrowLeftRight /> {activeIni.data?.[preferredRunnerForSelected.id] ? "Switch to this preset" : "Activate preset"}
+                        </Button>
+                      ) : (
+                        <Menu>
+                          <MenuTrigger asChild>
+                            <Button size="sm" variant="outline" loading={activatePreset.isPending}>
+                              <ArrowLeftRight /> {runners.some((r) => Boolean(activeIni.data?.[r.id])) ? "Switch to this preset" : "Activate preset"} <ChevronDown className="size-3.5 text-muted" />
+                            </Button>
+                          </MenuTrigger>
+                          <MenuContent align="start">
+                            <MenuLabel>{runners.some((r) => Boolean(activeIni.data?.[r.id])) ? "Switch engine to" : "Activate"} {selectedPreset}</MenuLabel>
+                            {runners.map((r) => (
+                              <MenuItem
+                                key={r.id}
+                                icon={activeIni.data?.[r.id] === selectedPreset ? <Check className="text-ok" /> : undefined}
+                                onSelect={() => activatePreset.mutate({ name: selectedPreset, installId: r.id })}
+                              >
+                                {`${r.name} (${activeIni.data?.[r.id] ? "switch" : "activate"})`}
+                              </MenuItem>
+                            ))}
+                          </MenuContent>
+                        </Menu>
+                      )
+                    ) : null}
+                  </>
+                ) : (
+                  <span className="text-xs text-muted">Live engine configuration</span>
+                )}
+              </div>
+
+              <SegmentedControl
+                label="Editor format"
+                value={effectiveEditorSubMode}
+                onChange={setEditorSubMode}
+                options={EDITOR_OPTIONS}
+              />
             </div>
+          ) : null}
 
-            <SegmentedControl
-              label="Editor format"
-              value={editorSubMode}
-              onChange={setEditorSubMode}
-              options={EDITOR_OPTIONS}
-            />
-          </div>
-
-          {editorSubMode === "ini" ? (
+          {effectiveEditorSubMode === "ini" ? (
             <RawIniEditor presetName={selectedPreset} activeInstallIds={activeInstallIdsForSelected} />
-          ) : editorSubMode === "layers" && (isEditingActivePreset || !selectedPreset) ? (
+          ) : effectiveEditorSubMode === "layers" && (isEditingActivePreset || !selectedPreset) ? (
             <LayersEditor />
-          ) : selectedPreset && !isEditingActivePreset ? (
+          ) : rawOn && selectedPreset && !isEditingActivePreset ? (
             <PresetModelsEditor
               presetName={selectedPreset}
-              sectionFilter={editorSubMode === "layers" ? "layers" : "models"}
+              sectionFilter={effectiveEditorSubMode === "layers" ? "layers" : "models"}
               addRequestSeq={presetAddSeq}
               onSwitchToRaw={() => setEditorSubMode("ini")}
               onActivate={

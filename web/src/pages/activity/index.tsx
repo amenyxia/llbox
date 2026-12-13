@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Check, Copy, Globe, ListChecks, Radio, RefreshCw, ScrollText, Search, X } from "lucide-react";
+import { BarChart3, Check, Copy, Globe, ListChecks, Radio, RefreshCw, ScrollText, Search, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage } from "@/lib/api";
 import { useCan } from "@/lib/auth";
+import { useFeature } from "@/lib/features";
 import { useTabPref } from "@/lib/tab-pref";
 import { cn, copyText } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -17,6 +18,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { stripAnsi } from "../engines/shared";
 import { LivePanel } from "./live";
 import { RequestsPanel } from "./requests";
+import { StatsPanel } from "./stats";
 import { TasksPanel } from "./tasks";
 
 type LogLevel = "all" | "info" | "warn" | "error";
@@ -204,21 +206,30 @@ function SystemLogPanel() {
 }
 
 export function ActivityPage() {
+  const canModels = useCan("models.read");
   const canTasks = useCan("installs.read");
   const canHistory = useCan("history.read");
   const canSystem = useCan("system.read");
-  const first = canTasks ? "tasks" : canHistory ? "requests" : "live";
-  const [tab, setTab] = useTabPref("activity", first, [
+  const ops = useFeature("ops");
+  const available = [
+    ...(canModels ? ["stats"] : []),
     ...(canTasks ? ["tasks"] : []),
     ...(canHistory ? ["requests"] : []),
-    "live",
-    ...(canSystem ? ["logs"] : []),
-  ]);
+    ...(ops ? ["live"] : []),
+    ...(ops && canSystem ? ["logs"] : []),
+  ];
+  const first = available[0] ?? "stats";
+  const [tab, setTab] = useTabPref("activity", first, available);
   return (
     <div>
       <PageHeader title="Activity" />
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
+          {canModels ? (
+            <TabsTrigger value="stats">
+              <BarChart3 /> Stats
+            </TabsTrigger>
+          ) : null}
           {canTasks ? (
             <TabsTrigger value="tasks">
               <ListChecks /> Tasks
@@ -229,15 +240,22 @@ export function ActivityPage() {
               <Globe /> Requests
             </TabsTrigger>
           ) : null}
-          <TabsTrigger value="live">
-            <Radio /> Live
-          </TabsTrigger>
-          {canSystem ? (
+          {ops ? (
+            <TabsTrigger value="live">
+              <Radio /> Live
+            </TabsTrigger>
+          ) : null}
+          {ops && canSystem ? (
             <TabsTrigger value="logs">
               <ScrollText /> System log
             </TabsTrigger>
           ) : null}
         </TabsList>
+        {canModels ? (
+          <TabsContent value="stats" className="pt-4">
+            <StatsPanel />
+          </TabsContent>
+        ) : null}
         {canTasks ? (
           <TabsContent value="tasks" className="pt-4">
             <TasksPanel />
@@ -248,10 +266,12 @@ export function ActivityPage() {
             <RequestsPanel />
           </TabsContent>
         ) : null}
-        <TabsContent value="live" forceMount className="pt-4 data-[state=inactive]:hidden">
-          <LivePanel />
-        </TabsContent>
-        {canSystem ? (
+        {ops ? (
+          <TabsContent value="live" forceMount className="pt-4 data-[state=inactive]:hidden">
+            <LivePanel />
+          </TabsContent>
+        ) : null}
+        {ops && canSystem ? (
           <TabsContent value="logs" className="pt-4">
             <SystemLogPanel />
           </TabsContent>

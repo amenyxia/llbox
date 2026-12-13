@@ -5,6 +5,7 @@ import { AlertTriangle, ChevronRight, Download, File as FileIcon, FilePlus, File
 import { toast } from "sonner";
 import { ApiError, api, apiUrl, errorMessage, getTarget, seg } from "@/lib/api";
 import { useAuth, useCan } from "@/lib/auth";
+import { useFeature } from "@/lib/features";
 import type { FileEntry, Task } from "@/lib/types";
 import { cn, formatBytes, timeAgo } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -753,9 +754,10 @@ export function FileBrowser({
   const auth = useAuth();
   const csrf = auth.status === "signed-in" ? auth.me.csrf : undefined;
   const canSystem = useCan("system.read");
+  const linkingOn = useFeature("linking");
   const q = useQuery({ queryKey: ["files", "list", path], queryFn: () => api.get<{ path: string; entries: FileEntry[] }>("/files", { path }) });
   const meshQ = useQuery({
-    enabled: canManage && canSystem,
+    enabled: linkingOn && canManage && canSystem,
     queryKey: ["mesh"],
     queryFn: () => api.get<MeshStatus>("/mesh"),
     staleTime: 15_000,
@@ -956,7 +958,7 @@ export function FileBrowser({
           </nav>
           {canManage ? (
             <div className="flex flex-wrap items-center gap-1.5">
-              {onlinePeers.length > 0 ? (
+              {linkingOn && onlinePeers.length > 0 ? (
                 <Button size="sm" variant="outline" onClick={() => setPullOpen(true)}>
                   <Download /> Pull from peer
                 </Button>
@@ -1272,7 +1274,7 @@ export function FileBrowser({
         />
       ) : null}
       <EditFileDialog file={editing} canManage={canManage} onClose={() => setEditing(null)} />
-      {pullOpen && onlinePeers.length > 0 ? (
+      {linkingOn && pullOpen && onlinePeers.length > 0 ? (
         <PullFromPeerDialog open onOpenChange={setPullOpen} peers={onlinePeers} destDir={path} />
       ) : null}
       {rename ? (

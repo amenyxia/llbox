@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, Pause, Play, Radio, Search, Trash2, X } from "lucide-react";
 import { onEvent } from "@/lib/events";
+import { useFeature } from "@/lib/features";
 import { cn } from "@/lib/utils";
 import { Badge, StatusDot } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -92,6 +93,7 @@ function tone(type: string) {
 const MAX = 300;
 
 export function LivePanel() {
+  const linking = useFeature("linking");
   const [items, setItems] = useState<Item[]>([]);
   const [paused, setPaused] = useState(false);
   const [logs, setLogs] = useState(false);
@@ -104,6 +106,12 @@ export function LivePanel() {
   const logsRef = useRef(logs);
   logsRef.current = logs;
 
+  const categoryOptions = useMemo(
+    () => (linking ? CATEGORY_OPTIONS : CATEGORY_OPTIONS.filter((o) => o.value !== "mesh")),
+    [linking],
+  );
+  const activeCategory: EventCategory = !linking && category === "mesh" ? "all" : category;
+
   useEffect(() => {
     const off = onEvent((type, data) => {
       if (pausedRef.current || (type === "task.log" && !logsRef.current)) return;
@@ -115,13 +123,13 @@ export function LivePanel() {
   const filtered = useMemo(() => {
     const needle = search.trim().toLowerCase();
     return items.filter((item) => {
-      if (category !== "all" && categoryOf(item.type) !== category) return false;
+      if (activeCategory !== "all" && categoryOf(item.type) !== activeCategory) return false;
       if (!needle) return true;
       const summary = describe(item.type, item.data).toLowerCase();
       if (item.type.toLowerCase().includes(needle) || summary.includes(needle)) return true;
       return formatPayload(item.data).toLowerCase().includes(needle);
     });
-  }, [items, category, search]);
+  }, [items, activeCategory, search]);
 
   const toggleRow = (id: number) => {
     setExpanded((prev) => {
@@ -155,7 +163,7 @@ export function LivePanel() {
         </label>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <SegmentedControl label="Event type" value={category} onChange={setCategory} options={CATEGORY_OPTIONS} />
+        <SegmentedControl label="Event type" value={activeCategory} onChange={setCategory} options={categoryOptions} />
         <div className="relative min-w-[200px] flex-1 sm:max-w-xs">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted" />
           <Input

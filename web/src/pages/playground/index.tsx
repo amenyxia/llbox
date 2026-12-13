@@ -5,6 +5,7 @@ import { Check, Copy, Download, Loader2, MessageSquare, Pencil, RotateCcw, Send,
 import { toast } from "sonner";
 import { api, errorMessage, seg, streamPost } from "@/lib/api";
 import { useCan } from "@/lib/auth";
+import { useFeature } from "@/lib/features";
 import { useManaged } from "@/lib/managed";
 import { isLive, useInstances, useModels } from "@/lib/queries";
 import { cn, copyText, formatDuration, formatNumber } from "@/lib/utils";
@@ -51,16 +52,20 @@ type ChatTurn = {
 
 const STARTER_PROMPTS = [
   {
-    label: "Explain quantization",
-    prompt: "Explain GGUF quantization levels (Q4_K_M vs Q8_0) concisely with practical tradeoffs.",
+    label: "Explain neural networks",
+    prompt: "Explain how neural networks work in simple terms, using an everyday analogy.",
   },
   {
-    label: "Write a Go test",
-    prompt: "Write a clean table-driven Go unit test for an HTTP health handler using net/http/httptest.",
+    label: "Summarize text",
+    prompt: "Help me summarize a short article or email into 3 clear bullet points. Ask me to paste it.",
   },
   {
-    label: "Reduce TTFT",
-    prompt: "What causes high time-to-first-token (TTFT) in local LLM inference, and how can I lower it?",
+    label: "Brainstorm a weekend project",
+    prompt: "Help me brainstorm 5 fun, practical ideas for a weekend project I can finish in a couple of days.",
+  },
+  {
+    label: "Draft a polite follow-up",
+    prompt: "Draft a brief, polite follow-up message checking in on an email I sent a week ago.",
   },
 ] as const;
 
@@ -331,6 +336,8 @@ export function PlaygroundPage() {
   const canRead = useCan("models.read");
   const canLoad = useCan("models.load");
   const canSystem = useCan("system.read");
+  const rawOn = useFeature("raw_flags");
+  const linking = useFeature("linking");
   const managed = useManaged();
 
   const models = useModels(undefined, canRead);
@@ -424,7 +431,13 @@ export function PlaygroundPage() {
   const [minP, setMinP] = useState(initialSaved.minP);
   const [seed, setSeed] = useState(initialSaved.seed);
   const [stop, setStop] = useState(initialSaved.stop);
-  const [showParams, setShowParams] = useState(true);
+  const [showParams, setShowParams] = useState(rawOn);
+  const paramsTouchedRef = useRef(false);
+  useEffect(() => {
+    if (!paramsTouchedRef.current) {
+      setShowParams(rawOn);
+    }
+  }, [rawOn]);
 
   const [editingTurnId, setEditingTurnId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState("");
@@ -795,7 +808,10 @@ export function PlaygroundPage() {
             <Button
               variant={showParams ? "secondary" : "ghost"}
               size="sm"
-              onClick={() => setShowParams((v) => !v)}
+              onClick={() => {
+                paramsTouchedRef.current = true;
+                setShowParams((v) => !v);
+              }}
               aria-expanded={showParams}
               aria-label="Toggle parameters"
             >
@@ -826,11 +842,16 @@ export function PlaygroundPage() {
                     No models are configured yet.{" "}
                     <Link to="/models" className="text-accent hover:underline">
                       Add a model
-                    </Link>{" "}
-                    or link another computer in{" "}
-                    <Link to="/network" className="text-accent hover:underline">
-                      Network
-                    </Link>{" "}
+                    </Link>
+                    {linking ? (
+                      <>
+                        {" "}
+                        or link another computer in{" "}
+                        <Link to="/network" className="text-accent hover:underline">
+                          Network
+                        </Link>
+                      </>
+                    ) : null}{" "}
                     to start chatting.
                   </p>
                 ) : (
@@ -1116,96 +1137,100 @@ export function PlaygroundPage() {
             />
           </Field>
 
-          <Field
-            label="Top P"
-            htmlFor="pg-top-p"
-            aside={<span className="font-mono text-[11.5px] text-muted tabular">0.0 – 1.0</span>}
-          >
-            <Input
-              id="pg-top-p"
-              type="number"
-              min={0}
-              max={1}
-              step={0.05}
-              value={topP}
-              onChange={(e) => setTopP(e.target.value)}
-              onBlur={() => {
-                if (topP.trim() === "") {
-                  setTopP("");
-                  return;
-                }
-                const n = Number(topP);
-                setTopP(Number.isFinite(n) ? clamp(n, 0, 1).toString() : "");
-              }}
-              placeholder="Default"
-              className="font-mono text-[13px] tabular"
-            />
-          </Field>
+          {rawOn ? (
+            <>
+              <Field
+                label="Top P"
+                htmlFor="pg-top-p"
+                aside={<span className="font-mono text-[11.5px] text-muted tabular">0.0 – 1.0</span>}
+              >
+                <Input
+                  id="pg-top-p"
+                  type="number"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={topP}
+                  onChange={(e) => setTopP(e.target.value)}
+                  onBlur={() => {
+                    if (topP.trim() === "") {
+                      setTopP("");
+                      return;
+                    }
+                    const n = Number(topP);
+                    setTopP(Number.isFinite(n) ? clamp(n, 0, 1).toString() : "");
+                  }}
+                  placeholder="Default"
+                  className="font-mono text-[13px] tabular"
+                />
+              </Field>
 
-          <Field
-            label="Min P"
-            htmlFor="pg-min-p"
-            aside={<span className="font-mono text-[11.5px] text-muted tabular">0.0 – 1.0</span>}
-          >
-            <Input
-              id="pg-min-p"
-              type="number"
-              min={0}
-              max={1}
-              step={0.05}
-              value={minP}
-              onChange={(e) => setMinP(e.target.value)}
-              onBlur={() => {
-                if (minP.trim() === "") {
-                  setMinP("");
-                  return;
-                }
-                const n = Number(minP);
-                setMinP(Number.isFinite(n) ? clamp(n, 0, 1).toString() : "");
-              }}
-              placeholder="Default"
-              className="font-mono text-[13px] tabular"
-            />
-          </Field>
+              <Field
+                label="Min P"
+                htmlFor="pg-min-p"
+                aside={<span className="font-mono text-[11.5px] text-muted tabular">0.0 – 1.0</span>}
+              >
+                <Input
+                  id="pg-min-p"
+                  type="number"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={minP}
+                  onChange={(e) => setMinP(e.target.value)}
+                  onBlur={() => {
+                    if (minP.trim() === "") {
+                      setMinP("");
+                      return;
+                    }
+                    const n = Number(minP);
+                    setMinP(Number.isFinite(n) ? clamp(n, 0, 1).toString() : "");
+                  }}
+                  placeholder="Default"
+                  className="font-mono text-[13px] tabular"
+                />
+              </Field>
 
-          <Field
-            label="Seed"
-            htmlFor="pg-seed"
-            aside={<span className="font-mono text-[11.5px] text-muted">blank = random</span>}
-          >
-            <Input
-              id="pg-seed"
-              type="number"
-              step={1}
-              value={seed}
-              onChange={(e) => setSeed(e.target.value)}
-              onBlur={() => {
-                if (seed.trim() === "") {
-                  setSeed("");
-                  return;
-                }
-                const n = Number(seed);
-                setSeed(Number.isFinite(n) ? String(Math.trunc(n)) : "");
-              }}
-              placeholder="Random"
-              className="font-mono text-[13px] tabular"
-            />
-          </Field>
+              <Field
+                label="Seed"
+                htmlFor="pg-seed"
+                aside={<span className="font-mono text-[11.5px] text-muted">blank = random</span>}
+              >
+                <Input
+                  id="pg-seed"
+                  type="number"
+                  step={1}
+                  value={seed}
+                  onChange={(e) => setSeed(e.target.value)}
+                  onBlur={() => {
+                    if (seed.trim() === "") {
+                      setSeed("");
+                      return;
+                    }
+                    const n = Number(seed);
+                    setSeed(Number.isFinite(n) ? String(Math.trunc(n)) : "");
+                  }}
+                  placeholder="Random"
+                  className="font-mono text-[13px] tabular"
+                />
+              </Field>
 
-          <Field
-            label="Stop sequences"
-            htmlFor="pg-stop"
-            aside={<span className="font-mono text-[11.5px] text-muted">comma-separated</span>}
-          >
-            <Input
-              id="pg-stop"
-              type="text"
-              value={stop}
-              onChange={(e) => setStop(e.target.value)}
-              placeholder="e.g. END, ###"
-              className="font-mono text-[13px]"
-            />
-          </Field>
+              <Field
+                label="Stop sequences"
+                htmlFor="pg-stop"
+                aside={<span className="font-mono text-[11.5px] text-muted">comma-separated</span>}
+              >
+                <Input
+                  id="pg-stop"
+                  type="text"
+                  value={stop}
+                  onChange={(e) => setStop(e.target.value)}
+                  placeholder="e.g. END, ###"
+                  className="font-mono text-[13px]"
+                />
+              </Field>
+            </>
+          ) : null}
 
           {turns.length === 0 ? (
             <div className="space-y-2 border-t border-line pt-4">

@@ -32,6 +32,11 @@ export function UsagePanel() {
   const [detailKeyId, setDetailKeyId] = useState<string | null>(null);
   const costs = useFeature("costs");
   const [unit, setUnit] = usePref<string>("usage.unit", "tokens_out");
+  const unitOptions = useMemo(
+    () => UNITS.filter((u) => costs || u.value !== "cost").map((u) => ({ value: u.value, label: u.label })),
+    [costs],
+  );
+  const activeUnit = !costs && unit === "cost" ? "tokens_out" : unit;
   const q = useQuery({
     queryKey: ["keys", "usage-all", from, to],
     queryFn: () => api.get<{ rows: UsageRow[]; computers: UsageComputer[]; now: number }>("/usage", { from, to }),
@@ -47,16 +52,16 @@ export function UsagePanel() {
   const names = useMemo(() => new Map((keys.data ?? []).map((k) => [k.id, k.name])), [keys.data]);
   const rows = q.data?.rows ?? [];
   const computers = q.data?.computers ?? [];
-  const perKey = useMemo(() => group(rows, "KeyID", unit), [rows, unit]);
-  const perTarget = useMemo(() => group(rows, "Target", unit), [rows, unit]);
+  const perKey = useMemo(() => group(rows, "KeyID", activeUnit), [rows, activeUnit]);
+  const perTarget = useMemo(() => group(rows, "Target", activeUnit), [rows, activeUnit]);
   const total = perKey.reduce((a, [, v]) => a + v, 0);
 
   const exportJson = () => {
     const summary = {
       from,
       to,
-      unit,
-      unit_label: unitLabel(unit),
+      unit: activeUnit,
+      unit_label: unitLabel(activeUnit),
       total,
       by_key: perKey.map(([key_id, amount]) => ({
         key_id,
@@ -84,7 +89,7 @@ export function UsagePanel() {
           <label htmlFor="u-unit" className="mb-1 block text-xs text-muted">
             Measure
           </label>
-          <Select id="u-unit" value={unit} onChange={setUnit} options={UNITS.map((u) => ({ value: u.value, label: u.label }))} />
+          <Select id="u-unit" value={activeUnit} onChange={setUnit} options={unitOptions} />
         </div>
         <div>
           <label htmlFor="u-from" className="mb-1 block text-xs text-muted">
@@ -100,7 +105,7 @@ export function UsagePanel() {
         </div>
         <div className="ml-auto flex items-end gap-3">
           <div className="text-right">
-            <div className="text-xs text-muted">Total · {unitLabel(unit)}</div>
+            <div className="text-xs text-muted">Total · {unitLabel(activeUnit)}</div>
             <div className="text-lg font-semibold tabular">{formatNumber(total, 2)}</div>
           </div>
           <Button size="sm" variant="outline" onClick={exportJson} disabled={!q.data || q.isLoading}>
@@ -128,7 +133,7 @@ export function UsagePanel() {
               <thead>
                 <tr>
                   <th>Key</th>
-                  <th className="text-right">{unitLabel(unit)}</th>
+                  <th className="text-right">{unitLabel(activeUnit)}</th>
                 </tr>
               </thead>
               <tbody>
@@ -170,7 +175,7 @@ export function UsagePanel() {
               <thead>
                 <tr>
                   <th>Target</th>
-                  <th className="text-right">{unitLabel(unit)}</th>
+                  <th className="text-right">{unitLabel(activeUnit)}</th>
                 </tr>
               </thead>
               <tbody>
@@ -185,7 +190,7 @@ export function UsagePanel() {
           </Card>
         </div>
       )}
-      {q.data ? <ComputerBreakdown rows={rows} computers={computers} now={q.data.now} unit={unit} /> : null}
+      {q.data ? <ComputerBreakdown rows={rows} computers={computers} now={q.data.now} unit={activeUnit} /> : null}
       <Dialog open={!!detailKeyId} onOpenChange={(o) => !o && setDetailKeyId(null)}>
         {detailKeyId ? (
           <KeyDetailDialog apiKey={keyMap.get(detailKeyId) ?? ({ id: detailKeyId, name: detailKeyId } as ApiKey)} />

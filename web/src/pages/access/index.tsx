@@ -1,5 +1,6 @@
 import { BarChart3, KeyRound, Link2, Monitor, Users } from "lucide-react";
 import { useCan, useMe } from "@/lib/auth";
+import { useFeature } from "@/lib/features";
 import { useTabPref } from "@/lib/tab-pref";
 import { PageHeader } from "@/components/ui/misc";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -14,7 +15,8 @@ export function AccessPage() {
   const keys = useCan("keys.manage");
   const accounts = useCan("accounts.manage");
   const usage = useCan("keys.admin");
-  const shares = useCan("shares.create");
+  const opsOn = useFeature("ops");
+  const shares = useCan("shares.create") && opsOn;
   const isAccount = me.kind === "account";
   const first = keys ? "keys" : accounts ? "accounts" : shares ? "shared" : isAccount ? "sessions" : "usage";
   const [tab, setTab] = useTabPref("access", first, [

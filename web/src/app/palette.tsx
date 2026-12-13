@@ -84,7 +84,12 @@ export function CommandPalette({ state }: { state: { open: boolean; setOpen: (v:
               {can("models.read") && models.data?.length ? (
                 <Command.Group heading="Models" className={group}>
                   {models.data.map((m) => (
-                    <Command.Item key={m.id} value={`model ${m.id} ${m.name}`} onSelect={() => go(`/models/${seg(m.id)}`)} className={item}>
+                    <Command.Item
+                      key={m.id}
+                      value={`model ${m.id} ${m.name}`}
+                      onSelect={() => run(() => nav({ to: "/models/$id", params: { id: m.id } }))}
+                      className={item}
+                    >
                       <Boxes />
                       <span className="flex-1 truncate">{m.name}</span>
                       <span className="text-xs text-faint">{m.install_id}</span>
@@ -119,7 +124,12 @@ export function CommandPalette({ state }: { state: { open: boolean; setOpen: (v:
               {can("installs.read") && installs.data?.length ? (
                 <Command.Group heading="Engines" className={group}>
                   {installs.data.map((i) => (
-                    <Command.Item key={i.id} value={`engine ${i.id} ${i.name}`} onSelect={() => go(`/engines/${seg(i.id)}`)} className={item}>
+                    <Command.Item
+                      key={i.id}
+                      value={`engine ${i.id} ${i.name}`}
+                      onSelect={() => run(() => nav({ to: "/engines/$id", params: { id: i.id } }))}
+                      className={item}
+                    >
                       <Cpu />
                       {i.name} <span className="text-xs text-faint">{i.id}</span>
                     </Command.Item>

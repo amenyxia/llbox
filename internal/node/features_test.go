@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/amenyxia/llbox/internal/catalog"
 	"github.com/amenyxia/llbox/internal/models"
 	"github.com/amenyxia/llbox/internal/params"
 )
@@ -44,8 +45,8 @@ func getFeatures(t *testing.T, m *meshNode) map[string]struct {
 			Reason                    string
 		}{f.Enabled, f.InUse, f.Effective, f.Reason}
 	}
-	if len(out) != 7 {
-		t.Fatalf("want 7 features, got %d", len(out))
+	if len(out) != 8 {
+		t.Fatalf("want 8 features, got %d", len(out))
 	}
 	return out
 }
@@ -110,10 +111,128 @@ func TestFeaturesInUsePerFeature(t *testing.T) {
 	}
 
 	// Untouched features stay off.
-	for _, name := range []string{"linking", "workers", "raw_flags"} {
+	for _, name := range []string{"linking", "workers", "raw_flags", "ops"} {
 		if f[name].InUse || f[name].Effective {
 			t.Fatalf("%s: %+v", name, f[name])
 		}
+	}
+}
+
+func TestOpsAndBroadenedRawFlagsInUse(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a node")
+	}
+	ctx := context.Background()
+	a := startMeshNode(t, "alpha", "alice")
+
+	// Empty param_layers row does not mark raw_flags in use.
+	if _, err := a.n.db.ExecContext(ctx, `INSERT INTO param_layers(scope, params, updated_at) VALUES ('profile:empty', '{}', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if f := getFeatures(t, a); f["raw_flags"].InUse {
+		t.Fatalf("empty param_layers should not trigger raw_flags: %+v", f["raw_flags"])
+	}
+
+	// Non-empty param_layers row marks raw_flags in use.
+	if _, err := a.n.db.ExecContext(ctx, `INSERT INTO param_layers(scope, params, updated_at) VALUES ('profile:fast', '{"threads":"8"}', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if f := getFeatures(t, a); !f["raw_flags"].InUse || !f["raw_flags"].Effective {
+		t.Fatalf("non-empty param_layers should trigger raw_flags: %+v", f["raw_flags"])
+	}
+	if _, err := a.n.db.ExecContext(ctx, `DELETE FROM param_layers`); err != nil {
+		t.Fatal(err)
+	}
+
+	// library_ini preset marks raw_flags in use.
+	if _, err := a.n.db.ExecContext(ctx, `INSERT INTO library_ini(name, text, updated_by, updated_at) VALUES ('default', '[m]\nctx-size=4096\n', 'alice', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if f := getFeatures(t, a); !f["raw_flags"].InUse || !strings.Contains(f["raw_flags"].Reason, ".ini") {
+		t.Fatalf("library_ini should trigger raw_flags: %+v", f["raw_flags"])
+	}
+	if _, err := a.n.db.ExecContext(ctx, `DELETE FROM library_ini`); err != nil {
+		t.Fatal(err)
+	}
+
+	// ops: scheduling policy.
+	if err := a.n.db.SetSetting(ctx, schedPolicyKey, "groups:\n  gpu: {members: [qwen], mode: exclusive}\n"); err != nil {
+		t.Fatal(err)
+	}
+	if f := getFeatures(t, a); !f["ops"].InUse || !f["ops"].Effective {
+		t.Fatalf("sched.policy should trigger ops: %+v", f["ops"])
+	}
+	if err := a.n.db.SetSetting(ctx, schedPolicyKey, ""); err != nil {
+		t.Fatal(err)
+	}
+	if f := getFeatures(t, a); f["ops"].InUse {
+		t.Fatalf("cleared sched.policy should not trigger ops: %+v", f["ops"])
+	}
+
+	// ops: custom catalog.
+	if err := a.n.db.SetSetting(ctx, catalog.SettingKey, `["https://example.com/catalog.yaml"]`); err != nil {
+		t.Fatal(err)
+	}
+	if f := getFeatures(t, a); !f["ops"].InUse {
+		t.Fatalf("custom catalog should trigger ops: %+v", f["ops"])
+	}
+	if err := a.n.db.SetSetting(ctx, catalog.SettingKey, `[]`); err != nil {
+		t.Fatal(err)
+	}
+	if f := getFeatures(t, a); f["ops"].InUse {
+		t.Fatalf("empty catalog list should not trigger ops: %+v", f["ops"])
+	}
+
+	// ops: active share (revoked share does not trigger).
+	if _, err := a.n.db.ExecContext(ctx, `INSERT INTO shares(id, token_hash, kind, title, blob, sha256, created_by, created_at, expires_at, revoked_at)
+		VALUES ('s1', 'h1', 'recipe', 't', X'01', 'abc', 'a1', 1, 9999999999999, 12345)`); err != nil {
+		t.Fatal(err)
+	}
+	if f := getFeatures(t, a); f["ops"].InUse {
+		t.Fatalf("revoked share should not trigger ops: %+v", f["ops"])
+	}
+	if _, err := a.n.db.ExecContext(ctx, `INSERT INTO shares(id, token_hash, kind, title, blob, sha256, created_by, created_at, expires_at, revoked_at)
+		VALUES ('s2', 'h2', 'recipe', 't', X'01', 'def', 'a1', 1, 9999999999999, NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if f := getFeatures(t, a); !f["ops"].InUse {
+		t.Fatalf("active share should trigger ops: %+v", f["ops"])
+	}
+	if _, err := a.n.db.ExecContext(ctx, `DELETE FROM shares`); err != nil {
+		t.Fatal(err)
+	}
+
+	// ops: active API key with capabilities or allow_cidrs.
+	s, body := a.do(t, "POST", "/api/v2/keys", `{"name":"plain","grants":{"models":["*"]}}`)
+	if s/100 != 2 {
+		t.Fatalf("plain key: %d %s", s, body)
+	}
+	if f := getFeatures(t, a); f["ops"].InUse {
+		t.Fatalf("plain key should not trigger ops: %+v", f["ops"])
+	}
+
+	s, body = a.do(t, "POST", "/api/v2/keys", `{"name":"capkey","grants":{"models":["*"],"capabilities":["models.read"]}}`)
+	if s/100 != 2 {
+		t.Fatalf("cap key: %d %s", s, body)
+	}
+	var kr struct{ Key struct{ ID string } }
+	json.Unmarshal(body, &kr)
+	if f := getFeatures(t, a); !f["ops"].InUse {
+		t.Fatalf("key with capabilities should trigger ops: %+v", f["ops"])
+	}
+	if s, b := a.do(t, "DELETE", "/api/v2/keys/"+kr.Key.ID, ""); s/100 != 2 {
+		t.Fatalf("revoke cap key: %d %s", s, b)
+	}
+	if f := getFeatures(t, a); f["ops"].InUse {
+		t.Fatalf("revoked cap key should not trigger ops: %+v", f["ops"])
+	}
+
+	s, body = a.do(t, "POST", "/api/v2/keys", `{"name":"cidrkey","grants":{"models":["*"]},"allow_cidrs":["10.0.0.0/8"]}`)
+	if s/100 != 2 {
+		t.Fatalf("cidr key: %d %s", s, body)
+	}
+	if f := getFeatures(t, a); !f["ops"].InUse {
+		t.Fatalf("key with allow_cidrs should trigger ops: %+v", f["ops"])
 	}
 }
 

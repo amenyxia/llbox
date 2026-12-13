@@ -7,6 +7,7 @@ import {
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
 import { useCan, useMe } from "@/lib/auth";
+import { useFeature } from "@/lib/features";
 import { useComputers } from "@/lib/managed";
 import { usePref } from "@/lib/prefs";
 import { Select } from "@/components/ui/select";
@@ -497,10 +498,10 @@ function PinnedPanels() {
 function GetStarted({ hasEngine, hasModel }: { hasEngine: boolean; hasModel: boolean }) {
   const { can } = useMe();
   const steps = [
-    { to: "/engines", icon: <Cpu />, title: "Install an engine", text: "Build or fetch llama.cpp, vLLM, SGLang, MLX, or ComfyUI.", cap: "installs.manage", done: hasEngine },
-    { to: "/files", icon: <Download />, title: "Download a model", text: "Search Hugging Face and download GGUF files.", cap: "files.manage", done: hasModel },
-    { to: "/models", icon: <Play />, title: "Load and test", text: "Configure parameters, load, and benchmark.", cap: "models.load", done: false },
-    { to: "/catalog", icon: <Store />, title: "Browse the catalog", text: "Recipes for runners and AI web apps.", cap: "installs.read", done: false },
+    { to: "/engines", icon: <Cpu />, title: "Install an AI engine", text: "Pick a local AI runner like llama.cpp, MLX, or vLLM.", cap: "installs.manage", done: hasEngine },
+    { to: "/files", icon: <Download />, title: "Download a model", text: "Search Hugging Face and download a model to this computer.", cap: "files.manage", done: hasModel },
+    { to: "/playground", icon: <Play />, title: "Start chatting", text: "Pick a model and try it out right in your browser.", cap: "models.load", done: false },
+    { to: "/catalog", icon: <Store />, title: "Browse the catalog", text: "One-click installs for AI engines and local web apps.", cap: "installs.read", done: false },
   ].filter((s) => can(s.cap));
 
   if (steps.length === 0) return null;
@@ -540,6 +541,7 @@ export function HomePage() {
   const canModels = useCan("models.read");
   const canInstalls = useCan("installs.read");
   const canSystem = useCan("system.read");
+  const ops = useFeature("ops");
 
   const sys = useSystem(canSystem);
   const hw = useHardware(canSystem);
@@ -621,7 +623,7 @@ export function HomePage() {
         </div>
         <div className="space-y-8">
           {canInstalls ? <TasksCard /> : null}
-          {canModels && sched.data ? <MemoryCard s={sched.data} hw={hw.data} /> : null}
+          {ops && canModels && sched.data ? <MemoryCard s={sched.data} hw={hw.data} /> : null}
           {hw.data ? <HardwareCard hw={hw.data} /> : null}
         </div>
       </div>

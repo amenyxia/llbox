@@ -1,7 +1,10 @@
 import { lazy, Suspense, type ComponentType } from "react";
-import { createRootRoute, createRoute, createRouter, Link, retainSearchParams } from "@tanstack/react-router";
+import { createRootRoute, createRoute, createRouter, Link, retainSearchParams, type ErrorComponentProps } from "@tanstack/react-router";
+import { AlertTriangle, Compass, RotateCw } from "lucide-react";
+import { errorMessage } from "@/lib/api";
+import { isChunkLoadError, reloadOnceForChunkError } from "@/lib/chunk-reload";
+import { Button } from "@/components/ui/button";
 import { Empty, Skeleton } from "@/components/ui/misc";
-import { Compass } from "lucide-react";
 import { Shell } from "./shell";
 import { HomePage } from "@/pages/home";
 
@@ -13,7 +16,17 @@ const pageFallback = (
 );
 
 function lazyRoute(loader: () => Promise<ComponentType>) {
-  const Comp = lazy(() => loader().then((c) => ({ default: c })));
+  const create = () =>
+    lazy(() =>
+      loader()
+        .then((c) => ({ default: c }))
+        .catch((err) => {
+          if (isChunkLoadError(err) && reloadOnceForChunkError()) return new Promise<never>(() => {});
+          Comp = create();
+          throw err;
+        }),
+    );
+  let Comp = create();
   return function LazyRoute() {
     return (
       <Suspense fallback={pageFallback}>
@@ -24,7 +37,17 @@ function lazyRoute(loader: () => Promise<ComponentType>) {
 }
 
 function lazyDetailRoute(loader: () => Promise<ComponentType<{ id: string }>>) {
-  const Comp = lazy(() => loader().then((c) => ({ default: c })));
+  const create = () =>
+    lazy(() =>
+      loader()
+        .then((c) => ({ default: c }))
+        .catch((err) => {
+          if (isChunkLoadError(err) && reloadOnceForChunkError()) return new Promise<never>(() => {});
+          Comp = create();
+          throw err;
+        }),
+    );
+  let Comp = create();
   return function LazyDetailRoute({ id }: { id: string }) {
     return (
       <Suspense fallback={pageFallback}>
@@ -106,7 +129,32 @@ const tree = root.addChildren([
   docsTopic,
 ]);
 
-export const router = createRouter({ routeTree: tree, defaultPreload: "intent", scrollRestoration: true });
+function RouteError({ error, reset }: ErrorComponentProps) {
+  return (
+    <div className="mx-auto my-12 w-full max-w-md rounded-[3px] border border-line bg-surface p-6 text-center">
+      <div className="mx-auto mb-3 grid size-10 place-items-center rounded-[3px] bg-bad-soft text-bad">
+        <AlertTriangle className="size-5" />
+      </div>
+      <h1 className="text-base font-semibold">Couldn&rsquo;t load this page</h1>
+      <p className="mt-1 text-[13px] leading-relaxed text-muted">{errorMessage(error)}</p>
+      <div className="mt-4 flex items-center justify-center gap-2">
+        <Button variant="secondary" onClick={reset}>
+          Try again
+        </Button>
+        <Button variant="primary" onClick={() => window.location.reload()}>
+          <RotateCw /> Reload page
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+export const router = createRouter({
+  routeTree: tree,
+  defaultPreload: "intent",
+  scrollRestoration: true,
+  defaultErrorComponent: RouteError,
+});
 
 declare module "@tanstack/react-router" {
   interface Register {

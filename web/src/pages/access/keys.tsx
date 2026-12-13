@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Copy, Gauge, KeyRound, Pencil, Plus, Search, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Copy, Gauge, KeyRound, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage, seg } from "@/lib/api";
 import { useCan, useMe } from "@/lib/auth";
@@ -24,7 +24,13 @@ import { PatternInput } from "./shared";
 type Capability = { name: string; description: string };
 type Routes = { models: { model: string; name: string; protocols: string[] }[]; mounts: { name: string }[] };
 type StatusFilter = "active" | "inactive" | "all";
-type TemplateId = "chat" | "readonly" | "admin";
+type TemplateId = "chat" | "mcp" | "readonly" | "admin";
+type McpSnippetTab = "http" | "stdio";
+
+const MCP_SNIPPET_TABS: readonly { value: McpSnippetTab; label: string }[] = [
+  { value: "http", label: "Streamable HTTP" },
+  { value: "stdio", label: "Claude Desktop / Cursor / Windsurf (stdio)" },
+];
 
 const STATUS_OPTIONS: readonly { value: StatusFilter; label: string }[] = [
   { value: "active", label: "Active" },
@@ -32,9 +38,11 @@ const STATUS_OPTIONS: readonly { value: StatusFilter; label: string }[] = [
   { value: "all", label: "All" },
 ];
 
+const MCP_CAPS = ["system.read", "models.read", "models.edit", "models.load", "installs.read", "files.read", "history.read"] as const;
 const READ_ONLY_CAPS = ["system.read", "models.read", "installs.read", "files.read", "history.read"] as const;
 const KEY_TEMPLATES: { id: TemplateId; label: string; hint: string }[] = [
   { id: "chat", label: "Chat / Gateway only", hint: "Models only, no management access" },
+  { id: "mcp", label: "MCP", hint: "Models + MCP tools for Claude Desktop, Cursor & Windsurf" },
   { id: "readonly", label: "Read-only", hint: "Inspect status, models and history" },
   { id: "admin", label: "Full admin", hint: "All models and management scopes" },
 ];
@@ -77,6 +85,7 @@ export function KeysPanel() {
   const canAccounts = useCan("accounts.manage");
   const canManageSettings = useCan("settings.manage");
   const limitsOn = useFeature("limits");
+  const opsOn = useFeature("ops");
   const [all, setAll] = useState(false);
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<StatusFilter>("active");
@@ -97,6 +106,7 @@ export function KeysPanel() {
   });
   const prefixQ = useQuery({
     queryKey: ["keys", "prefix"],
+    enabled: canManageSettings && opsOn,
     queryFn: () => api.get<{ prefix: string; default: string }>("/keys/prefix"),
   });
   const savePrefix = useMutation({
@@ -173,7 +183,7 @@ export function KeysPanel() {
           <SegmentedControl label="Filter keys by status" value={status} onChange={setStatus} options={STATUS_OPTIONS} />
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          {canManageSettings ? (
+          {canManageSettings && opsOn ? (
             <form
               className="flex items-center gap-1.5"
               onSubmit={(e) => {
@@ -326,9 +336,46 @@ function SecretBody({ apiKey, secret }: { apiKey: ApiKey; secret: string }) {
   const canSystem = useCan("system.read");
   const sys = useSystem(canSystem);
   const [done, setDone] = useState<string>("");
+  const [mcpTab, setMcpTab] = useState<McpSnippetTab>("http");
   const base = gatewayBase(sys.data?.listen.gateway);
+  const hasModels = apiKey.grants.models.length > 0;
+  const hasCaps = apiKey.grants.capabilities.length > 0;
   const model = apiKey.grants.models.find((m) => !m.startsWith("re:") && !/[*?[]/.test(m)) ?? "MODEL_NAME";
   const curl = `curl ${base}/v1/chat/completions \\\n  -H "Authorization: Bearer ${secret}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model": "${model}", "messages": [{"role": "user", "content": "Hello!"}]}'`;
+  const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost:8470";
+  const host = typeof window !== "undefined" ? window.location.hostname : "localhost";
+  const isLocalhost = host === "127.0.0.1" || host === "localhost" || host === "::1";
+  const mcpHttpJson = JSON.stringify(
+    {
+      mcpServers: {
+        llbox: {
+          type: "http",
+          url: `${origin}/mcp`,
+          headers: {
+            Authorization: `Bearer ${secret}`,
+          },
+        },
+      },
+    },
+    null,
+    2,
+  );
+  const mcpStdioJson = JSON.stringify(
+    {
+      mcpServers: {
+        llbox: {
+          command: "llbox",
+          args: isLocalhost ? ["mcp"] : ["mcp", "--url", origin],
+          env: {
+            LLBOX_API_KEY: secret,
+          },
+        },
+      },
+    },
+    null,
+    2,
+  );
+  const mcpSnippet = mcpTab === "http" ? mcpHttpJson : mcpStdioJson;
   const copy = async (what: string, text: string) => {
     if (await copyText(text)) {
       setDone(what);
@@ -356,18 +403,43 @@ function SecretBody({ apiKey, secret }: { apiKey: ApiKey; secret: string }) {
             </Button>
           </div>
         </div>
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between">
-            <div className="text-[13px] font-medium">Try it from a terminal</div>
-            <Button size="sm" variant="ghost" onClick={() => copy("curl", curl)}>
-              {done === "curl" ? <Check /> : <Copy />} Copy
-            </Button>
+        {hasModels ? (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <div className="text-[13px] font-medium">Try it from a terminal</div>
+              <Button size="sm" variant="ghost" onClick={() => copy("curl", curl)}>
+                {done === "curl" ? <Check /> : <Copy />} Copy
+              </Button>
+            </div>
+            <Code>{curl}</Code>
+            <p className="text-xs text-muted">
+              Base URL: <code className="font-mono">{base}/v1</code>
+            </p>
           </div>
-          <Code>{curl}</Code>
-          <p className="text-xs text-muted">
-            Base URL: <code className="font-mono">{base}/v1</code>
-          </p>
-        </div>
+        ) : null}
+        {hasCaps ? (
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-[13px] font-medium">MCP client setup</div>
+              <Button size="sm" variant="ghost" onClick={() => copy(`mcp-${mcpTab}`, mcpSnippet)}>
+                {done === `mcp-${mcpTab}` ? <Check /> : <Copy />} {done === `mcp-${mcpTab}` ? "Copied" : "Copy"}
+              </Button>
+            </div>
+            <SegmentedControl label="MCP client transport" value={mcpTab} onChange={setMcpTab} options={MCP_SNIPPET_TABS} />
+            <Code>{mcpSnippet}</Code>
+            <p className="text-xs text-muted">
+              {mcpTab === "http" ? (
+                <>
+                  Endpoint: <code className="font-mono">{origin}/mcp</code>
+                </>
+              ) : (
+                <>
+                  Requires the <code className="font-mono">llbox</code> CLI on your PATH.
+                </>
+              )}
+            </p>
+          </div>
+        ) : null}
       </div>
     </DialogContent>
   );
@@ -401,8 +473,18 @@ function KeyDialog({
   const canModels = useCan("models.read");
   const admin = useCan("keys.admin");
   const limitsOn = useFeature("limits");
+  const linkingOn = useFeature("linking");
+  const opsOn = useFeature("ops");
   const qc = useQueryClient();
   const g = existing?.grants;
+
+  const hasAdvancedSet =
+    Boolean(existing) &&
+    ((g?.mounts.length ?? 0) > 0 ||
+      (g?.protocols.length ?? 0) > 0 ||
+      (g?.capabilities.length ?? 0) > 0 ||
+      (existing?.allow_cidrs.length ?? 0) > 0 ||
+      g?.choose_computer === false);
 
   const [name, setName] = useState(existing?.name ?? "");
   const [models, setModels] = useState<string[]>(g ? g.models : ["*"]);
@@ -415,6 +497,7 @@ function KeyDialog({
   const [cidrs, setCidrs] = useState((existing?.allow_cidrs ?? []).join(", "));
   const [rpm, setRpm] = useState("");
   const [conc, setConc] = useState("");
+  const [advancedOpen, setAdvancedOpen] = useState(() => opsOn || hasAdvancedSet);
 
   const routes = useQuery({ queryKey: ["status", "routes"], queryFn: () => api.get<Routes>("/routes"), enabled: open && canModels });
   const capList = useQuery({
@@ -424,12 +507,16 @@ function KeyDialog({
     staleTime: 5 * 60_000,
   });
   const mine = useMemo(() => (capList.data ?? []).filter((c) => me.capabilities.includes(c.name)), [capList.data, me.capabilities]);
+  const mcpCaps = useMemo(() => MCP_CAPS.filter((c) => me.capabilities.includes(c)), [me.capabilities]);
   const readOnlyCaps = useMemo(() => READ_ONLY_CAPS.filter((c) => me.capabilities.includes(c)), [me.capabilities]);
   const adminCaps = useMemo(() => (mine.length ? mine.map((c) => c.name) : [...me.capabilities]), [mine, me.capabilities]);
 
   const activeTemplate: TemplateId | null = useMemo(() => {
     if (existing || protocols.length > 0 || mounts.length > 0) return null;
     if (models.length === 1 && models[0] === "*" && choose && !manage && caps.length === 0) return "chat";
+    if (models.length === 1 && models[0] === "*" && choose && manage && mcpCaps.length > 0 && caps.length === mcpCaps.length && mcpCaps.every((c) => caps.includes(c))) {
+      return "mcp";
+    }
     if (models.length === 0 && !choose && manage && readOnlyCaps.length > 0 && caps.length === readOnlyCaps.length && readOnlyCaps.every((c) => caps.includes(c))) {
       return "readonly";
     }
@@ -437,7 +524,7 @@ function KeyDialog({
       return "admin";
     }
     return null;
-  }, [existing, protocols.length, mounts.length, models, choose, manage, caps, readOnlyCaps, adminCaps]);
+  }, [existing, protocols.length, mounts.length, models, choose, manage, caps, mcpCaps, readOnlyCaps, adminCaps]);
 
   const applyTemplate = (id: TemplateId) => {
     if (id === "chat") {
@@ -447,6 +534,13 @@ function KeyDialog({
       setChoose(true);
       setManage(false);
       setCaps([]);
+    } else if (id === "mcp") {
+      setModels(["*"]);
+      setMounts([]);
+      setProtocols([]);
+      setChoose(true);
+      setManage(true);
+      setCaps([...mcpCaps]);
     } else if (id === "readonly") {
       setModels([]);
       setMounts([]);
@@ -511,6 +605,109 @@ function KeyDialog({
 
   const nothing = models.length === 0 && mounts.length === 0 && !(manage && caps.length);
   const toggle = <T,>(list: T[], v: T) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
+  const showAdvanced = opsOn || advancedOpen;
+
+  const templatePicker = !existing ? (
+    <Field label="Key template" help="Quickly pre-fill scopes, or customize below.">
+      <div className="flex flex-wrap gap-1.5">
+        {KEY_TEMPLATES.map((t) => {
+          const active = activeTemplate === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              aria-pressed={active}
+              title={t.hint}
+              onClick={() => applyTemplate(t.id)}
+              className={cn(
+                "inline-flex h-7 items-center rounded-[3px] border px-2.5 text-[12.5px] font-medium transition-colors",
+                active ? "border-accent bg-accent-soft text-accent" : "border-line bg-surface text-muted hover:border-line-strong hover:text-fg",
+              )}
+            >
+              {t.label}
+            </button>
+          );
+        })}
+      </div>
+    </Field>
+  ) : null;
+
+  const advancedFields = (
+    <>
+      {!opsOn ? templatePicker : null}
+
+      {linkingOn ? (
+        <div className="flex items-start justify-between gap-3 rounded-[3px] border border-line p-3">
+          <label htmlFor="key-choose" className="min-w-0 text-[13px] font-medium">
+            Let apps pick which computer runs the model
+            <span className="block text-xs font-normal text-muted">
+              Allow computer-prefixed requests (e.g. d:qwen3) instead of auto-routing.
+            </span>
+          </label>
+          <Switch id="key-choose" checked={choose} onChange={setChoose} label="Let apps pick which computer runs the model" />
+        </div>
+      ) : null}
+
+      {(routes.data?.mounts.length ?? 0) > 0 || mounts.length > 0 ? (
+        <Field label="Apps it can open" help="Installed web apps.">
+          <PatternInput label="App name" value={mounts} onChange={setMounts} placeholder="app name" suggestions={routes.data?.mounts.map((m) => m.name)} />
+        </Field>
+      ) : null}
+
+      <Field label="Which kinds of clients" help="Leave both unchecked to allow any protocol.">
+        <div className="flex flex-wrap gap-4 text-[13px]">
+          {[
+            ["openai", "OpenAI-style apps"],
+            ["anthropic", "Anthropic-style apps"],
+          ].map(([v, l]) => (
+            <label key={v} className="flex items-center gap-2">
+              <input type="checkbox" className="size-4 accent-[var(--color-accent)]" checked={protocols.includes(v!)} onChange={() => setProtocols(toggle(protocols, v!))} /> {l}
+            </label>
+          ))}
+        </div>
+      </Field>
+
+      <Field label="Only from these addresses (optional)" htmlFor="key-cidr" help="Optional CIDR or IP allowlist (comma-separated).">
+        <Input id="key-cidr" value={cidrs} onChange={(e) => setCidrs(e.target.value)} placeholder="192.168.1.0/24" />
+      </Field>
+
+      {!existing && limitsOn && admin ? (
+        <div className="grid gap-4 rounded-[3px] border border-line p-3 sm:grid-cols-2">
+          <Field label="Rate limit (RPM)" htmlFor="key-rpm" help="Optional requests per minute.">
+            <Input id="key-rpm" type="number" min={0} step={1} value={rpm} onChange={(e) => setRpm(e.target.value)} placeholder="No limit" />
+          </Field>
+          <Field label="Max concurrent" htmlFor="key-conc" help="Optional max requests running at once.">
+            <Input id="key-conc" type="number" min={0} step={1} value={conc} onChange={(e) => setConc(e.target.value)} placeholder="No limit" />
+          </Field>
+        </div>
+      ) : null}
+
+      {mine.length > 0 ? (
+        <div className="space-y-2 rounded-[3px] border border-line p-3">
+          <label className="flex items-center justify-between gap-3 text-[13px] font-medium">
+            <span>
+              Let it manage llbox itself
+              <span className="block text-xs font-normal text-muted">Allow management API &amp; MCP calls.</span>
+            </span>
+            <Switch checked={manage} onChange={setManage} label="Let it manage llbox" />
+          </label>
+          {manage ? (
+            <div className="grid gap-1.5 pt-1 sm:grid-cols-2">
+              {mine.map((c) => (
+                <label key={c.name} className="flex items-start gap-2 text-[13px]">
+                  <input type="checkbox" className="mt-0.5 size-4 accent-[var(--color-accent)]" checked={caps.includes(c.name)} onChange={() => setCaps(toggle(caps, c.name))} />
+                  <span>
+                    {c.description}
+                    <span className="block font-mono text-[11px] text-faint">{c.name}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </>
+  );
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -530,30 +727,7 @@ function KeyDialog({
         }
       >
         <div className="space-y-5">
-          {!existing ? (
-            <Field label="Key template" help="Quickly pre-fill scopes, or customize below.">
-              <div className="flex flex-wrap gap-1.5">
-                {KEY_TEMPLATES.map((t) => {
-                  const active = activeTemplate === t.id;
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      aria-pressed={active}
-                      title={t.hint}
-                      onClick={() => applyTemplate(t.id)}
-                      className={cn(
-                        "inline-flex h-7 items-center rounded-[3px] border px-2.5 text-[12.5px] font-medium transition-colors",
-                        active ? "border-accent bg-accent-soft text-accent" : "border-line bg-surface text-muted hover:border-line-strong hover:text-fg",
-                      )}
-                    >
-                      {t.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </Field>
-          ) : null}
+          {opsOn ? templatePicker : null}
 
           <Field label="Name" htmlFor="key-name">
             <Input id="key-name" value={name} onChange={(e) => setName(e.target.value)} autoFocus placeholder="My chat app" />
@@ -561,7 +735,7 @@ function KeyDialog({
 
           <Field
             label="Models it can use"
-            help="Exact names, globs (*, qwen*), or re: regex. Prefix node:model to target a computer."
+            help={linkingOn ? "Exact names, globs (*, qwen*), or re: regex. Prefix node:model to target a computer." : "Exact names, globs (*, qwen*), or re: regex."}
           >
             <PatternInput
               label="Model pattern"
@@ -574,35 +748,6 @@ function KeyDialog({
 
           {models.length > 0 ? <ModelPreview models={models} protocols={protocols} choose={choose} /> : null}
 
-          <div className="flex items-start justify-between gap-3 rounded-[3px] border border-line p-3">
-            <label htmlFor="key-choose" className="min-w-0 text-[13px] font-medium">
-              Let apps pick which computer runs the model
-              <span className="block text-xs font-normal text-muted">
-                Allow computer-prefixed requests (e.g. d:qwen3) instead of auto-routing.
-              </span>
-            </label>
-            <Switch id="key-choose" checked={choose} onChange={setChoose} label="Let apps pick which computer runs the model" />
-          </div>
-
-          {(routes.data?.mounts.length ?? 0) > 0 || mounts.length > 0 ? (
-            <Field label="Apps it can open" help="Installed web apps.">
-              <PatternInput label="App name" value={mounts} onChange={setMounts} placeholder="app name" suggestions={routes.data?.mounts.map((m) => m.name)} />
-            </Field>
-          ) : null}
-
-          <Field label="Which kinds of clients" help="Leave both unchecked to allow any protocol.">
-            <div className="flex flex-wrap gap-4 text-[13px]">
-              {[
-                ["openai", "OpenAI-style apps"],
-                ["anthropic", "Anthropic-style apps"],
-              ].map(([v, l]) => (
-                <label key={v} className="flex items-center gap-2">
-                  <input type="checkbox" className="size-4 accent-[var(--color-accent)]" checked={protocols.includes(v!)} onChange={() => setProtocols(toggle(protocols, v!))} /> {l}
-                </label>
-              ))}
-            </div>
-          </Field>
-
           <Field label="Expires">
             <div className="flex flex-wrap gap-2">
               {(existing ? [{ v: KEEP, label: existing.expires_at ? `Keep (${formatDate(existing.expires_at).split(",")[0]})` : "Keep (never)" }, ...EXPIRY] : EXPIRY).map((e) => (
@@ -614,45 +759,23 @@ function KeyDialog({
             {expiry === "never" ? <p className="text-xs text-warn">No expiry — revoke manually if leaked.</p> : null}
           </Field>
 
-          <Field label="Only from these addresses (optional)" htmlFor="key-cidr" help="Optional CIDR or IP allowlist (comma-separated).">
-            <Input id="key-cidr" value={cidrs} onChange={(e) => setCidrs(e.target.value)} placeholder="192.168.1.0/24" />
-          </Field>
-
-          {!existing && limitsOn && admin ? (
-            <div className="grid gap-4 rounded-[3px] border border-line p-3 sm:grid-cols-2">
-              <Field label="Rate limit (RPM)" htmlFor="key-rpm" help="Optional requests per minute.">
-                <Input id="key-rpm" type="number" min={0} step={1} value={rpm} onChange={(e) => setRpm(e.target.value)} placeholder="No limit" />
-              </Field>
-              <Field label="Max concurrent" htmlFor="key-conc" help="Optional max requests running at once.">
-                <Input id="key-conc" type="number" min={0} step={1} value={conc} onChange={(e) => setConc(e.target.value)} placeholder="No limit" />
-              </Field>
+          {!opsOn ? (
+            <div className="space-y-4">
+              <button
+                type="button"
+                aria-expanded={advancedOpen}
+                onClick={() => setAdvancedOpen((o) => !o)}
+                className="flex w-full items-center gap-2 rounded-[3px] border border-line bg-surface px-3 py-2 text-left text-[13px] font-medium text-muted transition-colors hover:border-line-strong hover:text-fg"
+              >
+                {advancedOpen ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
+                <span>Advanced permissions</span>
+                <span className="ml-auto text-xs font-normal text-faint">Templates, MCP, protocols, IP allowlist</span>
+              </button>
+              {showAdvanced ? <div className="space-y-5">{advancedFields}</div> : null}
             </div>
-          ) : null}
-
-          {mine.length > 0 ? (
-            <div className="space-y-2 rounded-[3px] border border-line p-3">
-              <label className="flex items-center justify-between gap-3 text-[13px] font-medium">
-                <span>
-                  Let it manage llbox itself
-                  <span className="block text-xs font-normal text-muted">Allow admin &amp; management API calls.</span>
-                </span>
-                <Switch checked={manage} onChange={setManage} label="Let it manage llbox" />
-              </label>
-              {manage ? (
-                <div className="grid gap-1.5 pt-1 sm:grid-cols-2">
-                  {mine.map((c) => (
-                    <label key={c.name} className="flex items-start gap-2 text-[13px]">
-                      <input type="checkbox" className="mt-0.5 size-4 accent-[var(--color-accent)]" checked={caps.includes(c.name)} onChange={() => setCaps(toggle(caps, c.name))} />
-                      <span>
-                        {c.description}
-                        <span className="block font-mono text-[11px] text-faint">{c.name}</span>
-                      </span>
-                    </label>
-                  ))}
-                </div>
-              ) : null}
-            </div>
-          ) : null}
+          ) : (
+            advancedFields
+          )}
 
           {nothing ? <p className="text-xs text-warn">This key couldn't reach anything yet. Add at least one model, app or permission.</p> : null}
         </div>

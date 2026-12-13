@@ -8,8 +8,8 @@ import {
   Search, Settings, Square, Store, Sun, X, ListChecks,
 } from "lucide-react";
 import { toast } from "sonner";
-import { api, errorMessage, seg, setTarget } from "@/lib/api";
-import { useMe } from "@/lib/auth";
+import { api, errorMessage, seg, setCsrf, setTarget } from "@/lib/api";
+import { useCan, useMe } from "@/lib/auth";
 import { useEventStream } from "@/lib/events";
 import { useFeaturesOn, type FeatureName } from "@/lib/features";
 import { isLive, useInstances, useSystem, useTasks } from "@/lib/queries";
@@ -372,6 +372,8 @@ function AccountMenu() {
                 try {
                   await api.post("/auth/logout");
                 } finally {
+                  setCsrf("");
+                  setTarget("");
                   resetPrefs();
                   qc.clear();
                   qc.invalidateQueries({ queryKey: ["auth"] });
@@ -396,10 +398,11 @@ export function Shell() {
     setTarget(on);
     setSyncedOn(on);
   }, [on]);
+  const canReadSystem = useCan("system.read");
   const { linked, loaded } = useComputers();
   const navigate = useNavigate();
   const ready = usePrefsAndResume();
-  const unknown = !!on && loaded && !linked.some((c) => c.id === on);
+  const unknown = !!on && (!canReadSystem || (loaded && !linked.some((c) => c.id === on)));
   useEffect(() => {
     if (unknown) navigate({ to: ".", search: (p: { on?: string }) => ({ ...p, on: undefined }), replace: true });
   }, [unknown, navigate]);

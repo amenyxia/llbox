@@ -17,16 +17,31 @@ export function SettingsPage() {
   const models = useCan("models.read");
   const installs = useCan("installs.read");
   const costs = useFeature("costs");
-  const first = models ? "scheduling" : "node";
-  const [tab, setTab] = useTabPref("settings", first, [
-    ...(models ? ["scheduling"] : []), ...(models && costs ? ["pricing"] : []), ...(installs ? ["catalogs"] : []), "node", "system", "features", "appearance",
+  const ops = useFeature("ops");
+  const [tab, setTab] = useTabPref("settings", "node", [
+    "node",
+    "features",
+    "appearance",
+    ...(models && ops ? ["scheduling"] : []),
+    ...(models && costs ? ["pricing"] : []),
+    ...(installs && ops ? ["catalogs"] : []),
+    ...(ops ? ["system"] : []),
   ]);
   return (
     <div>
-      <PageHeader title="Settings" description="How this node shares its memory, which optional features show, and how it looks." />
+      <PageHeader title="Settings" description="Manage this node, choose which optional features show, and customize appearance." />
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
-          {models ? (
+          <TabsTrigger value="node">
+            <Server /> This node
+          </TabsTrigger>
+          <TabsTrigger value="features">
+            <SlidersHorizontal /> Features
+          </TabsTrigger>
+          <TabsTrigger value="appearance">
+            <Palette /> Appearance
+          </TabsTrigger>
+          {models && ops ? (
             <TabsTrigger value="scheduling">
               <CalendarClock /> Scheduling
             </TabsTrigger>
@@ -36,25 +51,27 @@ export function SettingsPage() {
               <Coins /> Pricing
             </TabsTrigger>
           ) : null}
-          {installs ? (
+          {installs && ops ? (
             <TabsTrigger value="catalogs">
               <Store /> Catalogs
             </TabsTrigger>
           ) : null}
-          <TabsTrigger value="node">
-            <Server /> This node
-          </TabsTrigger>
-          <TabsTrigger value="system">
-            <Terminal /> System
-          </TabsTrigger>
-          <TabsTrigger value="features">
-            <SlidersHorizontal /> Your features
-          </TabsTrigger>
-          <TabsTrigger value="appearance">
-            <Palette /> Appearance
-          </TabsTrigger>
+          {ops ? (
+            <TabsTrigger value="system">
+              <Terminal /> System
+            </TabsTrigger>
+          ) : null}
         </TabsList>
-        {models ? (
+        <TabsContent value="node" className="pt-4">
+          <NodePanel />
+        </TabsContent>
+        <TabsContent value="features" className="pt-4">
+          <FeaturesPanel />
+        </TabsContent>
+        <TabsContent value="appearance" className="pt-4">
+          <AppearancePanel />
+        </TabsContent>
+        {models && ops ? (
           <TabsContent value="scheduling" className="pt-4">
             <SchedulingPanel />
           </TabsContent>
@@ -65,24 +82,17 @@ export function SettingsPage() {
             <PricingPanel />
           </TabsContent>
         ) : null}
-        {installs ? (
+        {installs && ops ? (
           <TabsContent value="catalogs" className="pt-4">
             <SharedNote />
             <CatalogsPanel />
           </TabsContent>
         ) : null}
-        <TabsContent value="node" className="pt-4">
-          <NodePanel />
-        </TabsContent>
-        <TabsContent value="system" className="pt-4">
-          <SystemTab />
-        </TabsContent>
-        <TabsContent value="features" className="pt-4">
-          <FeaturesPanel />
-        </TabsContent>
-        <TabsContent value="appearance" className="pt-4">
-          <AppearancePanel />
-        </TabsContent>
+        {ops ? (
+          <TabsContent value="system" className="pt-4">
+            <SystemTab />
+          </TabsContent>
+        ) : null}
       </Tabs>
     </div>
   );

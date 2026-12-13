@@ -1,4 +1,4 @@
-import { StrictMode } from "react";
+import { Component, StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
@@ -6,6 +6,7 @@ import { Toaster } from "sonner";
 import { AlertTriangle, RotateCw } from "lucide-react";
 import { ApiError, errorMessage } from "@/lib/api";
 import { AuthProvider, useAuth } from "@/lib/auth";
+import { reloadOnceForChunkError } from "@/lib/chunk-reload";
 import { queryKeyHashFn } from "@/lib/query-key";
 import { initTheme, useTheme } from "@/lib/theme";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -16,6 +17,9 @@ import { router } from "@/app/router";
 import "./styles.css";
 
 initTheme();
+window.addEventListener("vite:preloadError", (e) => {
+  if (reloadOnceForChunkError()) e.preventDefault();
+});
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -67,12 +71,42 @@ function Gate() {
   }
 }
 
+class ErrorBoundary extends Component<{ children: ReactNode }, { error: unknown }> {
+  state: { error: unknown } = { error: null };
+
+  static getDerivedStateFromError(error: unknown) {
+    return { error };
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="grid min-h-dvh place-items-center px-4">
+          <div className="w-full max-w-sm rounded-[3px] border border-line bg-surface p-6 text-center">
+            <div className="mx-auto mb-3 grid size-10 place-items-center rounded-[3px] bg-bad-soft text-bad">
+              <AlertTriangle className="size-5" />
+            </div>
+            <h1 className="text-base font-semibold">Something went wrong</h1>
+            <p className="mt-1 text-[13px] leading-relaxed text-muted">{errorMessage(this.state.error)}</p>
+            <Button variant="primary" className="mt-4 w-full" onClick={() => window.location.reload()}>
+              <RotateCw /> Reload page
+            </Button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <AuthProvider>
-          <Gate />
+          <ErrorBoundary>
+            <Gate />
+          </ErrorBoundary>
         </AuthProvider>
         <ThemedToaster />
       </TooltipProvider>

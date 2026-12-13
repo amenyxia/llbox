@@ -13,7 +13,8 @@ export const FEATURES = [
   { name: "linking", title: "Linking computers", description: "Connect your computers into one group so they share models, keys and usage (adds the Network page)." },
   { name: "workers", title: "Workers", description: "Let a computer you don't fully trust do the work without seeing your keys or settings." },
   { name: "customize", title: "Actions & panel editing", description: "Reorder, hide and pin the panels and actions on an engine's page." },
-  { name: "raw_flags", title: "Raw engine flags", description: "Show every engine setting and a box for typing flags the lists don't know." },
+  { name: "raw_flags", title: "Presets, layers & raw engine settings", description: "Saved .ini presets, tag layers, profiles, raw engine flags, engine parameter schemas, config files, and recipe authoring." },
+  { name: "ops", title: "Scheduling, diagnostics & system tools", description: "Scheduling policies, custom catalogs, live event stream, system logs, hotswap, shared links, and advanced API key rules." },
 ] as const;
 
 export type FeatureName = (typeof FEATURES)[number]["name"];
@@ -43,6 +44,20 @@ export const useFeatureStates = () =>
 
 /** Features that also do something on the server (not just show screens). */
 export const SERVER_FEATURES: FeatureName[] = ["costs"];
+
+/**
+ * Scope grouping for Settings → Features:
+ * - "personal": UI/editing toggles that only change what your own account sees.
+ * - "server": cluster, routing, and admin capabilities tied to the server.
+ */
+export type FeatureScope = "personal" | "server";
+
+export const PERSONAL_FEATURES: readonly FeatureName[] = ["raw_flags", "customize", "macros"];
+export const SERVER_SCOPE_FEATURES: readonly FeatureName[] = ["costs", "limits", "linking", "workers", "ops"];
+
+export function featureScope(name: FeatureName): FeatureScope {
+  return PERSONAL_FEATURES.includes(name) ? "personal" : "server";
+}
 
 /** Whether a feature's screens show (its switch is on, or something uses it). */
 export function useFeature(name: FeatureName): boolean {

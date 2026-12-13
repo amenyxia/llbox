@@ -4,6 +4,7 @@ import { AlertTriangle, ArrowRight, Boxes, ExternalLink, FilePlus, FileUp, GitFo
 import { api, errorMessage } from "@/lib/api";
 import { useQuery } from "@tanstack/react-query";
 import { useCan } from "@/lib/auth";
+import { useFeature } from "@/lib/features";
 import { useInstalls } from "@/lib/queries";
 import type { Recipe } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
@@ -38,6 +39,7 @@ export function CatalogPage() {
   });
   const installs = useInstalls(canInstalls).data ?? [];
   const canManage = useCan("installs.manage");
+  const rawOn = useFeature("raw_flags");
   const [target, setTarget] = useState<RecipeRef | null>(null);
   const [importing, setImporting] = useState(false);
   const [source, setSource] = useState("all");
@@ -136,7 +138,7 @@ export function CatalogPage() {
             </div>
           ) : (
             <div className="ml-auto flex items-center gap-2">
-              {canManage ? (
+              {canManage && rawOn ? (
                 <Button
                   variant="ghost"
                   size="sm"
@@ -164,7 +166,7 @@ export function CatalogPage() {
         title="Catalog"
         description="Engines you can install. llbox checks your hardware and picks sensible settings."
         actions={
-          canManage ? (
+          canManage && rawOn ? (
             <>
               <Button variant="outline" onClick={() => setEditing({ id: null })}>
                 <FilePlus /> New recipe

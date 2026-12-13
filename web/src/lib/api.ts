@@ -146,6 +146,15 @@ export async function streamPost(
     }
     onEvent(rawEvent, payload);
   };
+  const parseBlock = (block: string) => {
+    eventName = "message";
+    const dataLines: string[] = [];
+    for (const line of block.split("\n")) {
+      if (line.startsWith("event:")) eventName = line.slice(6).trim();
+      else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+    }
+    dispatch(eventName, dataLines.join("\n"));
+  };
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -154,15 +163,11 @@ export async function streamPost(
     while ((idx = buf.indexOf("\n\n")) !== -1) {
       const block = buf.slice(0, idx);
       buf = buf.slice(idx + 2);
-      eventName = "message";
-      const dataLines: string[] = [];
-      for (const line of block.split("\n")) {
-        if (line.startsWith("event:")) eventName = line.slice(6).trim();
-        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
-      }
-      dispatch(eventName, dataLines.join("\n"));
+      parseBlock(block);
     }
   }
+  buf += dec.decode();
+  if (buf.trim()) parseBlock(buf);
 }
 
 export const api = {

@@ -37,6 +37,7 @@ export function EngineDetailPage({ id }: { id: string }) {
   const canManage = useCan("installs.manage");
   const canLoad = useCan("models.load");
   const canShare = useCan("installs.read");
+  const opsOn = useFeature("ops");
   const nav = useNavigate();
   const { start, restart, stop } = useServiceActions();
   if (q.isPending) return <Skeleton className="h-40" />;
@@ -99,7 +100,7 @@ export function EngineDetailPage({ id }: { id: string }) {
               </Button>
             )
           ) : null}
-          {ready && canShare ? <ShareButton kind="recipe" installId={id} /> : null}
+          {ready && canShare && opsOn ? <ShareButton kind="recipe" installId={id} /> : null}
           {canManage ? (
             <>
               <UpdateEngine
@@ -165,14 +166,17 @@ function Body({ id, kind }: { id: string; kind: Install["kind"] }) {
   const [tab, setTab] = useState("overview");
   const canModels = useCan("models.read");
   const canEditModels = useCan("models.edit");
-  const showParams = kind !== "service" && canModels;
+  const rawOn = useFeature("raw_flags");
+  const showParams = rawOn && kind !== "service" && canModels;
   const configsQ = useQuery({
     queryKey: ["install", id, "configs"],
+    enabled: rawOn,
     queryFn: async () => (await api.get<{ configs?: ConfigFileMeta[] }>(`/installs/${seg(id)}/configs`)).configs ?? [],
     retry: false,
   });
   const configs = configsQ.data ?? [];
-  const activeTab = (tab === "configs" && configs.length === 0) || (tab === "parameters" && !showParams) ? "overview" : tab;
+  const hasConfigs = rawOn && configs.length > 0;
+  const activeTab = (tab === "configs" && !hasConfigs) || (tab === "parameters" && !showParams) ? "overview" : tab;
 
   return (
     <Tabs value={activeTab} onValueChange={setTab}>
@@ -180,7 +184,7 @@ function Body({ id, kind }: { id: string; kind: Install["kind"] }) {
         <TabsTrigger value="overview">Overview</TabsTrigger>
         {showParams ? <TabsTrigger value="parameters">Parameters</TabsTrigger> : null}
         <TabsTrigger value="actions">Actions</TabsTrigger>
-        {configs.length > 0 ? <TabsTrigger value="configs">Configs</TabsTrigger> : null}
+        {hasConfigs ? <TabsTrigger value="configs">Configs</TabsTrigger> : null}
         <TabsTrigger value="logs">Logs</TabsTrigger>
         <TabsTrigger value="install">Install</TabsTrigger>
       </TabsList>
@@ -190,7 +194,7 @@ function Body({ id, kind }: { id: string; kind: Install["kind"] }) {
           <TabsContent value="parameters"><EngineParamsTab installId={id} canEdit={canEditModels} /></TabsContent>
         ) : null}
         <TabsContent value="actions"><ActionsTab id={id} /></TabsContent>
-        {configs.length > 0 ? (
+        {hasConfigs ? (
           <TabsContent value="configs"><ConfigsTab id={id} configs={configs} /></TabsContent>
         ) : null}
         <TabsContent value="logs"><LogsTab id={id} /></TabsContent>

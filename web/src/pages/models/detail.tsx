@@ -5,6 +5,7 @@ import { ArrowLeft, Copy, FileText, FlaskConical, FolderSearch, ListChecks, Refr
 import { toast } from "sonner";
 import { ApiError, api, errorMessage, seg } from "@/lib/api";
 import { useCan } from "@/lib/auth";
+import { useFeature } from "@/lib/features";
 import { useInstalls } from "@/lib/queries";
 import type { Model, ModelCheck, Plan } from "@/lib/types";
 import { formatBytes, formatDate } from "@/lib/utils";
@@ -204,6 +205,8 @@ export function ModelDetailPage({ id }: { id: string }) {
   const canInstalls = useCan("installs.read");
   const canEdit = useCan("models.edit");
   const canLoad = useCan("models.load");
+  const rawOn = useFeature("raw_flags");
+  const opsOn = useFeature("ops");
   const run = useModelRun(id, canRead);
   const installs = useInstalls(canInstalls);
   const m = useQuery({ queryKey: ["models", "one", id], enabled: canRead, queryFn: () => api.get<Model>(`/models/${seg(id)}`), retry: false });
@@ -327,18 +330,20 @@ export function ModelDetailPage({ id }: { id: string }) {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <LoadButton modelId={id} size="md" />
-          <ShareButton kind="model" modelId={id} />
+          {opsOn ? <ShareButton kind="model" modelId={id} /> : null}
           {canEdit ? (
             <>
-              <Button
-                variant="outline"
-                onClick={() => {
-                  setDupId(`${model.id}-copy`);
-                  setDupOpen(true);
-                }}
-              >
-                <Copy /> Duplicate
-              </Button>
+              {rawOn ? (
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setDupId(`${model.id}-copy`);
+                    setDupOpen(true);
+                  }}
+                >
+                  <Copy /> Duplicate
+                </Button>
+              ) : null}
               <Confirm
                 danger
                 title={`Delete ${model.name}?`}
@@ -384,9 +389,11 @@ export function ModelDetailPage({ id }: { id: string }) {
           <TabsTrigger value="files">
             <FileText /> Files
           </TabsTrigger>
-          <TabsTrigger value="plan">
-            <ListChecks /> Plan
-          </TabsTrigger>
+          {opsOn ? (
+            <TabsTrigger value="plan">
+              <ListChecks /> Plan
+            </TabsTrigger>
+          ) : null}
           <TabsTrigger value="details">
             <StickyNote /> Details
           </TabsTrigger>
@@ -405,9 +412,11 @@ export function ModelDetailPage({ id }: { id: string }) {
         <TabsContent value="files">
           <FilesTab model={model} check={check.data} />
         </TabsContent>
-        <TabsContent value="plan">
-          <PlanTab id={id} />
-        </TabsContent>
+        {opsOn ? (
+          <TabsContent value="plan">
+            <PlanTab id={id} />
+          </TabsContent>
+        ) : null}
         <TabsContent value="details">
           <DetailsTab model={model} />
         </TabsContent>

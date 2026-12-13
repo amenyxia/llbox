@@ -10,8 +10,8 @@ func TestListAndEffective(t *testing.T) {
 		}
 		seen[f.Name] = true
 	}
-	if len(All) != 7 || Valid("nope") {
-		t.Fatal("the list is the seven features")
+	if len(All) != 8 || Valid("nope") {
+		t.Fatal("the list is the eight features")
 	}
 	if Effective(nil, nil, Costs) {
 		t.Fatal("off by default")

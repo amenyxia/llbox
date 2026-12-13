@@ -14,6 +14,7 @@ const (
 	Workers   = "workers"
 	Customize = "customize"
 	RawFlags  = "raw_flags"
+	Ops       = "ops"
 )
 
 // Feature is one optional feature.
@@ -32,7 +33,8 @@ var All = []Feature{
 	{Linking, "Linking computers", "Connect your computers into one group so they share models, keys and usage (adds the Network page)."},
 	{Workers, "Workers", "Let a computer you don't fully trust do the work without seeing your keys or settings."},
 	{Customize, "Actions & panel editing", "Reorder, hide and pin the panels and actions on an engine's page."},
-	{RawFlags, "Raw engine flags", "Show every engine setting and a box for typing flags the lists don't know."},
+	{RawFlags, "Presets, layers & raw engine settings", "Saved .ini presets, tag layers, profiles, raw engine flags, engine parameter schemas, config files, and recipe authoring."},
+	{Ops, "Scheduling, diagnostics & system tools", "Scheduling policies, custom catalogs, live event stream, system logs, hotswap, shared links, and advanced API key rules."},
 }
 
 // Valid reports whether name is a feature.

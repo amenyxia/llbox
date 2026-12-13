@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/amenyxia/llbox/internal/auth"
@@ -51,11 +52,12 @@ func (a *API) MCPHandler(version string) http.Handler {
 				return
 			}
 		}
+		w.Header().Set("WWW-Authenticate", `Bearer realm="llbox"`)
 		p, ok := a.authenticate(w, r)
 		if !ok {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="llbox"`)
 			return
 		}
+		w.Header().Del("WWW-Authenticate")
 		if !a.nodeAllowed(w, p) {
 			return
 		}
@@ -147,7 +149,7 @@ func (s *mcpSession) dispatch(method string, params json.RawMessage) (any, *rpcE
 	case "ping":
 		return map[string]any{}, nil
 	case "tools/list":
-		var out []map[string]any
+		out := []map[string]any{}
 		for _, t := range mcpTools() {
 			if t.cap == "" || s.p.Can(t.cap) {
 				out = append(out, t.describe())
@@ -173,7 +175,9 @@ func (s *mcpSession) dispatch(method string, params json.RawMessage) (any, *rpcE
 		httpx.SetOp(s.r, "mcp."+t.name, "")
 		return toolResult(out, err), nil
 	case "resources/list":
-		return s.listResources(), nil
+		res := s.listResources()
+		httpx.SetOp(s.r, "mcp.resources.list", "")
+		return res, nil
 	case "resources/read":
 		var in struct {
 			URI string `json:"uri"`
@@ -182,6 +186,7 @@ func (s *mcpSession) dispatch(method string, params json.RawMessage) (any, *rpcE
 			return nil, &rpcError{Code: -32602, Message: "invalid params"}
 		}
 		res, err := s.readResource(in.URI)
+		httpx.SetOp(s.r, "mcp.resources.read", in.URI)
 		if err != nil {
 			return nil, &rpcError{Code: -32002, Message: err.Error()}
 		}
@@ -315,7 +320,7 @@ func (a args) str(k string) string {
 	case string:
 		return strings.TrimSpace(v)
 	case float64:
-		return fmt.Sprint(v)
+		return strconv.FormatFloat(v, 'f', -1, 64)
 	}
 	return ""
 }

@@ -220,6 +220,7 @@ function Row({
 function ProfilePicker({ installId }: { installId: string }) {
   const qc = useQueryClient();
   const canEdit = useCan("models.edit");
+  const rawOn = useFeature("raw_flags");
   const profiles = useQuery({ queryKey: ["models", "profiles"], queryFn: async () => (await api.get<{ profiles: string[] }>("/profiles")).profiles });
   const active = useQuery({ queryKey: ["models", "profile", installId], queryFn: async () => (await api.get<{ profile: string }>(`/installs/${seg(installId)}/profile`)).profile });
   const set = useMutation({
@@ -231,6 +232,7 @@ function ProfilePicker({ installId }: { installId: string }) {
     onError: (e) => toast.error("Couldn't change the profile", { description: errorMessage(e) }),
   });
   const list = profiles.data ?? [];
+  if (!rawOn && list.length === 0) return null;
   return (
     <div className="flex items-center gap-2">
       <span className="text-xs text-muted">
@@ -284,6 +286,7 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
   const rawDirty = useRef(false);
   const macros = useFeature("macros");
   const rawOn = useFeature("raw_flags");
+  const effectiveEditorMode: EditorMode = rawOn ? editorMode : "form";
   const [savedView, setView] = usePref<"basic" | "advanced">("params.view", "basic");
   const view = savedView === "advanced" ? "advanced" : "basic";
   const [search, setSearch] = useState("");
@@ -408,7 +411,10 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
   const needle = search.trim().toLowerCase();
   const shown = all.filter((p) => {
     if (onlySet && draft[p.key] == null) return false;
-    if (needle) return [p.key, p.label, p.help ?? "", ...(p.aliases ?? [])].some((s) => s.toLowerCase().includes(needle));
+    if (needle) {
+      if (!rawOn && !p.basic) return false;
+      return [p.key, p.label, p.help ?? "", ...(p.aliases ?? [])].some((s) => s.toLowerCase().includes(needle));
+    }
     if (onlySet) return true;
     return (rawOn && view === "advanced") || p.basic;
   });
@@ -452,8 +458,8 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
       ) : null}
 
       <div className="flex flex-wrap items-center gap-2.5">
-        <SegmentedControl label="Editor mode" value={editorMode} onChange={switchEditorMode} options={EDITOR_MODES} />
-        {editorMode === "form" ? (
+        {rawOn ? <SegmentedControl label="Editor mode" value={effectiveEditorMode} onChange={switchEditorMode} options={EDITOR_MODES} /> : null}
+        {effectiveEditorMode === "form" ? (
           <>
             {rawOn ? <SegmentedControl label="Settings detail" value={view} onChange={setView} options={DETAIL_MODES} /> : null}
             <div className="relative w-full max-w-xs">
@@ -461,7 +467,7 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
               <Input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search all settings…"
+                placeholder={rawOn ? "Search all settings…" : "Search settings…"}
                 aria-label="Search settings"
                 className={cn("pl-8", search && "pr-8")}
               />
@@ -490,12 +496,12 @@ export function ParamsEditor({ model, reload }: { model: Model; reload?: { loade
             </button>
           </>
         ) : null}
-        <div className="ml-auto">
+        <div className="ml-auto empty:hidden">
           <ProfilePicker installId={model.install_id} />
         </div>
       </div>
 
-      {editorMode === "ini" ? (
+      {effectiveEditorMode === "ini" ? (
         <Card variant="panel" className="overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-raised/45 px-4 py-2.5">
             <div className="flex items-center gap-2">

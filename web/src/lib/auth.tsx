@@ -24,6 +24,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return { me };
       } catch (e) {
         if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+          setCsrf("");
           const s = await api.get<{ needed: boolean }>("/setup");
           return { setup: s.needed };
         }
@@ -34,7 +35,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     retry: 1,
   });
   useEffect(() => {
-    setUnauthorizedHandler(() => qc.invalidateQueries({ queryKey: ["auth"] }));
+    setUnauthorizedHandler(() => {
+      setCsrf("");
+      qc.invalidateQueries({ queryKey: ["auth"] });
+    });
   }, [qc]);
 
   let state: AuthState = { status: "loading" };

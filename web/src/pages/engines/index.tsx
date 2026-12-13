@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { AlertTriangle, Cpu, ExternalLink, Play, Plus, RefreshCw, RotateCw, Search, Square, X } from "lucide-react";
 import { errorMessage } from "@/lib/api";
 import { useCan } from "@/lib/auth";
+import { useFeature } from "@/lib/features";
 import { isLive, useInstalls, useInstances } from "@/lib/queries";
 import type { Install, Instance } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
@@ -164,6 +165,7 @@ export function EnginesPage() {
 function EngineRow({ install, instances, mounts }: { install: Install; instances: Instance[]; mounts: MountRoute[] }) {
   const canLoad = useCan("models.load");
   const canManage = useCan("installs.manage");
+  const linkingOn = useFeature("linking");
   const gw = useGateway();
   const { start, restart, stop } = useServiceActions();
   const live = instances.filter(isLive);
@@ -277,7 +279,7 @@ function EngineRow({ install, instances, mounts }: { install: Install; instances
                 <ExternalLink className="size-3.5" /> Open {m.name}
               </a>
               {gw.localOnly ? (
-                <Tooltip content="The gateway only listens on this computer. Change its address in Network to reach it remotely.">
+                <Tooltip content={linkingOn ? "The gateway only listens on this computer. Change its address in Network to reach it remotely." : "The gateway only listens on this computer."}>
                   <span className="text-xs text-muted">localhost only</span>
                 </Tooltip>
               ) : null}

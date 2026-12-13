@@ -20,7 +20,7 @@ func TestIndexServedAndNotCached(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d", rec.Code)
 	}
-	if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-cache, no-store, must-revalidate" {
 		t.Errorf("Cache-Control = %q", cc)
 	}
 	if !strings.Contains(strings.ToLower(rec.Body.String()), "<html") {
@@ -30,7 +30,7 @@ func TestIndexServedAndNotCached(t *testing.T) {
 
 func TestSPAFallback(t *testing.T) {
 	index := get(t, "GET", "/").Body.String()
-	for _, p := range []string{"/models", "/settings/keys", "/deep/er/route", "/nope.png", "/assets/missing.js", "//double//slash"} {
+	for _, p := range []string{"/models", "/settings/keys", "/deep/er/route", "/nope.png", "//double//slash"} {
 		t.Run(p, func(t *testing.T) {
 			rec := get(t, "GET", p)
 			if rec.Code != http.StatusOK {
@@ -39,10 +39,20 @@ func TestSPAFallback(t *testing.T) {
 			if rec.Body.String() != index {
 				t.Error("fallback should serve index.html")
 			}
-			if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
+			if cc := rec.Header().Get("Cache-Control"); cc != "no-cache, no-store, must-revalidate" {
 				t.Errorf("Cache-Control = %q", cc)
 			}
 		})
+	}
+}
+
+func TestMissingAssetReturns404NoStore(t *testing.T) {
+	rec := get(t, "GET", "/assets/missing.js")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status %d, want 404", rec.Code)
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", cc)
 	}
 }
 

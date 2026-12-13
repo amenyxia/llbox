@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
+	"time"
 
 	"github.com/amenyxia/llbox/internal/api"
+	"github.com/amenyxia/llbox/internal/catalog"
 	"github.com/amenyxia/llbox/internal/features"
 	"github.com/amenyxia/llbox/internal/mesh"
 	"github.com/amenyxia/llbox/internal/models"
@@ -207,11 +210,78 @@ func (n *Node) FeaturesInUse(ctx context.Context) map[string]string {
 		out[features.Customize] = plural(c, "engine has customized panels", "engines have customized panels")
 	}
 
-	// raw_flags: a model that sets something the simple list doesn't offer.
+	// raw_flags: a model that sets something the simple list doesn't offer,
+	// a saved .ini preset, or a non-empty parameter layer.
 	if why := n.rawFlagsInUse(ctx); why != "" {
 		out[features.RawFlags] = why
+	} else if c := count(`SELECT count(*) FROM library_ini`); c > 0 {
+		out[features.RawFlags] = plural(c, "saved .ini preset", "saved .ini presets")
+	} else if c := count(`SELECT count(*) FROM param_layers WHERE trim(params) != '' AND trim(params) != '{}'`); c > 0 {
+		out[features.RawFlags] = plural(c, "parameter layer is configured", "parameter layers are configured")
+	}
+
+	// ops: scheduling policy, custom catalogs, active share links, or active
+	// API keys with management capabilities or CIDR rules.
+	if v, _ := n.db.Setting(ctx, schedPolicyKey); strings.TrimSpace(v) != "" {
+		out[features.Ops] = "a scheduling policy is configured"
+	} else if n.hasCustomCatalogs(ctx) {
+		out[features.Ops] = "a custom catalog is configured"
+	} else if c := count(`SELECT count(*) FROM shares WHERE (revoked_at IS NULL OR revoked_at = 0) AND expires_at > ? AND (max_downloads = 0 OR downloads < max_downloads)`, time.Now().UnixMilli()); c > 0 {
+		out[features.Ops] = plural(c, "active share link", "active share links")
+	} else if n.hasAdvancedAPIKeys(ctx) {
+		out[features.Ops] = "an API key uses capabilities or CIDR rules"
 	}
 	return out
+}
+
+// hasCustomCatalogs reports whether the catalogs.urls setting contains any URL
+// outside DefaultCatalogURLs.
+func (n *Node) hasCustomCatalogs(ctx context.Context) bool {
+	v, err := n.db.Setting(ctx, catalog.SettingKey)
+	if err != nil || strings.TrimSpace(v) == "" {
+		return false
+	}
+	var urls []string
+	if json.Unmarshal([]byte(v), &urls) != nil || len(urls) == 0 {
+		return false
+	}
+	def := make(map[string]bool, len(catalog.DefaultCatalogURLs))
+	for _, u := range catalog.DefaultCatalogURLs {
+		def[u] = true
+	}
+	for _, u := range urls {
+		if strings.TrimSpace(u) != "" && !def[u] {
+			return true
+		}
+	}
+	return false
+}
+
+// hasAdvancedAPIKeys reports whether any active API key has management
+// capabilities or allow_cidrs rules configured.
+func (n *Node) hasAdvancedAPIKeys(ctx context.Context) bool {
+	rows, err := n.db.QueryContext(ctx, `SELECT grants, allow_cidrs FROM api_keys WHERE revoked_at IS NULL OR revoked_at = 0`)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var rawGrants, rawCIDRs string
+		if rows.Scan(&rawGrants, &rawCIDRs) != nil {
+			continue
+		}
+		var g struct {
+			Capabilities []string `json:"capabilities"`
+		}
+		if json.Unmarshal([]byte(rawGrants), &g) == nil && len(g.Capabilities) > 0 {
+			return true
+		}
+		var cidrs []string
+		if json.Unmarshal([]byte(rawCIDRs), &cidrs) == nil && len(cidrs) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // rawFlagsInUse looks for model settings that only the advanced list or the

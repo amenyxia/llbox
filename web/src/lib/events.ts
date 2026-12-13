@@ -49,12 +49,19 @@ export function useEventStream(node: string) {
     let retry = 1000;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let closed = false;
+    let reconnecting = false;
     const pending = new Set<string>();
     let flush: ReturnType<typeof setTimeout> | undefined;
 
     const connect = () => {
       es = new EventSource(apiUrl("/stream", node), { withCredentials: true });
-      es.onopen = () => (retry = 1000);
+      es.onopen = () => {
+        retry = 1000;
+        if (reconnecting) {
+          reconnecting = false;
+          qc.invalidateQueries();
+        }
+      };
       const handle = (ev: MessageEvent) => {
         let data: unknown = undefined;
         try {
@@ -86,6 +93,7 @@ export function useEventStream(node: string) {
       es.onerror = () => {
         es?.close();
         if (closed) return;
+        reconnecting = true;
         timer = setTimeout(connect, retry);
         retry = Math.min(retry * 2, 30_000);
       };

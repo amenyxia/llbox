@@ -108,7 +108,7 @@ export const OPS_TOPICS: TopicDef[] = [
   {
     id: "activity",
     title: "Activity & Logs",
-    summary: "Background tasks, request history metrics (TTFT, tok/s), live event stream, and daemon system logs.",
+    summary: "Background tasks, request history metrics (TTFT, tok/s), usage stats charts, live event stream, and daemon system logs.",
     icon: <Activity />,
     appRoute: { to: "/activity", label: "Open Activity" },
     keywords: [
@@ -116,6 +116,8 @@ export const OPS_TOPICS: TopicDef[] = [
       "events",
       "history",
       "requests",
+      "stats",
+      "charts",
       "ttft",
       "tokens",
       "tok/s",
@@ -128,12 +130,12 @@ export const OPS_TOPICS: TopicDef[] = [
       {
         id: "tabs-and-metrics",
         title: "Monitoring & metrics",
-        summary: "Inspect background jobs, request timings (TTFT, tok/s), live node events, and daemon system logs.",
-        keywords: ["live events", "sse", "request history", "tasks", "system log", "ttft", "tok/s", "prompt tokens", "completion tokens", "privacy"],
+        summary: "Inspect background jobs, request timings (TTFT, tok/s), stats charts, live node events, and daemon system logs.",
+        keywords: ["live events", "sse", "request history", "stats", "charts", "24h", "7d", "30d", "tasks", "system log", "ttft", "tok/s", "prompt tokens", "completion tokens", "privacy"],
         render: () => (
           <>
             <Section
-              title="Four observability tabs"
+              title="Five observability tabs"
               description="Everything happening right now on your node — plus what ran earlier."
             >
               <BulletList
@@ -145,6 +147,10 @@ export const OPS_TOPICS: TopicDef[] = [
                   {
                     label: "Requests",
                     text: "A searchable, sortable log of recent API and UI requests showing which model, API key, and computer handled each call, along with status codes and timing breakdowns.",
+                  },
+                  {
+                    label: "Stats",
+                    text: "Aggregated usage analytics over 24h, 7d, or 30d windows with hourly tokens and requests charts plus per-model and per-computer breakdowns.",
                   },
                   {
                     label: "Live",
@@ -732,7 +738,7 @@ export const OPS_TOPICS: TopicDef[] = [
         id: "features-and-memory",
         title: "Features, memory cache & appearance",
         summary: "Measured model memory caching, Simple vs. Advanced feature toggles, electricity pricing for :cheap routing, themes, and Web UI binding.",
-        keywords: ["memory cache", "vram", "ram", "your features", "simple", "advanced", "pricing", ":cheap", "theme", "accent", "llbox ui"],
+        keywords: ["memory cache", "vram", "ram", "your features", "simple", "advanced", "ops", "raw_flags", "pricing", ":cheap", "theme", "accent", "llbox ui"],
         render: () => (
           <>
             <Section
@@ -756,8 +762,10 @@ export const OPS_TOPICS: TopicDef[] = [
                     text: (
                       <>
                         Start in <em>Just the basics</em> or toggle individual capabilities per account under <strong>Settings → Your features</strong>:{" "}
-                        <code>costs</code>, <code>limits</code>, <code>macros</code>, <code>linking</code>, <code>workers</code>,{" "}
-                        <code>customize</code>, and <code>raw_flags</code>. Hiding UI panels never disables the underlying APIs.
+                        <code>ops</code>, <code>raw_flags</code>, <code>costs</code>, <code>limits</code>, <code>macros</code>, <code>linking</code>,{" "}
+                        <code>workers</code>, and <code>customize</code>. Turning on <code>ops</code> reveals operations tools such as scheduling
+                        dry-run plans, shared links, key prefixes, and advanced key permissions; <code>raw_flags</code> unlocks raw engine flags,{" "}
+                        <code>.ini</code> presets/layers, and recipe forking. Hiding UI panels never disables the underlying APIs.
                       </>
                     ),
                   },
@@ -896,18 +904,22 @@ export const OPS_TOPICS: TopicDef[] = [
         id: "mcp-and-troubleshooting",
         title: "MCP & troubleshooting",
         summary: "Configure stdio or Streamable HTTP MCP for Claude Desktop, Cursor, and Windsurf, and diagnose 401/403/404/503 errors.",
-        keywords: ["mcp", "stdio", "streamable http", "claude desktop", "cursor", "windsurf", "401", "403", "404", "503", "vram full", "troubleshooting"],
+        keywords: ["mcp", "stdio", "streamable http", "claude desktop", "cursor", "windsurf", "LLBOX_URL", "LLBOX_API_KEY", "presets", "scheduling", "telemetry", "401", "403", "404", "503", "vram full", "troubleshooting"],
         render: () => (
           <>
             <Section
               title="MCP for Claude Desktop, Cursor & Windsurf"
-              description="Give AI editors tools to inspect nodes, check models, manage scheduling, and run prompts."
+              description="Give AI editors tools to inspect telemetry, manage models and presets, edit scheduling, and run prompts."
               badge="MCP"
             >
               <p className="text-muted">
-                Use <code>llbox mcp</code> over stdio for local desktop apps (pass <code>--url http://&lt;host&gt;:8470</code> if connecting to a remote node), or connect Streamable HTTP clients directly to{" "}
-                <code>http://localhost:8470/mcp</code>. Make sure the API key has <strong>Let it manage llbox itself</strong> turned on with the capabilities you want exposed in{" "}
-                <Link to="/access" className="text-accent hover:underline">Access → API keys</Link>.
+                Create a key using the 1-click <strong>MCP</strong> template in{" "}
+                <Link to="/access" className="text-accent hover:underline">Access → API keys</Link> (which pre-selects model access plus
+                management capabilities and displays ready-to-copy Streamable HTTP and stdio JSON snippets immediately after creation). Use{" "}
+                <code>llbox mcp</code> over stdio for local desktop apps — pass <code>--url http://&lt;host&gt;:8470</code> or set the{" "}
+                <code>LLBOX_URL</code> environment variable when targeting a remote node — or connect Streamable HTTP clients directly to{" "}
+                <code>http://localhost:8470/mcp</code>. Available MCP tools follow the key&apos;s capabilities and include live GPU/RAM telemetry,
+                model load/unload and prompting, <code>.ini</code> preset inspection and activation, and scheduling policy dry-run/editing.
               </p>
               <CodeBlock title="Claude Desktop / Cursor / Windsurf — stdio config (llbox mcp)" code={MCP_STDIO_JSON} />
               <CodeBlock title="Streamable HTTP MCP client config (http://localhost:8470/mcp)" code={MCP_HTTP_JSON} />

@@ -41,7 +41,30 @@ afterEach(() => {
 });
 
 describe("FeaturesPanel", () => {
-  const features = [f("costs", "Costs & pricing", false), f("limits", "Limits & spend caps", false, true, "2 keys have limits"), f("linking", "Linking computers", true)];
+  const features = [
+    f("raw_flags", "Presets, layers & raw engine settings", false),
+    f("customize", "Actions & panel editing", true),
+    f("costs", "Costs & pricing", false),
+    f("limits", "Limits & spend caps", false, true, "2 keys have limits"),
+    f("linking", "Linking computers", true),
+  ];
+
+  it("separates personal and server-wide features with a mobile scope selector", async () => {
+    setup(features);
+    await screen.findByRole("switch", { name: "Costs & pricing" });
+    const personalSection = screen.getByRole("region", { name: "Your view" });
+    const serverSection = screen.getByRole("region", { name: "Server-wide" });
+
+    // Default mobile scope is personal: server section is hidden on narrow viewports (lg:block keeps it visible on desktop)
+    expect(personalSection.className).not.toContain("hidden");
+    expect(serverSection.className).toContain("hidden");
+    expect(serverSection.className).toContain("lg:block");
+
+    // Switching the mobile scope selector swaps visibility
+    fireEvent.click(screen.getByRole("button", { name: /Server-wide/ }));
+    expect(serverSection.className).not.toContain("hidden");
+    expect(personalSection.className).toContain("hidden");
+  });
 
   it("shows each switch; an in-use feature is on, disabled and explained", async () => {
     setup(features);
