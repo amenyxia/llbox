@@ -1,11 +1,11 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { Boxes, Check, ChevronDown, Download, FileDown, FileUp, FolderOpen, Layers, MessageSquare, Plus, Search, Settings2, Share2, Upload } from "lucide-react";
+import { ArrowLeftRight, Boxes, Check, ChevronDown, Download, FileDown, FileUp, FolderOpen, MessageSquare, Plus, Search, Share2, Upload } from "lucide-react";
 import { apiUrl } from "@/lib/api";
 import { usePref } from "@/lib/prefs";
 import { useCan } from "@/lib/auth";
 import { useHardware, useInstalls, useInstances, useModels, useTelemetry } from "@/lib/queries";
-import type { Install, Model } from "@/lib/types";
+import type { Model } from "@/lib/types";
 import { cn, formatBytes } from "@/lib/utils";
 import { Badge, StatusDot } from "@/components/ui/badge";
 import { Button, buttonClass } from "@/components/ui/button";
@@ -22,19 +22,25 @@ import { AddModelDialog } from "./add-dialog";
 import { LoadButton, StateBadge, runOf } from "./common";
 import { ImportDialog } from "./import-dialog";
 import { LayersEditor } from "./layers";
-import { LibraryCard, SaveExportDialog, useActivateLibraryIni, useActiveLibraryIni, useLibraryIni, type LibraryIni } from "./library";
+import { LibraryCard, SaveExportDialog, useActivateLibraryIni, useActiveLibraryIni, useLibraryIni } from "./library";
+import { PresetModelsEditor } from "./preset-models-editor";
 import { RawIniEditor } from "./raw-ini";
 import { ImportFlow } from "../shared/import-flow";
 
-type ViewMode = "models" | "presets" | "layers" | "ini";
+type ViewMode = "presets" | "models" | "layers";
+type EditorSubMode = "models" | "ini";
 type Group = "family" | "install" | "none";
 type QuickFilter = "all" | "loaded" | "vision";
 type SortBy = "name" | "vram" | "engine";
 
 const VIEW_OPTIONS = [
-  { value: "models", label: "Models" },
   { value: "presets", label: "Presets" },
+  { value: "models", label: "Models" },
   { value: "layers", label: "Layers" },
+] as const;
+
+const EDITOR_FORMAT_OPTIONS = [
+  { value: "models", label: "Models" },
   { value: "ini", label: "Raw .ini" },
 ] as const;
 
@@ -50,10 +56,25 @@ const SORT_OPTIONS = [
   { value: "engine", label: "Sort: Engine" },
 ];
 
-function readViewFromUrl(): ViewMode {
-  if (typeof window === "undefined") return "models";
-  const v = new URLSearchParams(window.location.search).get("view");
-  return v === "presets" || v === "layers" || v === "ini" ? v : "models";
+function readUrlState(): {
+  viewMode: ViewMode;
+  editorSubMode: EditorSubMode;
+  editingPreset: string | null;
+} {
+  if (typeof window === "undefined") {
+    return { viewMode: "presets", editorSubMode: "models", editingPreset: null };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const rawView = params.get("view");
+  const rawPreset = params.get("preset");
+  const editingPreset = rawPreset && rawPreset.trim() ? rawPreset : null;
+  if (rawView === "ini") {
+    return { viewMode: "models", editorSubMode: "ini", editingPreset };
+  }
+  if (rawView === "models" || rawView === "layers") {
+    return { viewMode: rawView, editorSubMode: "models", editingPreset };
+  }
+  return { viewMode: "presets", editorSubMode: "models", editingPreset };
 }
 
 type MeasuredModel = Model & {
@@ -154,74 +175,6 @@ function ModelRow({
   );
 }
 
-function PresetSwitcher({
-  files,
-  active,
-  runners,
-  activating,
-  onActivate,
-  onManage,
-}: {
-  files: LibraryIni[];
-  active: Record<string, string>;
-  runners: Install[];
-  activating: boolean;
-  onActivate: (name: string, installId: string) => void;
-  onManage: () => void;
-}) {
-  const single = runners.length === 1 ? runners[0] : null;
-  const activeName = single ? active[single.id] : undefined;
-  return (
-    <Menu>
-      <MenuTrigger asChild>
-        <Button size="sm" variant="outline" loading={activating} className="h-9 gap-1.5" aria-label="Switch preset">
-          <Layers className="text-muted" />
-          <span className="max-w-44 truncate">{activeName ? `Preset: ${activeName}` : "Preset"}</span>
-          <ChevronDown className="size-3.5 text-muted" />
-        </Button>
-      </MenuTrigger>
-      <MenuContent align="start" className="max-h-80 min-w-56 overflow-y-auto">
-        {single ? (
-          <>
-            <MenuLabel>Switch preset ({single.name})</MenuLabel>
-            {files.map((f) => (
-              <MenuItem
-                key={f.name}
-                icon={active[single.id] === f.name ? <Check className="text-ok" /> : undefined}
-                onSelect={() => onActivate(f.name, single.id)}
-              >
-                <span className="flex-1 truncate">{f.name}</span>
-                <span className="font-mono text-[11px] text-muted tabular">{f.models.length}</span>
-              </MenuItem>
-            ))}
-          </>
-        ) : (
-          runners.map((r, idx) => (
-            <Fragment key={r.id}>
-              {idx > 0 ? <MenuSeparator /> : null}
-              <MenuLabel>{r.name}</MenuLabel>
-              {files.map((f) => (
-                <MenuItem
-                  key={`${r.id}:${f.name}`}
-                  icon={active[r.id] === f.name ? <Check className="text-ok" /> : undefined}
-                  onSelect={() => onActivate(f.name, r.id)}
-                >
-                  <span className="flex-1 truncate">{f.name}</span>
-                  <span className="font-mono text-[11px] text-muted tabular">{f.models.length}</span>
-                </MenuItem>
-              ))}
-            </Fragment>
-          ))
-        )}
-        <MenuSeparator />
-        <MenuItem icon={<Settings2 />} onSelect={onManage}>
-          Manage presets…
-        </MenuItem>
-      </MenuContent>
-    </Menu>
-  );
-}
-
 export function ModelsPage() {
   const models = useModels();
   const installs = useInstalls();
@@ -233,7 +186,9 @@ export function ModelsPage() {
   const canSystem = useCan("system.read");
   const hw = useHardware(canSystem);
   const tel = useTelemetry(canSystem);
-  const [viewMode, setViewModeState] = useState<ViewMode>(readViewFromUrl);
+  const [viewMode, setViewModeState] = useState<ViewMode>(() => readUrlState().viewMode);
+  const [editorSubMode, setEditorSubMode] = useState<EditorSubMode>(() => readUrlState().editorSubMode);
+  const [editingPreset, setEditingPresetState] = useState<string | null>(() => readUrlState().editingPreset);
   const [q, setQ] = useState("");
   const [quickFilter, setQuickFilter] = useState<QuickFilter>("all");
   const [activeTag, setActiveTag] = useState<string | null>(null);
@@ -251,35 +206,43 @@ export function ModelsPage() {
   const [importingShared, setImportingShared] = useState(false);
   const [testing, setTesting] = useState<Model | null>(null);
 
+  const syncUrl = (nextView: ViewMode, nextPreset: string | null) => {
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    if (nextView === "presets") url.searchParams.delete("view");
+    else url.searchParams.set("view", nextView);
+    if (nextPreset) url.searchParams.set("preset", nextPreset);
+    else url.searchParams.delete("preset");
+    window.history.replaceState(null, "", url.toString());
+  };
+
   const setViewMode = (next: ViewMode) => {
     setViewModeState(next);
-    if (typeof window !== "undefined") {
-      const url = new URL(window.location.href);
-      if (next === "models") url.searchParams.delete("view");
-      else url.searchParams.set("view", next);
-      window.history.replaceState(null, "", url.toString());
-    }
+    syncUrl(next, editingPreset);
+  };
+
+  const setEditingPreset = (next: string | null) => {
+    setEditingPresetState(next);
+    syncUrl(viewMode, next);
+  };
+
+  const openPresetInEditor = (name: string) => {
+    setEditingPresetState(name);
+    setEditorSubMode("models");
+    setViewModeState("models");
+    syncUrl("models", name);
   };
 
   useEffect(() => {
-    const onPop = () => setViewModeState(readViewFromUrl());
+    const onPop = () => {
+      const next = readUrlState();
+      setViewModeState(next.viewMode);
+      setEditorSubMode(next.editorSubMode);
+      setEditingPresetState(next.editingPreset);
+    };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
-
-  // Press `/` anywhere outside an input to focus model search.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (viewMode !== "models") return;
-      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement | null)?.isContentEditable) return;
-      e.preventDefault();
-      searchRef.current?.focus();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [viewMode]);
 
   const totalGpuVram = useMemo<number | null>(() => {
     const telTotal = (tel.data?.gpus ?? []).reduce((sum, g) => sum + (g.vram_total_bytes || 0), 0);
@@ -288,7 +251,63 @@ export function ModelsPage() {
     return total > 0 ? total : null;
   }, [tel.data, hw.data]);
 
-  const runners = (installs.data ?? []).filter((i) => i.kind === "runner");
+  const runners = useMemo(() => (installs.data ?? []).filter((i) => i.kind === "runner"), [installs.data]);
+
+  const defaultActivePreset = useMemo(() => {
+    const activeMap = activeIni.data ?? {};
+    for (const r of runners) {
+      if (activeMap[r.id]) return activeMap[r.id];
+    }
+    return Object.values(activeMap).find(Boolean) ?? null;
+  }, [activeIni.data, runners]);
+
+  const selectedPreset = useMemo(() => {
+    const files = libraryIni.data ?? [];
+    if (editingPreset && (libraryIni.isLoading || files.some((f) => f.name === editingPreset))) {
+      return editingPreset;
+    }
+    return defaultActivePreset;
+  }, [editingPreset, libraryIni.data, libraryIni.isLoading, defaultActivePreset]);
+
+  const activeInstallIdsForSelected = useMemo(() => {
+    if (!selectedPreset || !activeIni.data) return [];
+    if (runners.length > 0) {
+      return runners.filter((r) => activeIni.data?.[r.id] === selectedPreset).map((r) => r.id);
+    }
+    return Object.entries(activeIni.data)
+      .filter(([, name]) => name === selectedPreset)
+      .map(([id]) => id);
+  }, [selectedPreset, runners, activeIni.data]);
+
+  const isEditingActivePreset = selectedPreset === null || activeInstallIdsForSelected.length > 0;
+
+  const activePresetSet = useMemo(
+    () => new Set(Object.values(activeIni.data ?? {}).filter(Boolean)),
+    [activeIni.data],
+  );
+
+  const presetOptions = useMemo(
+    () =>
+      (libraryIni.data ?? []).map((f) => ({
+        value: f.name,
+        label: activePresetSet.has(f.name) ? `${f.name} (active)` : f.name,
+      })),
+    [libraryIni.data, activePresetSet],
+  );
+
+  // Press `/` anywhere outside an input to focus model search.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (viewMode !== "models" || editorSubMode !== "models" || !isEditingActivePreset) return;
+      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement | null)?.isContentEditable) return;
+      e.preventDefault();
+      searchRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [viewMode, editorSubMode, isEditingActivePreset]);
 
   const allTags = useMemo(() => {
     const set = new Set<string>();
@@ -405,157 +424,231 @@ export function ModelsPage() {
 
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <SegmentedControl label="Models view mode" value={viewMode} onChange={setViewMode} options={VIEW_OPTIONS} />
-        {viewMode === "models" && canEdit && (libraryIni.data?.length ?? 0) > 0 && runners.length > 0 ? (
-          <PresetSwitcher
-            files={libraryIni.data!}
-            active={activeIni.data ?? {}}
-            runners={runners}
-            activating={activatePreset.isPending}
-            onActivate={(name, installId) => activatePreset.mutate({ name, installId })}
-            onManage={() => setViewMode("presets")}
-          />
-        ) : null}
       </div>
 
       {viewMode === "presets" ? (
-        <LibraryCard onImport={(f) => { setFromLibrary(f); setImporting(true); }} />
+        <LibraryCard
+          onImport={(f) => {
+            setFromLibrary(f);
+            setImporting(true);
+          }}
+          onEdit={openPresetInEditor}
+        />
       ) : viewMode === "layers" ? (
         <LayersEditor />
-      ) : viewMode === "ini" ? (
-        <RawIniEditor />
       ) : (
         <>
-          {models.isLoading ? (
-            <div className="space-y-3">
-              <Skeleton className="h-9 w-72" />
-              <Skeleton className="h-40" />
-            </div>
-          ) : models.isError ? (
-            <Card variant="panel" className="p-4 text-[13px] text-bad">Couldn&rsquo;t load models. Try refreshing the page.</Card>
-          ) : (models.data ?? []).length === 0 ? (
-            <Empty
-              icon={<Boxes />}
-              title="No models yet"
-              action={
-                <div className="flex flex-wrap justify-center gap-2">
-                  <Link to="/files" className={buttonClass("primary", "md")}>
-                    <FolderOpen /> Get models in Files &amp; downloads
-                  </Link>
-                  {canEdit ? (
-                    <Button variant="outline" onClick={() => setAdding(true)}>
-                      <Plus /> Add an existing file
-                    </Button>
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-[3px] border border-line bg-surface px-3 py-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              {(libraryIni.data?.length ?? 0) > 0 ? (
+                <>
+                  <div className="w-60 max-w-full">
+                    <Select
+                      aria-label="Editing preset"
+                      placeholder="Select preset…"
+                      value={selectedPreset ?? undefined}
+                      onChange={setEditingPreset}
+                      options={presetOptions}
+                      className="h-8 text-[13px]"
+                    />
+                  </div>
+                  {activeInstallIdsForSelected.length > 0 ? (
+                    <Badge tone="ok">
+                      <Check /> Active
+                    </Badge>
+                  ) : selectedPreset && canEdit && runners.length > 0 ? (
+                    runners.length === 1 ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        loading={activatePreset.isPending}
+                        onClick={() => activatePreset.mutate({ name: selectedPreset, installId: runners[0].id })}
+                      >
+                        <ArrowLeftRight /> Switch to this preset
+                      </Button>
+                    ) : (
+                      <Menu>
+                        <MenuTrigger asChild>
+                          <Button size="sm" variant="outline" loading={activatePreset.isPending}>
+                            <ArrowLeftRight /> Switch to this preset <ChevronDown className="size-3.5 text-muted" />
+                          </Button>
+                        </MenuTrigger>
+                        <MenuContent align="start">
+                          <MenuLabel>Switch engine to {selectedPreset}</MenuLabel>
+                          {runners.map((r) => (
+                            <MenuItem
+                              key={r.id}
+                              icon={activeIni.data?.[r.id] === selectedPreset ? <Check className="text-ok" /> : undefined}
+                              onSelect={() => activatePreset.mutate({ name: selectedPreset, installId: r.id })}
+                            >
+                              {r.name}
+                            </MenuItem>
+                          ))}
+                        </MenuContent>
+                      </Menu>
+                    )
                   ) : null}
-                </div>
+                </>
+              ) : (
+                <span className="text-xs text-muted">Live engine configuration</span>
+              )}
+            </div>
+
+            <SegmentedControl
+              label="Editor format"
+              value={editorSubMode}
+              onChange={setEditorSubMode}
+              options={EDITOR_FORMAT_OPTIONS}
+            />
+          </div>
+
+          {editorSubMode === "ini" ? (
+            <RawIniEditor presetName={selectedPreset} activeInstallIds={activeInstallIdsForSelected} />
+          ) : selectedPreset && !isEditingActivePreset ? (
+            <PresetModelsEditor
+              presetName={selectedPreset}
+              onSwitchToRaw={() => setEditorSubMode("ini")}
+              onActivate={
+                canEdit && runners.length > 0
+                  ? () => activatePreset.mutate({ name: selectedPreset, installId: runners[0].id })
+                  : undefined
               }
-            >
-              Download from Files &amp; downloads or register a file on disk.
-            </Empty>
+            />
           ) : (
             <>
-              <div className="mb-3 flex flex-wrap items-center gap-2.5">
-                <div className="relative w-full max-w-xs">
-                  <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-faint" />
-                  <Input ref={searchRef} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter models…" aria-label="Search models" className="pr-8 pl-8" />
-                  {!q ? (
-                    <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2">
-                      <Kbd>/</Kbd>
-                    </span>
-                  ) : null}
+              {models.isLoading ? (
+                <div className="space-y-3">
+                  <Skeleton className="h-9 w-72" />
+                  <Skeleton className="h-40" />
                 </div>
-                <SegmentedControl label="Group models" value={group} onChange={setGroup} options={GROUP_OPTIONS} />
-                <div className="w-44">
-                  <Select aria-label="Sort models" value={sortBy} onChange={setSort} options={SORT_OPTIONS} />
-                </div>
-                <span className="ml-auto font-mono text-xs text-muted tabular">
-                  {groups.total} {groups.total === 1 ? "model" : "models"}
-                </span>
-              </div>
-
-              <div className="mb-4 flex flex-wrap items-center gap-1.5" role="group" aria-label="Quick filters">
-                <button
-                  type="button"
-                  aria-pressed={quickFilter === "all" && !activeTag}
-                  onClick={() => {
-                    setQuickFilter("all");
-                    setActiveTag(null);
-                  }}
-                  className={pillClass(quickFilter === "all" && !activeTag)}
-                >
-                  All
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={quickFilter === "loaded"}
-                  onClick={() => setQuickFilter((f) => (f === "loaded" ? "all" : "loaded"))}
-                  className={pillClass(quickFilter === "loaded")}
-                >
-                  Loaded
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={quickFilter === "vision"}
-                  onClick={() => setQuickFilter((f) => (f === "vision" ? "all" : "vision"))}
-                  className={pillClass(quickFilter === "vision")}
-                >
-                  Vision
-                </button>
-                {allTags.length > 0 ? <span className="mx-1 h-4 w-px bg-line" aria-hidden /> : null}
-                {allTags.map((t) => (
-                  <button
-                    key={t}
-                    type="button"
-                    aria-pressed={activeTag === t}
-                    onClick={() => setActiveTag((cur) => (cur === t ? null : t))}
-                    className={pillClass(activeTag === t)}
-                  >
-                    {t}
-                  </button>
-                ))}
-              </div>
-
-              {groups.total === 0 ? (
+              ) : models.isError ? (
+                <Card variant="panel" className="p-4 text-[13px] text-bad">Couldn&rsquo;t load models. Try refreshing the page.</Card>
+              ) : (models.data ?? []).length === 0 ? (
                 <Empty
-                  icon={<Search />}
-                  title="No models match your filters"
+                  icon={<Boxes />}
+                  title="No models yet"
                   action={
-                    <Button
-                      size="sm"
-                      variant="outline"
+                    <div className="flex flex-wrap justify-center gap-2">
+                      <Link to="/files" className={buttonClass("primary", "md")}>
+                        <FolderOpen /> Get models in Files &amp; downloads
+                      </Link>
+                      {canEdit ? (
+                        <Button variant="outline" onClick={() => setAdding(true)}>
+                          <Plus /> Add an existing file
+                        </Button>
+                      ) : null}
+                    </div>
+                  }
+                >
+                  Download from Files &amp; downloads or register a file on disk.
+                </Empty>
+              ) : (
+                <>
+                  <div className="mb-3 flex flex-wrap items-center gap-2.5">
+                    <div className="relative w-full max-w-xs">
+                      <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-faint" />
+                      <Input ref={searchRef} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter models…" aria-label="Search models" className="pr-8 pl-8" />
+                      {!q ? (
+                        <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2">
+                          <Kbd>/</Kbd>
+                        </span>
+                      ) : null}
+                    </div>
+                    <SegmentedControl label="Group models" value={group} onChange={setGroup} options={GROUP_OPTIONS} />
+                    <div className="w-44">
+                      <Select aria-label="Sort models" value={sortBy} onChange={setSort} options={SORT_OPTIONS} />
+                    </div>
+                    <span className="ml-auto font-mono text-xs text-muted tabular">
+                      {groups.total} {groups.total === 1 ? "model" : "models"}
+                    </span>
+                  </div>
+
+                  <div className="mb-4 flex flex-wrap items-center gap-1.5" role="group" aria-label="Quick filters">
+                    <button
+                      type="button"
+                      aria-pressed={quickFilter === "all" && !activeTag}
                       onClick={() => {
-                        setQ("");
                         setQuickFilter("all");
                         setActiveTag(null);
                       }}
+                      className={pillClass(quickFilter === "all" && !activeTag)}
                     >
-                      Clear filters
-                    </Button>
-                  }
-                >
-                  Try a shorter search term or reset the quick filters.
-                </Empty>
-              ) : (
-                <div className="space-y-4">
-                  {groups.entries.map(([name, list]) => (
-                    <Card variant="panel" key={name || "all"} className="overflow-hidden">
-                      {name ? (
-                        <div className="flex items-center justify-between gap-2 border-b border-line bg-raised/45 px-4 py-2">
-                          <h2 className="text-[13px] font-semibold">{name}</h2>
-                          <span className="font-mono text-xs text-muted tabular">{list.length}</span>
-                        </div>
-                      ) : null}
-                      {list.map((m) => (
-                        <ModelRow
-                          key={m.id}
-                          m={m}
-                          showInstall={group !== "install" && runners.length > 1}
-                          totalGpuVram={totalGpuVram}
-                          onTest={setTesting}
-                        />
+                      All
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={quickFilter === "loaded"}
+                      onClick={() => setQuickFilter((f) => (f === "loaded" ? "all" : "loaded"))}
+                      className={pillClass(quickFilter === "loaded")}
+                    >
+                      Loaded
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={quickFilter === "vision"}
+                      onClick={() => setQuickFilter((f) => (f === "vision" ? "all" : "vision"))}
+                      className={pillClass(quickFilter === "vision")}
+                    >
+                      Vision
+                    </button>
+                    {allTags.length > 0 ? <span className="mx-1 h-4 w-px bg-line" aria-hidden /> : null}
+                    {allTags.map((t) => (
+                      <button
+                        key={t}
+                        type="button"
+                        aria-pressed={activeTag === t}
+                        onClick={() => setActiveTag((cur) => (cur === t ? null : t))}
+                        className={pillClass(activeTag === t)}
+                      >
+                        {t}
+                      </button>
+                    ))}
+                  </div>
+
+                  {groups.total === 0 ? (
+                    <Empty
+                      icon={<Search />}
+                      title="No models match your filters"
+                      action={
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            setQ("");
+                            setQuickFilter("all");
+                            setActiveTag(null);
+                          }}
+                        >
+                          Clear filters
+                        </Button>
+                      }
+                    >
+                      Try a shorter search term or reset the quick filters.
+                    </Empty>
+                  ) : (
+                    <div className="space-y-4">
+                      {groups.entries.map(([name, list]) => (
+                        <Card variant="panel" key={name || "all"} className="overflow-hidden">
+                          {name ? (
+                            <div className="flex items-center justify-between gap-2 border-b border-line bg-raised/45 px-4 py-2">
+                              <h2 className="text-[13px] font-semibold">{name}</h2>
+                              <span className="font-mono text-xs text-muted tabular">{list.length}</span>
+                            </div>
+                          ) : null}
+                          {list.map((m) => (
+                            <ModelRow
+                              key={m.id}
+                              m={m}
+                              showInstall={group !== "install" && runners.length > 1}
+                              totalGpuVram={totalGpuVram}
+                              onTest={setTesting}
+                            />
+                          ))}
+                        </Card>
                       ))}
-                    </Card>
-                  ))}
-                </div>
+                    </div>
+                  )}
+                </>
               )}
             </>
           )}

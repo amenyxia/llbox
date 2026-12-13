@@ -104,7 +104,13 @@ function suggestCopyName(source: string, existing: string[]): string {
 }
 
 /** Top-level Presets workspace: manage shared models.ini presets and activate them on engines. */
-export function LibraryCard({ onImport }: { onImport: (f: { name: string; text: string }) => void }) {
+export function LibraryCard({
+  onImport,
+  onEdit,
+}: {
+  onImport: (f: { name: string; text: string }) => void;
+  onEdit?: (name: string) => void;
+}) {
   const q = useLibraryIni();
   const activeQ = useActiveLibraryIni();
   const installs = useInstalls();
@@ -182,6 +188,7 @@ export function LibraryCard({ onImport }: { onImport: (f: { name: string; text: 
               const activeNames = Object.entries(active)
                 .filter(([, ini]) => ini === f.name)
                 .map(([id]) => runners.find((r) => r.id === id)?.name ?? id);
+              const allRunnersActive = runners.length > 0 && runners.every((r) => active[r.id] === f.name);
               const activatingThis = activate.isPending && activate.variables?.name === f.name;
               return (
                 <div key={f.name} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 transition-colors hover:bg-raised/35">
@@ -206,24 +213,24 @@ export function LibraryCard({ onImport }: { onImport: (f: { name: string; text: 
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-1">
-                    {canEdit && runners.length === 1 ? (
+                    {canEdit && runners.length === 1 && !allRunnersActive ? (
                       <Button
                         size="sm"
                         variant="secondary"
                         loading={activatingThis}
                         onClick={() => setPending({ preset: f, installId: runners[0].id, installName: runners[0].name })}
                       >
-                        <ArrowLeftRight /> Activate
+                        <ArrowLeftRight /> Switch
                       </Button>
-                    ) : canEdit && runners.length > 1 ? (
+                    ) : canEdit && runners.length > 1 && !allRunnersActive ? (
                       <Menu>
                         <MenuTrigger asChild>
                           <Button size="sm" variant="secondary" loading={activatingThis}>
-                            <ArrowLeftRight /> Activate <ChevronDown className="size-3.5 text-muted" />
+                            <ArrowLeftRight /> Switch <ChevronDown className="size-3.5 text-muted" />
                           </Button>
                         </MenuTrigger>
                         <MenuContent>
-                          <MenuLabel>Activate on engine</MenuLabel>
+                          <MenuLabel>Switch engine to {f.name}</MenuLabel>
                           {runners.map((r) => (
                             <MenuItem
                               key={r.id}
@@ -236,7 +243,12 @@ export function LibraryCard({ onImport }: { onImport: (f: { name: string; text: 
                         </MenuContent>
                       </Menu>
                     ) : null}
-                    <Button size="sm" variant="outline" aria-label={`${canEdit ? "Edit" : "View"} ${f.name}`} onClick={() => setOpen(f.name)}>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      aria-label={`${canEdit ? "Edit" : "View"} ${f.name}`}
+                      onClick={() => (onEdit ? onEdit(f.name) : setOpen(f.name))}
+                    >
                       <Pencil /> {canEdit ? "Edit" : "View"}
                     </Button>
                     {canEdit ? (
@@ -660,7 +672,7 @@ function ActivatePresetDialog({
 
   return (
     <DialogContent
-      title={`Activate "${preset.name}"`}
+      title={`Switch to "${preset.name}"`}
       description={`Preview changes to configured models on ${installName} before applying.`}
       footer={
         <>
@@ -673,7 +685,7 @@ function ActivatePresetDialog({
             disabled={iniQ.isLoading || models.isLoading}
             onClick={() => activate.mutate({ name: preset.name, installId }, { onSuccess: onClose })}
           >
-            <ArrowLeftRight /> Activate preset
+            <ArrowLeftRight /> Switch preset
           </Button>
         </>
       }
