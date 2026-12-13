@@ -43,7 +43,7 @@ export function PatternInput({
       {value.length > 0 ? (
         <div className="flex flex-wrap gap-1.5">
           {value.map((v) => (
-            <span key={v} className="inline-flex h-6 max-w-full items-center gap-1 rounded-md bg-accent-soft pr-1 pl-2 text-[12.5px] text-accent">
+            <span key={v} className="inline-flex h-6 max-w-full items-center gap-1 rounded-[2px] bg-accent-soft pr-1 pl-2 text-[12.5px] text-accent">
               <span className="truncate">{v === "*" ? "Everything (*)" : v}</span>
               <button type="button" aria-label={`Remove ${v}`} className="grid size-4 place-items-center rounded hover:bg-accent/15" onClick={() => onChange(value.filter((x) => x !== v))}>
                 <X className="size-3" />
@@ -73,7 +73,7 @@ export function PatternInput({
         <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
           <span>Click to add:</span>
           {rest.map((s) => (
-            <button key={s} type="button" onClick={() => add(s)} className="h-6 max-w-full truncate rounded-md border border-line px-2 text-[12.5px] text-fg hover:bg-raised">
+            <button key={s} type="button" onClick={() => add(s)} className="h-6 max-w-full truncate rounded-[2px] border border-line px-2 text-[12.5px] text-fg hover:bg-raised">
               {s === "*" ? "Everything (*)" : s}
             </button>
           ))}

@@ -91,7 +91,7 @@ export function InstallStatus({ status }: { status: string }) {
   const s = installTone(status);
   return (
     <Badge tone={s.tone}>
-      <StatusDot tone={s.tone} pulse={s.busy} /> {s.label}
+      <StatusDot tone={s.tone} /> {s.label}
     </Badge>
   );
 }

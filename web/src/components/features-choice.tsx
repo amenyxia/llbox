@@ -11,7 +11,7 @@ export function FeaturesChoiceField({ value, onChange }: { value: FeaturesChoice
   return (
     <div className="space-y-1.5">
       <div className="text-[13px] font-medium">What to show</div>
-      <div role="group" aria-label="What to show" className="inline-flex rounded-lg border border-line bg-surface p-0.5">
+      <div role="group" aria-label="What to show" className="inline-flex rounded-[3px] border border-line bg-surface p-0.5">
         {(
           [
             ["basic", "Just the basics"],
@@ -23,7 +23,7 @@ export function FeaturesChoiceField({ value, onChange }: { value: FeaturesChoice
             type="button"
             aria-pressed={value === k}
             onClick={() => onChange(k)}
-            className={cn("h-7 rounded-md px-3 text-[13px] font-medium", value === k ? "bg-raised text-fg" : "text-muted hover:text-fg")}
+            className={cn("h-7 rounded-[2px] px-3 text-[13px] font-medium", value === k ? "bg-raised text-fg" : "text-muted hover:text-fg")}
           >
             {label}
           </button>

@@ -721,7 +721,7 @@ export function PlaygroundPage() {
                 onChange={setSelectedKey}
                 options={selectOptions}
                 disabled={streaming || choices.length === 0}
-                placeholder={models.isPending ? "Loading models…" : "No models available"}
+                placeholder={models.isPending ? "Loading models…" : models.isError ? "Couldn't load models" : "No models available"}
               />
             </div>
             {streaming ? (
@@ -812,12 +812,16 @@ export function PlaygroundPage() {
               <div className="max-w-lg space-y-2">
                 <div className="inline-flex items-center gap-2 font-mono text-[11px] font-medium uppercase tracking-wider text-faint">
                   <MessageSquare className="size-3.5 text-accent" />
-                  Chat Playground
+                  Playground
                 </div>
                 <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-fg">
                   {selected ? selected.label : "No model selected"}
                 </h1>
-                {!models.isPending && choices.length === 0 ? (
+                {models.isError ? (
+                  <p className="text-[13px] leading-relaxed text-bad">
+                    Couldn&rsquo;t load models: {errorMessage(models.error)}
+                  </p>
+                ) : !models.isPending && choices.length === 0 ? (
                   <p className="text-[13px] leading-relaxed text-muted">
                     No models are configured yet.{" "}
                     <Link to="/models" className="text-accent hover:underline">

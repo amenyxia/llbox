@@ -44,7 +44,7 @@ export function NetworkPage() {
           <Skeleton className="h-48" />
         </div>
       ) : q.isError || !st ? (
-        <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(q.error)}</p>
+        <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(q.error)}</p>
       ) : (
         <div className="space-y-5">
           {st.revoked ? (

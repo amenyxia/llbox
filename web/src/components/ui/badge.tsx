@@ -24,7 +24,7 @@ export function Badge({ tone = "neutral", className, ...rest }: HTMLAttributes<H
 }
 
 /** A small colored dot status indicator. */
-export function StatusDot({ tone = "neutral" }: { tone?: Tone; pulse?: boolean }) {
+export function StatusDot({ tone = "neutral" }: { tone?: Tone }) {
   const c = { neutral: "bg-faint", accent: "bg-accent", ok: "bg-ok", warn: "bg-warn", bad: "bg-bad" }[tone];
   return <span className={cn("inline-flex size-1.5 shrink-0 rounded-full", c)} />;
 }

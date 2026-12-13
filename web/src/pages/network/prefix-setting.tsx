@@ -69,11 +69,11 @@ export function PrefixSetting({ id, name, prefix, canManage }: { id: string; nam
             </Button>
           </div>
           <p className="text-xs text-muted">1 to 8 letters or digits, different from every other computer's.</p>
-          {save.isError ? <p className="rounded-lg bg-bad-soft px-3 py-2 text-xs break-words text-bad">{errorMessage(save.error)}</p> : null}
+          {save.isError ? <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-xs break-words text-bad">{errorMessage(save.error)}</p> : null}
         </div>
       ) : (
         <div className="mt-0.5 flex items-baseline gap-2.5">
-          <code className="shrink-0 rounded-md bg-raised px-1.5 py-0.5 font-mono text-[12.5px] font-semibold">{prefix}</code>
+          <code className="shrink-0 rounded-[2px] bg-raised px-1.5 py-0.5 font-mono text-[12.5px] font-semibold">{prefix}</code>
           <p className="min-w-0 text-muted">
             Apps can ask for <code className="font-mono break-all">{prefix}:&lt;model&gt;</code> to use this computer.
           </p>

@@ -107,7 +107,7 @@ function CodeBlock({ title, code }: { title?: string; code: string }) {
 
 function Shortcut({ keys, label }: { keys: ReactNode; label: string }) {
   return (
-    <div className="flex items-center justify-between gap-3 rounded-lg border border-line bg-raised/50 px-3 py-2">
+    <div className="flex items-center justify-between gap-3 rounded-[3px] border border-line bg-raised/50 px-3 py-2">
       <span className="text-[13px] text-muted">{label}</span>
       <span className="inline-flex items-center gap-1">{keys}</span>
     </div>
@@ -596,7 +596,7 @@ export function DocsPage({ topic }: { topic?: string }) {
               to="/docs/$topic"
               params={{ topic: t.id }}
               className={cn(
-                "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[13px] font-medium transition-colors [&_svg]:size-3.5",
+                "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[3px] border px-2.5 text-[13px] font-medium transition-colors [&_svg]:size-3.5",
                 on ? "border-accent bg-accent-soft text-accent" : "border-line bg-surface text-muted hover:text-fg",
               )}
             >
@@ -620,8 +620,8 @@ export function DocsPage({ topic }: { topic?: string }) {
                   params={{ topic: t.id }}
                   aria-current={on ? "page" : undefined}
                   className={cn(
-                    "flex h-8.5 items-center gap-2.5 rounded-lg px-2.5 text-[13.5px] font-medium transition-colors [&_svg]:size-4",
-                    on ? "bg-accent-soft text-accent" : "text-muted hover:bg-raised hover:text-fg",
+                    "flex h-8.5 items-center gap-2.5 rounded-r-[3px] rounded-l-none border-l-2 px-2.5 text-[13.5px] font-medium transition-colors [&_svg]:size-4",
+                    on ? "border-accent bg-raised/70 text-fg" : "border-transparent text-muted hover:bg-raised/50 hover:text-fg",
                   )}
                 >
                   <span className={on ? "text-accent" : "text-muted"}>{t.icon}</span>

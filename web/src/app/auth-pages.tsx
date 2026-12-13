@@ -59,7 +59,7 @@ export function LoginPage() {
         <Field label="Password" htmlFor="p">
           <Input id="p" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
         </Field>
-        {error ? <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] text-bad">{error}</p> : null}
+        {error ? <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] text-bad">{error}</p> : null}
         <Button variant="primary" type="submit" className="w-full" loading={busy}>
           Sign in
         </Button>
@@ -136,7 +136,7 @@ export function SetupPage() {
             setChoice(v);
           }}
         />
-        {error ? <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] text-bad">{error}</p> : null}
+        {error ? <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] text-bad">{error}</p> : null}
         <Button variant="primary" type="submit" className="w-full" loading={busy}>
           Create owner account
         </Button>

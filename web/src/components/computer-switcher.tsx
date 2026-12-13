@@ -27,7 +27,7 @@ export function ComputerSwitcher() {
         <button
           aria-label={`Viewing ${current}. Switch computer`}
           className={cn(
-            "flex h-8 min-w-0 items-center gap-1.5 rounded-lg border px-2.5 text-[13px] font-medium hover:bg-raised",
+            "flex h-8 min-w-0 items-center gap-1.5 rounded-[3px] border px-2.5 text-[13px] font-medium hover:bg-raised",
             m.remote ? "border-accent/40 bg-accent-soft text-accent" : "border-line bg-surface",
           )}
         >

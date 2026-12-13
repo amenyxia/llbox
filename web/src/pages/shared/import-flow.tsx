@@ -131,12 +131,12 @@ function Body({ engineId, initialInput, onClose, onInstall }: { engineId?: strin
           />
         </div>
         {keep.isError ? (
-          <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] break-words whitespace-pre-wrap text-bad">
+          <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] break-words whitespace-pre-wrap text-bad">
             {exists ? `You already have a recipe called "${recipeId}" in your recipes. Replace it with this one?` : errorMessage(keep.error)}
           </p>
         ) : null}
-        {keep.isSuccess ? <p className="rounded-lg bg-ok-soft px-3 py-2 text-[13px] text-ok">Added to your recipes on all your computers.</p> : null}
-        {resolve.isError ? <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(resolve.error)}</p> : null}
+        {keep.isSuccess ? <p className="rounded-[3px] bg-ok-soft px-3 py-2 text-[13px] text-ok">Added to your recipes on all your computers.</p> : null}
+        {resolve.isError ? <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(resolve.error)}</p> : null}
         {r ? (
           <div className="space-y-3 animate-in">
             <div className="flex flex-wrap items-center gap-1.5 text-[13px]">
@@ -146,7 +146,7 @@ function Body({ engineId, initialInput, onClose, onInstall }: { engineId?: strin
             </div>
             {r.origin ? <p className="text-xs break-all text-muted">From {r.origin}</p> : null}
             {r.bundle.note ? <p className="text-[13px] text-muted">{r.bundle.note}</p> : null}
-            {r.preview_error ? <p className="rounded-lg bg-warn-soft px-3 py-2 text-[13px] break-words text-warn">The engine part can't be installed here: {r.preview_error}</p> : null}
+            {r.preview_error ? <p className="rounded-[3px] bg-warn-soft px-3 py-2 text-[13px] break-words text-warn">The engine part can't be installed here: {r.preview_error}</p> : null}
             <Notes notes={r.notes} title="Removed for safety" />
             {r.bundle.recipe ? <p className="text-xs text-muted">Installing shows you exactly what will run on this computer and asks you to confirm first.</p> : null}
             {hasModels ? (

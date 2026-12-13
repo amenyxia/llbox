@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { ArrowRight, Boxes, ExternalLink, FilePlus, FileUp, GitFork, Globe, Layers, Pencil, Search, Server, Share2, Store, Trash2, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, Boxes, ExternalLink, FilePlus, FileUp, GitFork, Globe, Layers, Pencil, Search, Server, Share2, Store, Trash2, X } from "lucide-react";
 import { api, errorMessage } from "@/lib/api";
 import { useQuery } from "@tanstack/react-query";
 import { useCan } from "@/lib/auth";
@@ -89,7 +89,7 @@ export function CatalogPage() {
               <Tooltip content={r.kind === "service" ? "An app with its own web page, started and stopped by you." : "Runs the models you add on the Models page."}>
                 <Badge>{r.kind === "service" ? <Layers /> : <Boxes />} {r.kind === "service" ? "Service" : "Runner"}</Badge>
               </Tooltip>
-              <Badge>version {r.version}</Badge>
+              <Badge>Version {r.version}</Badge>
               {r.source === "library" ? (
               <Tooltip content="One of your own recipes, shared by all your computers.">
                 <Badge tone="accent"><Share2 /> Yours</Badge>
@@ -213,7 +213,11 @@ export function CatalogPage() {
           {[0, 1, 2].map((k) => <Skeleton key={k} className="h-44" />)}
         </div>
       ) : q.isError ? (
-        <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] text-bad">{errorMessage(q.error)}</p>
+        <Card>
+          <Empty icon={<AlertTriangle />} title="Couldn't load catalog">
+            {errorMessage(q.error)}
+          </Empty>
+        </Card>
       ) : !all.length ? (
         <Card><Empty icon={<Store />} title="Nothing here yet">Use Import to add an engine from a code, file or link, or add a catalog in Settings.</Empty></Card>
       ) : !shown.length ? (

@@ -75,7 +75,7 @@ export function ReplaceButton({ peer }: { peer: Peer }) {
                 <li>{peer.name} is removed as soon as the new one joins, and can't come back with its old identity.</li>
               </ul>
               {!hasBackup ? (
-                <p className="rounded-lg bg-warn-soft px-3 py-2 text-warn">
+                <p className="rounded-[3px] bg-warn-soft px-3 py-2 text-warn">
                   {peer.backup?.too_big ? `${peer.name}'s backup was too big to keep.` : `No backup of ${peer.name} is kept.`} You can still replace it without restoring anything.
                 </p>
               ) : (
@@ -84,7 +84,7 @@ export function ReplaceButton({ peer }: { peer: Peer }) {
                   <span>Restore its settings from the backup</span>
                 </label>
               )}
-              {make.isError ? <p className="rounded-lg bg-bad-soft px-3 py-2 break-words text-bad">{errorMessage(make.error)}</p> : null}
+              {make.isError ? <p className="rounded-[3px] bg-bad-soft px-3 py-2 break-words text-bad">{errorMessage(make.error)}</p> : null}
               {make.data ? (
                 <div className="space-y-2">
                   <p className="text-muted">On the new machine, run this one line:</p>

@@ -33,7 +33,7 @@ export function CopyBox({ value, label, mono = true }: { value: string; label: s
         value={value}
         rows={Math.min(5, Math.max(2, Math.ceil(value.length / 48)))}
         onFocus={(e) => e.currentTarget.select()}
-        className={`w-full resize-none rounded-lg border border-line bg-raised p-2.5 text-[12.5px] leading-relaxed break-all focus:border-accent focus:outline-none ${mono ? "font-mono" : ""}`}
+        className={`w-full resize-none rounded-[3px] border border-line bg-raised p-2.5 text-[12.5px] leading-relaxed break-all focus:border-accent focus:outline-none ${mono ? "font-mono" : ""}`}
       />
       <CopyButton text={value} />
     </div>

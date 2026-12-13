@@ -64,7 +64,7 @@ export function PublicAddressCard() {
       {q.isPending ? (
         <Skeleton className="mt-3 h-9" />
       ) : q.isError ? (
-        <p className="mt-3 rounded-lg bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(q.error)}</p>
+        <p className="mt-3 rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(q.error)}</p>
       ) : (
         <form
           className="mt-3 space-y-3"
@@ -93,7 +93,7 @@ export function PublicAddressCard() {
             </div>
           </Field>
           {warn ? (
-            <p className="flex items-start gap-2 rounded-lg bg-warn-soft px-3 py-2 text-[13px] text-warn">
+            <p className="flex items-start gap-2 rounded-[3px] bg-warn-soft px-3 py-2 text-[13px] text-warn">
               <TriangleAlert className="mt-0.5 size-4 shrink-0" /> {warn}
             </p>
           ) : null}
@@ -102,7 +102,7 @@ export function PublicAddressCard() {
               This computer uses its own public address instead: <span className="font-mono">{q.data.this_computer_override}</span> (set in config.yaml).
             </p>
           ) : null}
-          {save.isError ? <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(save.error)}</p> : null}
+          {save.isError ? <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(save.error)}</p> : null}
         </form>
       )}
     </Card>

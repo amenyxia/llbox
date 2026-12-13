@@ -39,7 +39,7 @@ export function AddressList({
       {value.length ? (
         <ol className="space-y-1.5">
           {value.map((a, i) => (
-            <li key={a} className="flex items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1.5">
+            <li key={a} className="flex items-center gap-1.5 rounded-[3px] border border-line bg-surface px-2.5 py-1.5">
               <span className="w-4 shrink-0 text-center text-xs text-faint tabular">{i + 1}</span>
               <span className="min-w-0 flex-1 font-mono text-[12.5px] break-all">{a}</span>
               {i === 0 && value.length > 1 ? <Badge tone="accent">tried first</Badge> : null}

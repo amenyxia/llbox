@@ -23,7 +23,7 @@ import { useCan } from "@/lib/auth";
 import { useHardware, useTasks } from "@/lib/queries";
 import type { FileEntry, Task } from "@/lib/types";
 import { cn, formatBytes, formatNumber, timeAgo } from "@/lib/utils";
-import { Badge } from "@/components/ui/badge";
+import { Badge, type Tone } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Field, Input } from "@/components/ui/input";
@@ -1199,6 +1199,14 @@ function ActiveDownload({
   );
 }
 
+const DOWNLOAD_STATUS: Record<Task["status"], { label: string; tone: Tone }> = {
+  done: { label: "Done", tone: "ok" },
+  running: { label: "Running", tone: "accent" },
+  failed: { label: "Failed", tone: "bad" },
+  canceled: { label: "Canceled", tone: "neutral" },
+  interrupted: { label: "Interrupted", tone: "warn" },
+};
+
 function RecentDownloads({
   onOpenFolder,
   onAddModel,
@@ -1243,15 +1251,19 @@ function RecentDownloads({
       <CardBody>
         {q.isLoading ? (
           <Skeleton className="h-16" />
+        ) : q.isError ? (
+          <p className="text-[13px] text-bad">{errorMessage(q.error)}</p>
         ) : list.length === 0 ? (
           <p className="text-[13px] text-muted">Nothing downloaded yet.</p>
         ) : (
           <ul className="divide-y divide-line">
-            {list.map((t) => (
-              <li key={t.id} className="space-y-1.5 py-2.5 first:pt-0 last:pb-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{t.title}</span>
-                  <Badge tone={t.status === "done" ? "ok" : t.status === "running" ? "accent" : t.status === "failed" ? "bad" : "neutral"}>{t.status}</Badge>
+            {list.map((t) => {
+              const st = DOWNLOAD_STATUS[t.status] ?? { label: t.status, tone: "neutral" as Tone };
+              return (
+                <li key={t.id} className="space-y-1.5 py-2.5 first:pt-0 last:pb-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{t.title}</span>
+                    <Badge tone={st.tone}>{st.label}</Badge>
                   {t.status === "done" && t.target ? (
                     <Button
                       size="sm"
@@ -1279,8 +1291,9 @@ function RecentDownloads({
                 ) : (
                   <p className="text-xs text-muted">{t.error ? <span className="text-bad">{t.error}</span> : timeAgo(t.started)}</p>
                 )}
-              </li>
-            ))}
+                </li>
+              );
+            })}
           </ul>
         )}
       </CardBody>

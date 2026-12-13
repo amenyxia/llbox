@@ -76,15 +76,15 @@ function Body({ id, name, from, onClose }: { id: string; name: string; from: Upd
     >
       <div className="space-y-3 text-[13px] leading-relaxed">
         {from && plan.isPending ? <Skeleton className="h-20" /> : null}
-        {plan.isError ? <p className="rounded-lg bg-bad-soft px-3 py-2 break-words text-bad">{errorMessage(plan.error)}</p> : null}
+        {plan.isError ? <p className="rounded-[3px] bg-bad-soft px-3 py-2 break-words text-bad">{errorMessage(plan.error)}</p> : null}
         {p ? (
           <>
             <p className="flex flex-wrap items-center gap-1.5 font-medium">
               Version <span className="tabular">{p.from_version}</span> <ArrowRight className="size-3.5 text-muted" aria-hidden /> <span className="tabular">{p.to_version}</span>
             </p>
-            {p.blocked ? <p className="rounded-lg bg-bad-soft px-3 py-2 break-words text-bad">It can't be applied: {p.blocked}</p> : null}
+            {p.blocked ? <p className="rounded-[3px] bg-bad-soft px-3 py-2 break-words text-bad">It can't be applied: {p.blocked}</p> : null}
             {p.no_rebuild && !p.blocked ? (
-              <p className="rounded-lg bg-warn-soft px-3 py-2 text-warn">This recipe has no update steps, so nothing is built again: only how the engine starts and its options change. To rebuild it, remove the engine and install it again.</p>
+              <p className="rounded-[3px] bg-warn-soft px-3 py-2 text-warn">This recipe has no update steps, so nothing is built again: only how the engine starts and its options change. To rebuild it, remove the engine and install it again.</p>
             ) : null}
             {p.changes.length ? (
               <div>
@@ -98,7 +98,7 @@ function Body({ id, name, from, onClose }: { id: string; name: string; from: Upd
             )}
           </>
         ) : null}
-        {update.isError ? <p className="rounded-lg bg-bad-soft px-3 py-2 break-words text-bad">{errorMessage(update.error)}</p> : null}
+        {update.isError ? <p className="rounded-[3px] bg-bad-soft px-3 py-2 break-words text-bad">{errorMessage(update.error)}</p> : null}
       </div>
     </DialogContent>
   );

@@ -31,7 +31,7 @@ export function ModelPreview({ models, protocols, choose }: { models: string[]; 
       ) : (
         <div className="flex flex-wrap gap-1.5">
           {list.slice(0, shown).map((m) => (
-            <span key={m} className="max-w-full truncate rounded-md border border-line bg-surface px-2 py-0.5 font-mono text-[12px]">
+            <span key={m} className="max-w-full truncate rounded-[2px] border border-line bg-surface px-2 py-0.5 font-mono text-[12px]">
               {m}
             </span>
           ))}

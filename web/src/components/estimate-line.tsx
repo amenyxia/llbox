@@ -9,7 +9,7 @@ export function EstimateLine({ e, currency }: { e: Estimate; currency: string })
     return <p className="text-xs text-muted">{e.reason ?? "No estimate yet."}</p>;
   }
   return (
-    <div className="rounded-lg bg-accent-soft px-3 py-2 text-xs text-accent">
+    <div className="rounded-[3px] bg-accent-soft px-3 py-2 text-xs text-accent">
       <div>
         <strong className="font-semibold">Estimate on {e.computer_name}:</strong>{" "}
         {e.per_million_out !== undefined ? <>about {money(e.per_million_out, currency)} per 1M tokens written</> : null}

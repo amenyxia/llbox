@@ -91,7 +91,7 @@ export function KeyboardShortcuts() {
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogContent title="Keyboard Shortcuts" description="Jump between views or open global tools from anywhere.">
+      <DialogContent title="Keyboard shortcuts" description="Jump between views or open global tools from anywhere.">
         <div className="space-y-4">
           <section>
             <h4 className="mb-2 text-[11px] font-medium tracking-wide text-faint uppercase">Navigation (press g then key)</h4>

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { AlertTriangle, Cpu, ExternalLink, Play, Plus, RefreshCw, RotateCw, Search, Square } from "lucide-react";
+import { AlertTriangle, Cpu, ExternalLink, Play, Plus, RefreshCw, RotateCw, Search, Square, X } from "lucide-react";
 import { errorMessage } from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { isLive, useInstalls, useInstances } from "@/lib/queries";
@@ -106,8 +106,18 @@ export function EnginesPage() {
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Search engines…"
                   aria-label="Search engines"
-                  className="pl-8"
+                  className="pr-8 pl-8"
                 />
+                {search ? (
+                  <button
+                    type="button"
+                    aria-label="Clear search"
+                    onClick={() => setSearch("")}
+                    className="absolute top-1/2 right-2 -translate-y-1/2 rounded-[2px] p-0.5 text-muted hover:text-fg"
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                ) : null}
               </div>
               <SegmentedControl
                 value={statusFilter}
@@ -190,8 +200,8 @@ function EngineRow({ install, instances, mounts }: { install: Install; instances
                 <Button
                   size="sm"
                   variant="outline"
-                  loading={restart.isPending}
-                  disabled={stop.isPending}
+                  loading={restart.isPending && live.some((x) => x.id === restart.variables)}
+                  disabled={stop.isPending && live.some((x) => x.id === stop.variables)}
                   onClick={() => live.forEach((x) => restart.mutate(x.id))}
                 >
                   <RotateCw /> Restart
@@ -199,15 +209,15 @@ function EngineRow({ install, instances, mounts }: { install: Install; instances
                 <Button
                   size="sm"
                   variant="outline"
-                  loading={stop.isPending}
-                  disabled={restart.isPending}
+                  loading={stop.isPending && live.some((x) => x.id === stop.variables)}
+                  disabled={restart.isPending && live.some((x) => x.id === restart.variables)}
                   onClick={() => live.forEach((x) => stop.mutate(x.id))}
                 >
                   <Square /> Stop
                 </Button>
               </>
             ) : (
-              <Button size="sm" variant="primary" loading={start.isPending} onClick={() => start.mutate(install.id)}>
+              <Button size="sm" variant="primary" loading={start.isPending && start.variables === install.id} onClick={() => start.mutate(install.id)}>
                 <Play /> Start
               </Button>
             )
@@ -239,7 +249,7 @@ function EngineRow({ install, instances, mounts }: { install: Install; instances
       {install.status === "failed" ? (
         <div className="mt-3 flex items-start gap-2 rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] text-bad">
           <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-          <span className="min-w-0 break-words">{install.error || "Install failed. Open Details for the log."}</span>
+          <span className="min-w-0 break-words">{install.error || "Install failed. Open Install for the log."}</span>
         </div>
       ) : null}
 

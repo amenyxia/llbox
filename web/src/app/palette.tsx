@@ -32,7 +32,7 @@ const item =
 const group = "px-1 [&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-faint [&_[cmdk-group-heading]]:uppercase";
 
 export function CommandPalette({ state }: { state: { open: boolean; setOpen: (v: boolean) => void } }) {
-  const { can } = useMe();
+  const { me, can } = useMe();
   const featureOn = useFeaturesOn();
   const nav = useNavigate();
   const qc = useQueryClient();
@@ -64,7 +64,11 @@ export function CommandPalette({ state }: { state: { open: boolean; setOpen: (v:
               <Command.Empty className="py-8 text-center text-[13px] text-muted">No matches.</Command.Empty>
               <Command.Group heading="Go to" className={group}>
                 {NAV.flatMap((g) => g.items)
-                  .filter((it) => (!it.cap || can(it.cap)) && (!it.feature || featureOn(it.feature)))
+                  .filter((it) => {
+                    if (it.feature && !featureOn(it.feature)) return false;
+                    if (it.accountOrCap) return me.kind === "account" || can(it.accountOrCap);
+                    return !it.cap || can(it.cap);
+                  })
                   .map((it) => (
                     <Command.Item
                       key={it.to}

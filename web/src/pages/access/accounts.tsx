@@ -87,10 +87,10 @@ export function AccountsPanel() {
                     <tr key={a.id}>
                       <td>
                         <span className="font-medium">{a.username}</span>
-                        {self ? <Badge className="ml-2">you</Badge> : null}
+                        {self ? <Badge className="ml-2">You</Badge> : null}
                         {a.disabled ? (
                           <Badge tone="warn" className="ml-2">
-                            disabled
+                            Disabled
                           </Badge>
                         ) : null}
                       </td>

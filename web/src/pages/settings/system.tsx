@@ -212,7 +212,7 @@ export function SystemTab() {
     <div className="space-y-6">
       <Card>
         <CardHeader
-          title="Node Runtime"
+          title="Node runtime"
           description="Live daemon process metadata and zero-downtime binary hotswap."
           actions={
             <Button
@@ -313,7 +313,7 @@ export function SystemTab() {
 
       <Card>
         <CardHeader
-          title="Daemon Logs"
+          title="System logs"
           description={
             canSystem && allLines.length > 0
               ? `Showing ${filteredLines.length} of ${allLines.length} latest lines.`

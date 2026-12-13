@@ -68,9 +68,9 @@ function Body({ id, name, onClose, onRemoved }: { id: string; name: string; onCl
     >
       <div className="space-y-4 text-[13px] leading-relaxed">
         {plan.isPending ? <Skeleton className="h-32" /> : null}
-        {plan.isError ? <p className="rounded-lg bg-bad-soft px-3 py-2 text-bad">{errorMessage(plan.error)}</p> : null}
+        {plan.isError ? <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-bad">{errorMessage(plan.error)}</p> : null}
         {p?.busy ? (
-          <p className="rounded-lg bg-warn-soft px-3 py-2 text-warn">It's still being installed or updated. Cancel that under Activity first, then remove it.</p>
+          <p className="rounded-[3px] bg-warn-soft px-3 py-2 text-warn">It's still being installed or updated. Cancel that under Activity first, then remove it.</p>
         ) : null}
         {p ? (
           <>
@@ -113,7 +113,7 @@ function Body({ id, name, onClose, onRemoved }: { id: string; name: string; onCl
             <p className="text-muted">Your downloaded model files stay where they are.</p>
           </>
         ) : null}
-        {remove.isError ? <p className="rounded-lg bg-bad-soft px-3 py-2 break-words text-bad">{errorMessage(remove.error)}</p> : null}
+        {remove.isError ? <p className="rounded-[3px] bg-bad-soft px-3 py-2 break-words text-bad">{errorMessage(remove.error)}</p> : null}
       </div>
     </DialogContent>
   );

@@ -240,7 +240,7 @@ function LoadedPill() {
           type="button"
           className="flex h-8 items-center gap-2 rounded-[3px] border border-line bg-surface px-2.5 text-[12.5px] font-medium transition-colors hover:border-line-strong hover:bg-raised"
         >
-          <StatusDot tone={live.length ? "ok" : "neutral"} pulse={live.some((x) => x.state === "starting")} />
+          <StatusDot tone={live.length ? "ok" : "neutral"} />
           <span className="hidden tabular sm:inline">{live.length ? `${live.length} loaded` : "Idle"}</span>
           <span className="tabular sm:hidden">{live.length}</span>
         </button>
@@ -255,7 +255,7 @@ function LoadedPill() {
               const label = x.model?.id ?? x.install_id;
               return (
                 <div key={x.id} className="flex items-center gap-2 rounded-[2px] px-2 py-1.5 hover:bg-raised">
-                  <StatusDot tone={x.state === "ready" ? (x.freed ? "warn" : "ok") : "accent"} pulse={x.state === "starting"} />
+                  <StatusDot tone={x.state === "ready" ? (x.freed ? "warn" : "ok") : "accent"} />
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-[13px] font-medium">{label}</div>
                     <div className="truncate text-xs text-muted">

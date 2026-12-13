@@ -84,10 +84,6 @@ export function isValidGroupName(name: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name);
 }
 
-export function isValidResourceName(name: string): boolean {
-  return /^(ram|gpu[0-9]{1,2})$/.test(name);
-}
-
 /**
  * Matches a policy target pattern against candidate instance names
  * (mirroring Go's `sched.match` / `path.Match` semantics).

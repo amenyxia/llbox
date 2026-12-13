@@ -40,7 +40,7 @@ export function ShareButton({ kind, installId, modelId, label = "Share" }: { kin
   );
 }
 
-export function ShareDialog({
+function ShareDialog({
   open,
   onOpenChange,
   kind,
@@ -135,7 +135,7 @@ function CodeTab({ kind, installId, modelId, withModels, noun }: { kind: ShareKi
         <Skeleton className="h-40" />
       </div>
     );
-  if (q.isError) return <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(q.error)}</p>;
+  if (q.isError) return <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(q.error)}</p>;
   const b = q.data;
   return (
     <div className="space-y-4">
@@ -185,7 +185,7 @@ function LinkTab({ kind, installId, modelId, withModels }: { kind: ShareKind; in
           <p className="text-[13px] font-medium">Your link</p>
           <CopyBox value={made.url} label="Share link" />
         </div>
-        <p className="flex items-start gap-2 rounded-lg bg-warn-soft px-3 py-2 text-[13px] text-warn">
+        <p className="flex items-start gap-2 rounded-[3px] bg-warn-soft px-3 py-2 text-[13px] text-warn">
           <TriangleAlert className="mt-0.5 size-4 shrink-0" />
           <span>This link is shown only once. Copy it now. You can turn it off any time under Access → Shared links.</span>
         </p>

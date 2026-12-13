@@ -191,7 +191,7 @@ export function RunOutcome({ out }: { out: RunOut }) {
     // Engine errors come back as "action <name>: request refused: ..."; say it in plain words.
     const needsRunning = /talks to the running engine/i.test(out.error);
     return (
-      <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">
+      <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">
         {needsRunning ? "This only works while a model is loaded. Load a model on the Models page, then try again." : out.error}
       </p>
     );

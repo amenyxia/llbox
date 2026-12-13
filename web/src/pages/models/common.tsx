@@ -38,7 +38,7 @@ export function StateBadge({ state }: { state: RunState }) {
   const s = stateText[state];
   return (
     <Badge tone={s.tone} title={s.hint}>
-      <StatusDot tone={s.tone} pulse={state === "loading"} />
+      <StatusDot tone={s.tone} />
       {s.label}
     </Badge>
   );

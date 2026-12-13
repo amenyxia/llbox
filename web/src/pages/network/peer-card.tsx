@@ -19,6 +19,7 @@ import { EncryptionSetting, EncryptionState, ReceiverEncryptionSetting } from ".
 import { PrefixSetting } from "./prefix-setting";
 import { BackupLine, ReplaceButton } from "./backup";
 import { ComputerCostRow } from "@/components/computer-cost";
+import { useCan } from "@/lib/auth";
 import { useSystem } from "@/lib/queries";
 import { hostOf, isOnline, type Descriptor, type MeshStatus, type Peer } from "./types";
 
@@ -39,7 +40,7 @@ export function SelfCard({ st, canManage }: { st: MeshStatus; canManage: boolean
         <Monitor className="size-4 text-muted" />
         <h2 className="text-[15px] font-semibold">{st.name || "This computer"}</h2>
         <Badge tone="accent">This computer</Badge>
-        {st.self.version ? <Badge>version {st.self.version}</Badge> : null}
+        {st.self.version ? <Badge>Version {st.self.version}</Badge> : null}
       </div>
       <dl className="mt-3 grid gap-x-6 gap-y-3 text-[13px] sm:grid-cols-2">
         <div className="min-w-0">
@@ -103,7 +104,8 @@ export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: 
     },
     onError: (e) => toast.error(errorMessage(e)),
   });
-  const baseDomain = (useSystem().data as { base_domain?: string } | undefined)?.base_domain;
+  const canSystem = useCan("system.read");
+  const baseDomain = (useSystem(canSystem).data as { base_domain?: string } | undefined)?.base_domain;
   const models = d?.models ?? [];
   const mounts = d?.mounts ?? [];
   const gpus = d ? realGpus(d) : [];
@@ -117,7 +119,7 @@ export function PeerCard({ peer, canManage, removed }: { peer: Peer; canManage: 
             <h3 className="truncate text-[15px] font-semibold">{peer.name}</h3>
             {removed ? <Badge>Removed</Badge> : <Badge tone={online ? "ok" : "neutral"}>{online ? "Online" : "Offline"}</Badge>}
             {peer.role === "worker" ? <Badge tone="accent">Worker</Badge> : null}
-            {d?.version ? <Badge>version {d.version}</Badge> : null}
+            {d?.version ? <Badge>Version {d.version}</Badge> : null}
           </div>
           <p className="mt-1 text-[13px] text-muted">
             {removed

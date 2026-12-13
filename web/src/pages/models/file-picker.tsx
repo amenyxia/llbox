@@ -30,8 +30,6 @@ export function guessRole(path: string): FileRole {
   return /mmproj/i.test(path) ? "mmproj" : "model";
 }
 
-export const folderOf = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : ".");
-
 function matchesFilter(entry: FileEntry, filter: FileFilter): boolean {
   if (entry.dir || filter === "all") return true;
   if (filter === "gguf") return /\.gguf$/i.test(entry.name);

@@ -150,7 +150,7 @@ export function ImportDialog({
           </div>
           <fieldset className="space-y-1.5">
             <legend className="text-[13px] font-medium">Models that already exist on this computer</legend>
-            <div role="group" className="inline-flex max-w-full flex-wrap rounded-lg border border-line bg-surface p-0.5">
+            <div role="group" className="inline-flex max-w-full flex-wrap rounded-[3px] border border-line bg-surface p-0.5">
               {[
                 { v: false, label: "Keep them as they are" },
                 { v: true, label: "Update them from this file" },
@@ -160,7 +160,7 @@ export function ImportDialog({
                   type="button"
                   aria-pressed={replace === o.v}
                   onClick={() => setReplace(o.v)}
-                  className={cn("h-7 rounded-md px-2.5 text-[13px] font-medium transition-colors", replace === o.v ? "bg-raised text-fg" : "text-muted hover:text-fg")}
+                  className={cn("h-7 rounded-[2px] px-2.5 text-[13px] font-medium transition-colors", replace === o.v ? "bg-raised text-fg" : "text-muted hover:text-fg")}
                 >
                   {o.label}
                 </button>

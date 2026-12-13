@@ -60,7 +60,7 @@ export function SharedLinksPanel() {
   });
 
   if (q.isPending) return <Skeleton className="h-40" />;
-  if (q.isError) return <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(q.error)}</p>;
+  if (q.isError) return <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(q.error)}</p>;
   const list = q.data;
   return (
     <div className="space-y-3">

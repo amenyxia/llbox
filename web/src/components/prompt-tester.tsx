@@ -155,7 +155,7 @@ export function PromptTester({ models, defaultModel, compact }: { models: string
         </Button>
         {streaming ? (
           <span className="inline-flex items-center gap-1.5 text-xs text-muted">
-            <StatusDot tone="accent" pulse />
+            <StatusDot tone="accent" />
             {phase === "generating" ? "Streaming…" : "Loading the model if needed…"}
           </span>
         ) : bench.isPending ? (
@@ -164,7 +164,7 @@ export function PromptTester({ models, defaultModel, compact }: { models: string
           <span className="hidden text-xs text-faint sm:inline">⌘/Ctrl + Enter to send</span>
         )}
       </div>
-      {errMsg ? <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] text-bad">{errMsg}</p> : null}
+      {errMsg ? <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] text-bad">{errMsg}</p> : null}
       {r || shownText || shownReasoning ? (
         <div className="space-y-2.5 rounded-[3px] border border-line bg-raised/50 p-3.5 animate-in">
           {r ? (

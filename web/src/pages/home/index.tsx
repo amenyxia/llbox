@@ -130,7 +130,7 @@ function RunningCard({ instances }: { instances: Instance[] }) {
           <ul className="divide-y divide-line">
             {instances.map((x) => (
               <li key={x.id} className="flex items-center gap-3 py-2.5 first:pt-0 last:pb-0">
-                <StatusDot tone={x.state === "ready" ? (x.freed ? "warn" : "ok") : "warn"} pulse={x.state === "starting"} />
+                <StatusDot tone={x.state === "ready" ? (x.freed ? "warn" : "ok") : "warn"} />
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[13.5px] font-medium">{x.model?.id ?? x.install_id}</div>
                   <div className="text-xs text-muted">
@@ -189,7 +189,7 @@ function ServicesCard({ installs, instances }: { installs: Install[]; instances:
             const dotTone = st ? st.tone : s.status === "failed" ? "bad" : s.status === "installing" || s.status === "updating" ? "accent" : "neutral";
             return (
               <li key={s.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5 first:pt-0 last:pb-0">
-                <StatusDot tone={dotTone} pulse={firstLive?.state === "starting" || s.status === "installing" || s.status === "updating"} />
+                <StatusDot tone={dotTone} />
                 <div className="min-w-0 flex-1 basis-36">
                   <Link to="/engines/$id" params={{ id: s.id }} className="block truncate text-[13.5px] font-medium hover:text-accent">
                     {s.name}
@@ -217,8 +217,8 @@ function ServicesCard({ installs, instances }: { installs: Install[]; instances:
                         <Button
                           size="sm"
                           variant="outline"
-                          loading={restart.isPending}
-                          disabled={stop.isPending}
+                          loading={restart.isPending && live.some((x) => x.id === restart.variables)}
+                          disabled={stop.isPending && live.some((x) => x.id === stop.variables)}
                           onClick={() => live.forEach((x) => restart.mutate(x.id))}
                         >
                           <RotateCw /> Restart
@@ -226,8 +226,8 @@ function ServicesCard({ installs, instances }: { installs: Install[]; instances:
                         <Button
                           size="sm"
                           variant="outline"
-                          loading={stop.isPending}
-                          disabled={restart.isPending}
+                          loading={stop.isPending && live.some((x) => x.id === stop.variables)}
+                          disabled={restart.isPending && live.some((x) => x.id === restart.variables)}
                           onClick={() => live.forEach((x) => stop.mutate(x.id))}
                         >
                           <Square /> Stop
@@ -324,7 +324,11 @@ function GroupSpeedCard() {
         }
       />
       <CardBody>
-        {rows.length === 0 ? (
+        {q.isPending ? (
+          <Skeleton className="h-20" />
+        ) : q.isError ? (
+          <p className="text-[13px] text-bad">{errorMessage(q.error)}</p>
+        ) : rows.length === 0 ? (
           <p className="text-[13px] text-muted">No completed requests in the last 24 hours.</p>
         ) : (
           <ThroughputRows rows={rows} />
@@ -352,6 +356,16 @@ function LocalSpeedCard() {
       ...t,
       meta: timeAgo(t.last),
     }));
+  if (q.isError) {
+    return (
+      <Card>
+        <CardHeader icon={<Gauge />} title="Model throughput" description="Recent averages." />
+        <CardBody>
+          <p className="text-[13px] text-bad">{errorMessage(q.error)}</p>
+        </CardBody>
+      </Card>
+    );
+  }
   if (rows.length === 0) return null;
   return (
     <Card>

@@ -62,7 +62,7 @@ export function RestoreNotice() {
       />
       <CardBody className="space-y-4 text-[13px]">
         {n.failed.length > 0 ? (
-          <ul className="divide-y divide-line rounded-lg border border-line">
+          <ul className="divide-y divide-line rounded-[3px] border border-line">
             {n.failed.map((f) => (
               <li key={f.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2">
                 <div className="min-w-0 flex-1">

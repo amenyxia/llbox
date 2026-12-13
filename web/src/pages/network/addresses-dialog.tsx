@@ -51,7 +51,7 @@ export function AddressesDialog({ open, onOpenChange, current }: { open: boolean
           <div className="space-y-3">
             <AddressList label="Add an address" value={list} onChange={setList} suggestions={sugg.data?.suggestions ?? []} />
             {list.length === 0 ? <p className="text-[13px] text-warn">With no address, other computers can't reach this one.</p> : null}
-            {save.isError ? <p className="rounded-lg bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(save.error)}</p> : null}
+            {save.isError ? <p className="rounded-[3px] bg-bad-soft px-3 py-2 text-[13px] break-words text-bad">{errorMessage(save.error)}</p> : null}
           </div>
         </DialogContent>
       ) : null}
