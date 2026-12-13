@@ -690,6 +690,7 @@ func (m *Mesh) JoinMesh(ctx context.Context, code string) (*JoinResult, error) {
 		// Removed from a mesh before: what it knew of that one is gone, and
 		// the new code is the owner saying it may come back.
 		m.forgetMesh(ctx)
+	m.nameOverride.Store(nil)
 	}
 	if jr.Role == RoleWorker {
 		// A worker keeps its own data and takes only the member list.
@@ -703,11 +704,17 @@ func (m *Mesh) JoinMesh(ctx context.Context, code string) (*JoinResult, error) {
 	if err := m.setRole(ctx, jr.Role); err != nil {
 		return nil, err
 	}
-	if jr.ReplaceNode != "" && jr.Role != RoleWorker {
-		// A member picks its own prefix: take the one the old computer had
-		// (a worker's is set by its members).
-		if p, err := CleanPrefix(jr.ReplacePrefix); err == nil {
-			m.db.SetSetting(ctx, prefixSetting, p)
+	if jr.ReplaceNode != "" {
+		if jr.ReplaceName != "" {
+			rn := jr.ReplaceName
+			m.nameOverride.Store(&rn)
+		}
+		if jr.Role != RoleWorker {
+			// A member picks its own prefix: take the one the old computer had
+			// (a worker's is set by its members).
+			if p, err := CleanPrefix(jr.ReplacePrefix); err == nil {
+				m.db.SetSetting(ctx, prefixSetting, p)
+			}
 		}
 	}
 	// The inviter's own peer record is in the set; make sure it's pinned
@@ -758,6 +765,7 @@ func (m *Mesh) unlinkWorker() {
 		}
 	}()
 	m.forgetMesh(ctx)
+	m.nameOverride.Store(nil)
 	if err := m.setRole(ctx, RoleMember); err != nil {
 		m.log.Warn("mesh: leaving the mesh", "err", err)
 	}

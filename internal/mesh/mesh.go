@@ -87,6 +87,7 @@ type Mesh struct {
 	ownFull        atomic.Bool // this node's own counters were mirrored in full once
 	revoked        atomic.Bool // this node was removed from the mesh
 	role           atomic.Pointer[string]
+	nameOverride   atomic.Pointer[string] // set when replacing an offline node so peer snapshots keep its taken-over name until restart
 	verifyAny      *Verifier // like verify, but also knows removed nodes (see serveSync)
 	verifyProbe    *Verifier // like verify, but also knows the node this one is joining
 	joining        atomic.Pointer[pendingJoin]
@@ -202,7 +203,12 @@ func (m *Mesh) setRole(ctx context.Context, role string) error {
 }
 
 // Name is this node's display name.
-func (m *Mesh) Name() string { return m.d.Name() }
+func (m *Mesh) Name() string {
+	if p := m.nameOverride.Load(); p != nil && *p != "" {
+		return *p
+	}
+	return m.d.Name()
+}
 
 // SelfURL is this node's preferred advertised address ("" = none).
 func (m *Mesh) SelfURL() string {
