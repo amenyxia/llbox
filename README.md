@@ -51,16 +51,16 @@ llbox install
 
 ### Windows
 
-Download `llbox_windows_amd64.zip` (or `arm64`) from the [Releases](https://github.com/amenyxia/llbox/releases) page, extract `llbox.exe`, and run in PowerShell:
+Download `llbox-windows-amd64.exe` (or `llbox-windows-arm64.exe`) from the [Releases](https://github.com/amenyxia/llbox/releases) page and run it in PowerShell:
 
 ```powershell
-.\llbox.exe                # runs the node; prints a one-time setup code
+.\llbox-windows-amd64.exe  # runs the node; prints a one-time setup code
 ```
 
 To install as a Windows Service (run from an elevated PowerShell):
 
 ```powershell
-.\llbox.exe install
+.\llbox-windows-amd64.exe install
 ```
 
 ### Build from source (all platforms)
