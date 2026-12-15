@@ -112,6 +112,45 @@ func (l *Loader) AbsPath(p string) (string, error) {
 	return l.d.Files.Abs(p)
 }
 
+// filePresent reports whether a model file entry exists on disk and its total
+// size in bytes. Non-empty model directories (used by safetensors engines such
+// as vLLM, SGLang, and MLX) are accepted for model and draft roles as long as
+// they don't point to the models root itself.
+func (l *Loader) filePresent(f models.File, abs string) (bool, int64) {
+	clean := filepath.Clean(strings.TrimSpace(f.Path))
+	if clean == "" || clean == "." {
+		return false, 0
+	}
+	st, err := os.Stat(abs)
+	if err != nil {
+		return false, 0
+	}
+	if !st.IsDir() {
+		return true, st.Size()
+	}
+	if l.d.Files != nil && filepath.Clean(abs) == filepath.Clean(l.d.Files.Dir()) {
+		return false, 0
+	}
+	if f.Role != models.RoleModel && f.Role != models.RoleDraft {
+		return false, 0
+	}
+	entries, err := os.ReadDir(abs)
+	if err != nil || len(entries) == 0 {
+		return false, 0
+	}
+	var total int64
+	_ = filepath.WalkDir(abs, func(_ string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if info, err := d.Info(); err == nil {
+			total += info.Size()
+		}
+		return nil
+	})
+	return true, total
+}
+
 // StartRequest turns a model and its effective params into an engine start
 // request. The model's files fill model/mmproj/model-draft; bool params set
 // to "true" (or bare) become flags and "false" ones are dropped. Values may
@@ -128,7 +167,7 @@ func (l *Loader) StartRequest(ctx context.Context, m *models.Model, cat *params.
 		}
 		// Refuse up front: the engine would only fail later with a wall of
 		// log. Files with a source are downloaded before the start.
-		if st, err := os.Stat(p); (err != nil || st.IsDir()) && (f.Source == "" || l.d.Fetch == nil) {
+		if ok, _ := l.filePresent(f, p); !ok && (f.Source == "" || l.d.Fetch == nil) {
 			return req, &models.ValidationError{Message: fmt.Sprintf(
 				"%s can't load: its file %s isn't in the models folder (moved or deleted?). Fix the model's file list or download it again.", m.ID, f.Path)}
 		}
@@ -180,7 +219,7 @@ func (l *Loader) Missing(m *models.Model) []models.File {
 		if err != nil {
 			continue
 		}
-		if st, err := os.Stat(p); err != nil || st.IsDir() {
+		if ok, _ := l.filePresent(f, p); !ok {
 			out = append(out, f)
 		}
 	}
@@ -277,8 +316,8 @@ func (l *Loader) claimsFor(ctx context.Context, m *models.Model, eff []models.Ef
 		if err != nil {
 			continue
 		}
-		if st, err := os.Stat(p); err == nil {
-			size += st.Size()
+		if ok, sz := l.filePresent(f, p); ok {
+			size += sz
 		}
 	}
 	offload := true

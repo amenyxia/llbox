@@ -56,8 +56,8 @@ func (l *Loader) Check(ctx context.Context, modelID string) (*Report, error) {
 			r.Files = append(r.Files, fs)
 			continue
 		}
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
-			fs.Present, fs.Size = true, st.Size()
+		if ok, sz := l.filePresent(f, p); ok {
+			fs.Present, fs.Size = true, sz
 		}
 		switch {
 		case !fs.Present && f.Source != "":

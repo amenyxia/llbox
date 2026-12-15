@@ -137,3 +137,55 @@ func TestCatalogWithoutEngine(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// Directory-based models (e.g. safetensors directories for vLLM/SGLang/MLX)
+// are accepted when non-empty, while empty directories or the models root are
+// rejected.
+func TestStartRequestDirectoryModel(t *testing.T) {
+	dir := t.TempDir()
+	fm, _ := files.New(dir)
+	l := New(Deps{Files: fm})
+
+	modelDir := filepath.Join(dir, "qwen4", "fp8")
+	if err := os.MkdirAll(modelDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modelDir, "config.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modelDir, "model.safetensors"), []byte("weights"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := &models.Model{ID: "qwen4-fp8", Files: []models.File{{Path: "qwen4/fp8", Role: models.RoleModel}}}
+	req, err := l.StartRequest(context.Background(), m, nil, nil)
+	if err != nil {
+		t.Fatalf("StartRequest directory model failed: %v", err)
+	}
+	if req.Model.Path != modelDir {
+		t.Fatalf("model path = %q, want %q", req.Model.Path, modelDir)
+	}
+	if ok, sz := l.filePresent(m.Files[0], modelDir); !ok || sz != int64(len("{}")+len("weights")) {
+		t.Fatalf("filePresent = (%v, %d), want (true, %d)", ok, sz, len("{}")+len("weights"))
+	}
+
+	// Empty directory is rejected.
+	emptyDir := filepath.Join(dir, "empty")
+	if err := os.MkdirAll(emptyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.StartRequest(context.Background(), &models.Model{
+		ID:    "empty",
+		Files: []models.File{{Path: "empty", Role: models.RoleModel}},
+	}, nil, nil); err == nil {
+		t.Fatal("expected empty model directory to be rejected")
+	}
+
+	// Models root itself is rejected.
+	if _, err := l.StartRequest(context.Background(), &models.Model{
+		ID:    "root",
+		Files: []models.File{{Path: ".", Role: models.RoleModel}},
+	}, nil, nil); err == nil {
+		t.Fatal("expected models root directory to be rejected")
+	}
+}
