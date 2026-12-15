@@ -2,6 +2,7 @@
 .*
 !.gitignore
 !.gitattributes
+!.dockerignore
 !.github/
 
 # Build outputs

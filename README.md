@@ -63,6 +63,25 @@ To install as a Windows Service (run from an elevated PowerShell):
 .\llbox-windows-amd64.exe install
 ```
 
+### Docker
+
+Multi-arch images (`linux/amd64`, `linux/arm64`) are published to GHCR on every release:
+
+```sh
+docker run -d --name llbox \
+  -p 127.0.0.1:8470:8470 -p 127.0.0.1:8471:8471 \
+  -v llbox-data:/data \
+  ghcr.io/amenyxia/llbox:latest
+```
+
+Or use the included [docker-compose.yml](docker-compose.yml) (includes a commented NVIDIA GPU passthrough block):
+
+```sh
+docker compose up -d
+```
+
+Run `docker logs llbox` to see the one-time setup code.
+
 ### Build from source (all platforms)
 
 Requires Go 1.26+ (and Node.js 20+ only if rebuilding the web UI; the prebuilt UI is embedded in `internal/webui/dist`):

@@ -1,0 +1,13 @@
+.git
+.github
+dist
+data
+llbox
+llbox.exe
+*.db
+*.db-*
+*.env
+config.yaml
+web/node_modules
+web/dist
+docs/assets
