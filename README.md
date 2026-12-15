@@ -20,32 +20,21 @@ accounts, API keys, usage stats, and MCP.
 - **Multi-computer mesh:** Link your own computers (and untrusted worker nodes) with Ed25519-signed requests, automatic LAN/VPN failover, and live 0-downtime binary hotswap.
 - **Simple by default:** Starts with just the basics; personal and server-wide advanced toggles live in **Settings → Features**, and full in-app docs live under **Docs**.
 
-See [DESIGN.md](DESIGN.md) for the full architecture.
+See the [Wiki](https://github.com/amenyxia/llbox/wiki) for full documentation and [DESIGN.md](DESIGN.md) for the architecture.
 
 ## Screenshots
 
-<table>
-  <tr>
-    <td width="50%">
-      <strong>Overview &amp; Live Telemetry</strong><br>
-      <img src="docs/assets/screenshot-home.png" alt="llbox Overview with GPU/CPU telemetry, scheduler budget, and active workloads">
-    </td>
-    <td width="50%">
-      <strong>Models &amp; Per-Engine Presets</strong><br>
-      <img src="docs/assets/screenshot-models.png" alt="llbox Models and per-engine .ini presets with one-click switching">
-    </td>
-  </tr>
-  <tr>
-    <td width="50%">
-      <strong>Activity → Stats</strong><br>
-      <img src="docs/assets/screenshot-stats.png" alt="llbox Activity Stats with hourly token/request charts and per-model throughput breakdown">
-    </td>
-    <td width="50%">
-      <strong>Settings → Features (Simple vs. Advanced)</strong><br>
-      <img src="docs/assets/screenshot-features.png" alt="llbox Settings Features split into Your view and Server-wide toggles">
-    </td>
-  </tr>
-</table>
+### Overview & Live Telemetry
+![llbox Overview with GPU/CPU telemetry, scheduler budget, and active workloads](docs/assets/screenshot-home.png)
+
+### Models & Per-Engine Presets
+![llbox Models and per-engine .ini presets with one-click switching](docs/assets/screenshot-models.png)
+
+### Activity → Stats
+![llbox Activity Stats with hourly token/request charts and per-model throughput breakdown](docs/assets/screenshot-stats.png)
+
+### Settings → Features (Simple vs. Advanced)
+![llbox Settings Features split into Your view and Server-wide toggles](docs/assets/screenshot-features.png)
 
 ## Quick start
 
