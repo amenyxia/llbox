@@ -12,6 +12,9 @@ describe("apiUrl", () => {
     setTarget("mac");
     expect(apiUrl("/engines")).toBe("/api/v2/nodes/mac/engines");
     expect(apiUrl("/models/abc/settings")).toBe("/api/v2/nodes/mac/models/abc/settings");
+    expect(apiUrl("/library/ini")).toBe("/api/v2/nodes/mac/library/ini");
+    expect(apiUrl("/library/ini?all=1")).toBe("/api/v2/nodes/mac/library/ini?all=1");
+    expect(apiUrl("/library/ini/daily")).toBe("/api/v2/nodes/mac/library/ini/daily");
     expect(apiUrl("/library/ini/active")).toBe("/api/v2/nodes/mac/library/ini/active");
     expect(apiUrl("/library/ini/deactivate")).toBe("/api/v2/nodes/mac/library/ini/deactivate");
     expect(apiUrl("/library/ini/daily/activate")).toBe("/api/v2/nodes/mac/library/ini/daily/activate");
@@ -19,7 +22,7 @@ describe("apiUrl", () => {
 
   it("keeps local-only paths local, including their sub-paths and queries", () => {
     setTarget("mac");
-    for (const p of ["/auth/me", "/nodes", "/mesh", "/keys/k1", "/usage?days=7", "/library/ini", "/library/ini/daily", "/settings/features", "/me/prefs", "/costs/estimates", "/gateway/pricing"]) {
+    for (const p of ["/auth/me", "/nodes", "/mesh", "/keys/k1", "/usage?days=7", "/library/recipes", "/library/recipes/foo", "/settings/features", "/me/prefs", "/costs/estimates", "/gateway/pricing"]) {
       expect(apiUrl(p)).toBe(`/api/v2${p}`);
     }
   });

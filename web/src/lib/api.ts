@@ -50,14 +50,10 @@ const LOCAL_ONLY = [
   "/auth", "/setup", "/nodes", "/mesh", "/network", "/accounts", "/roles", "/keys", "/limits", "/usage",
   "/shares", "/catalogs", "/library", "/capabilities", "/gateway", "/routes", "/stats", "/settings/features", "/costs", "/me", "/check",
 ];
-// Preset activation state and actions are per-node even though they live under /library/ini.
+// Presets (/library/ini) are scoped per computer while recipes (/library/recipes) are mesh-wide.
 const isNodeScopedLibrary = (path: string) => {
   const clean = path.split("?", 1)[0];
-  return (
-    clean === "/library/ini/active" ||
-    clean === "/library/ini/deactivate" ||
-    (/^\/library\/ini\/[^/]+\/activate$/.test(clean))
-  );
+  return clean === "/library/ini" || clean.startsWith("/library/ini/");
 };
 const isLocalOnly = (path: string) =>
   !isNodeScopedLibrary(path) && LOCAL_ONLY.some((p) => path === p || path.startsWith(p + "/") || path.startsWith(p + "?"));

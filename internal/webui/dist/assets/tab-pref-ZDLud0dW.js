@@ -1,1 +1,0 @@
-import{it as e}from"./index-C427N18I.js";function t(t,n,r){let[i,a]=e(`tab.${t}`,n);return[r.includes(i)?i:n,a]}export{t};

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeftRight, Check, ChevronDown, Copy, Download, FileUp, Layers, MoreHorizontal, Pencil, Plus, Share2, Square, TextCursorInput, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { api, apiUrl, errorMessage, seg } from "@/lib/api";
+import { api, apiUrl, errorMessage, getTarget, seg } from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { useComputers } from "@/lib/managed";
 import { useInstalls, useModels } from "@/lib/queries";
@@ -171,6 +171,7 @@ export function LibraryCard({
   } | null>(null);
   const runners = useMemo(() => (installs.data ?? []).filter((i) => i.kind === "runner"), [installs.data]);
   const active = activeQ.data ?? {};
+  const managedNodeId = getTarget() || self?.id;
   const allFiles = q.data?.files ?? [];
   const totalCount = q.data?.total ?? allFiles.length;
   const existingNames = useMemo(() => allFiles.map((f) => f.name), [allFiles]);
@@ -282,7 +283,7 @@ export function LibraryCard({
               </Badge>
             ) : null}
             {showRunnerBadge && runnerLabel ? <Badge>{runnerLabel}</Badge> : null}
-            {showAllPresets && f.node_id && (!self || f.node_id !== self.id) ? (
+            {showAllPresets && f.node_id && (!managedNodeId || f.node_id !== managedNodeId) ? (
               <Badge tone="neutral">{nodeNameMap.get(f.node_id) ?? f.node_id}</Badge>
             ) : null}
           </div>
