@@ -54,7 +54,11 @@ func (n *Node) openMesh() error {
 			n.Log.Warn("mesh: capture", "kind", kind, "id", id, "err", err)
 		}
 	}
-	n.library.OnChange = capture
+	n.library.OnChange = func(kind, id string) {
+		if kind == library.KindRecipe {
+			capture(kind, id)
+		}
+	}
 	n.auth.SetOnChange(func(kind, id string) {
 		capture(kind, id)
 		if kind == "account" {
@@ -77,7 +81,7 @@ func (n *Node) meshChanged(kind string) {
 		n.events.Publish("keys.changed", map[string]string{"kind": kind})
 	case "peer":
 		n.events.Publish("mesh.changed", nil)
-	case library.KindRecipe, library.KindINI:
+	case library.KindRecipe:
 		n.events.Publish("library.changed", map[string]string{"kind": kind})
 	}
 }

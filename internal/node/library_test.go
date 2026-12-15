@@ -135,36 +135,41 @@ func TestLibraryReplicates(t *testing.T) {
 		t.Fatalf("alpha's book: %v", got)
 	}
 
-	// .ini files.
+	// .ini presets are per-computer and do not replicate to peers.
 	if s, body := putJSON(t, a, "POST", "/api/v2/library/ini", map[string]any{"name": "home", "text": libINI}); s != 201 {
 		t.Fatalf("add ini: %d %s", s, body)
 	}
-	eventually(t, "the .ini on beta", func() bool { return libININames(t, b)["home"] == "alice" })
-	_, body = b.do(t, "GET", "/api/v2/library/ini/home", "")
+	if libININames(t, a)["home"] != "alice" {
+		t.Fatalf("ini missing on alpha: %v", libININames(t, a))
+	}
+	_, body = a.do(t, "GET", "/api/v2/library/ini/home", "")
 	var f struct {
 		Text   string
 		Models []string
 	}
 	json.Unmarshal(body, &f)
 	if f.Text != libINI || len(f.Models) != 1 || f.Models[0] != "tiny" {
-		t.Fatalf("ini on beta: %s", body)
+		t.Fatalf("ini on alpha: %s", body)
 	}
-	st, hdr, dl := httpDo(t, "GET", b.base+"/api/v2/library/ini/home?download=1", map[string]string{"Cookie": b.cookie}, "")
+	st, hdr, dl := httpDo(t, "GET", a.base+"/api/v2/library/ini/home?download=1", map[string]string{"Cookie": a.cookie}, "")
 	if st != 200 || string(dl) != libINI || !strings.Contains(hdr.Get("Content-Disposition"), `filename="home.ini"`) {
 		t.Fatalf("download: %d %q %v", st, dl, hdr)
 	}
 	edited := libINI + "\n[small]\nmodel = small.gguf\n"
-	if s, body := putJSON(t, b, "PUT", "/api/v2/library/ini/home", map[string]any{"text": edited}); s != 200 {
+	if s, body := putJSON(t, a, "PUT", "/api/v2/library/ini/home", map[string]any{"text": edited}); s != 200 {
 		t.Fatalf("edit ini: %d %s", s, body)
 	}
-	eventually(t, "the edited .ini on alpha", func() bool {
-		_, body := a.do(t, "GET", "/api/v2/library/ini/home", "")
-		return strings.Contains(string(body), "small.gguf")
-	})
-	if s, _ := b.do(t, "DELETE", "/api/v2/library/ini/home", ""); s != 204 {
+	// Trigger a recipe sync and confirm alpha's .ini preset never appears on beta.
+	if s, body := putJSON(t, a, "PUT", "/api/v2/library/recipes/mine", map[string]any{"yaml": libRecipe("mine", "4")}); s != 200 {
+		t.Fatalf("sync trigger: %d %s", s, body)
+	}
+	eventually(t, "recipe 4 on beta", func() bool { return libRecipeIDs(t, b)["mine"] == "4" })
+	if got := libININames(t, b); len(got) != 0 {
+		t.Fatalf("ini preset leaked to beta: %v", got)
+	}
+	if s, _ := a.do(t, "DELETE", "/api/v2/library/ini/home", ""); s != 204 {
 		t.Fatalf("delete ini: %d", s)
 	}
-	eventually(t, "the .ini gone from alpha", func() bool { return len(libININames(t, a)) == 0 })
 	if s, _ := a.do(t, "GET", "/api/v2/library/ini/home", ""); s != 404 {
 		t.Fatalf("a deleted .ini: %d", s)
 	}
@@ -400,7 +405,10 @@ func TestLibraryKindsApply(t *testing.T) {
 		t.Fatal(err)
 	}
 	ka, kb := kindMap(a), kindMap(b)
-	for _, c := range []struct{ kind, id string }{{library.KindRecipe, "mine"}, {library.KindINI, "home"}} {
+	if _, ok := ka[library.KindINI]; ok {
+		t.Fatalf("KindINI should be per-computer and not registered in meshKinds")
+	}
+	for _, c := range []struct{ kind, id string }{{library.KindRecipe, "mine"}} {
 		snap, ok, err := ka[c.kind].Snapshot(ctx, c.id)
 		if err != nil || !ok {
 			t.Fatalf("%s snapshot: %v %v", c.kind, ok, err)
@@ -431,16 +439,5 @@ func TestLibraryKindsApply(t *testing.T) {
 	big, _ := json.Marshal(map[string]any{"yaml": strings.Repeat("x", library.MaxFileBytes+1)})
 	if err := kb[library.KindRecipe].Apply(ctx, "big", big, false); err == nil {
 		t.Error("an oversized recipe was applied")
-	}
-	if err := kb[library.KindINI].Apply(ctx, "../x", json.RawMessage(`{"text":"[a]"}`), false); err == nil {
-		t.Error("a badly named .ini was applied")
-	}
-	// Backward compatibility: older peer snapshot without "runner" applies cleanly.
-	legacyINI := `{"text":"[tiny]\nmodel = a.gguf\n","updated_by":"old","updated_at":1}`
-	if err := kb[library.KindINI].Apply(ctx, "legacy", json.RawMessage(legacyINI), false); err != nil {
-		t.Fatalf("legacy ini apply: %v", err)
-	}
-	if got, err := b.library.INI(ctx, "legacy"); err != nil || got.Runner != "" || got.UpdatedBy != "old" {
-		t.Fatalf("legacy ini: %+v %v", got, err)
 	}
 }

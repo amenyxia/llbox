@@ -502,7 +502,7 @@ export function LibraryCard({
           action={
             <div className="flex flex-wrap justify-center gap-2">
               <Button variant="outline" onClick={() => setShowAllPresets(true)}>
-                Show all {allFiles.length} shared preset{allFiles.length === 1 ? "" : "s"}
+                Show all {allFiles.length} preset{allFiles.length === 1 ? "" : "s"}
               </Button>
               {canEdit ? (
                 <Button variant="primary" onClick={() => setCreating(true)}>
@@ -512,7 +512,7 @@ export function LibraryCard({
             </div>
           }
         >
-          {hiddenCount} preset{hiddenCount === 1 ? "" : "s"} in the shared library target engines installed on other computers.
+          {hiddenCount} preset{hiddenCount === 1 ? "" : "s"} on this computer target engines that aren't currently installed.
         </Empty>
       ) : sortBy === "engine" ? (
         <div className="space-y-4">
@@ -570,7 +570,7 @@ export function LibraryCard({
         {deleting ? (
           <DialogContent
             title={`Delete ${deleting}?`}
-            description="It's removed from the shared library on all your computers. Models already imported from it stay."
+            description="It's removed from this computer. Models already imported from it stay."
             footer={
               <>
                 <Button variant="ghost" onClick={() => setDeleting(null)} disabled={del.isPending}>
@@ -1176,15 +1176,15 @@ function SaveBody({ install, onClose }: { install: { id: string; name: string };
       return api.put(`/library/ini/${seg(name)}`, { text });
     },
     onSuccess: () => {
-      toast.success("Saved to the shared library", { description: "Your other computers can import it from the Models page." });
+      toast.success("Saved preset", { description: "You can switch to or edit it from the Presets tab." });
       void qc.invalidateQueries({ queryKey: ["library"] });
       onClose();
     },
   });
   return (
     <DialogContent
-      title="Save to the shared library"
-      description={`This computer's models for ${install.name} (their settings, with file paths that work on any computer). The model files themselves aren't included.`}
+      title="Save as preset"
+      description={`Saves this computer's models for ${install.name} as a preset. The model files themselves aren't included.`}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>Cancel</Button>

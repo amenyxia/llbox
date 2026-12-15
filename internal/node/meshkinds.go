@@ -253,34 +253,6 @@ func (n *Node) meshKinds() []*sqlKind {
 			},
 		},
 		{
-			name: library.KindINI, db: db,
-			list: `SELECT name FROM library_ini`,
-			snap: `SELECT json_object('text', text, 'runner', runner, 'updated_by', updated_by, 'updated_at', updated_at)
-				FROM library_ini WHERE name = ?`,
-			apply: func(ctx context.Context, tx *sql.Tx, id string, d json.RawMessage, deleted bool) error {
-				if deleted {
-					_, err := tx.ExecContext(ctx, `DELETE FROM library_ini WHERE name = ?`, id)
-					return err
-				}
-				var r struct {
-					Text      string `json:"text"`
-					Runner    string `json:"runner"`
-					UpdatedBy string `json:"updated_by"`
-					UpdatedAt int64  `json:"updated_at"`
-				}
-				if err := json.Unmarshal(d, &r); err != nil {
-					return err
-				}
-				if !library.ValidName(id) || r.Text == "" || len(r.Text) > library.MaxFileBytes {
-					return errors.New("unusable library .ini file")
-				}
-				_, err := tx.ExecContext(ctx, `INSERT INTO library_ini (name, text, runner, updated_by, updated_at) VALUES (?,?,?,?,?)
-					ON CONFLICT(name) DO UPDATE SET text = excluded.text, runner = excluded.runner, updated_by = excluded.updated_by,
-					updated_at = excluded.updated_at`, id, r.Text, r.Runner, r.UpdatedBy, r.UpdatedAt)
-				return err
-			},
-		},
-		{
 			name: "key_limits", db: db,
 			list: `SELECT key_id FROM key_limits`,
 			snap: `SELECT limits FROM key_limits WHERE key_id = ?`,
