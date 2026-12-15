@@ -40,8 +40,16 @@ func libRecipeIDs(t *testing.T, m *meshNode) map[string]string {
 }
 
 func libININames(t *testing.T, m *meshNode) map[string]string {
+	return libININamesQuery(t, m, "/api/v2/library/ini")
+}
+
+func libININamesAll(t *testing.T, m *meshNode) map[string]string {
+	return libININamesQuery(t, m, "/api/v2/library/ini?all=1")
+}
+
+func libININamesQuery(t *testing.T, m *meshNode, path string) map[string]string {
 	t.Helper()
-	_, body := m.do(t, "GET", "/api/v2/library/ini", "")
+	_, body := m.do(t, "GET", path, "")
 	var out struct {
 		Files []struct {
 			Name      string
@@ -135,45 +143,51 @@ func TestLibraryReplicates(t *testing.T) {
 		t.Fatalf("alpha's book: %v", got)
 	}
 
-	// .ini presets are per-computer and do not replicate to peers.
+	// .ini presets replicate across the mesh tagged with their owning node_id:
+	// beta keeps a replica (?all=1 sees it) so presets survive node loss, while
+	// beta's default list only shows presets belonging to beta.
 	if s, body := putJSON(t, a, "POST", "/api/v2/library/ini", map[string]any{"name": "home", "text": libINI}); s != 201 {
 		t.Fatalf("add ini: %d %s", s, body)
 	}
-	if libININames(t, a)["home"] != "alice" {
-		t.Fatalf("ini missing on alpha: %v", libININames(t, a))
+	eventually(t, "the .ini replicated to beta (?all=1)", func() bool { return libININamesAll(t, b)["home"] == "alice" })
+	if got := libININames(t, b); len(got) != 0 {
+		t.Fatalf("alpha's .ini preset should be hidden on beta's default list: %v", got)
 	}
-	_, body = a.do(t, "GET", "/api/v2/library/ini/home", "")
+	_, body = b.do(t, "GET", "/api/v2/library/ini/home", "")
 	var f struct {
 		Text   string
+		NodeID string `json:"node_id"`
 		Models []string
 	}
 	json.Unmarshal(body, &f)
-	if f.Text != libINI || len(f.Models) != 1 || f.Models[0] != "tiny" {
-		t.Fatalf("ini on alpha: %s", body)
+	if f.Text != libINI || f.NodeID != a.n.mesh.ID.ID || len(f.Models) != 1 || f.Models[0] != "tiny" {
+		t.Fatalf("ini on beta: %s", body)
 	}
-	st, hdr, dl := httpDo(t, "GET", a.base+"/api/v2/library/ini/home?download=1", map[string]string{"Cookie": a.cookie}, "")
+	st, hdr, dl := httpDo(t, "GET", b.base+"/api/v2/library/ini/home?download=1", map[string]string{"Cookie": b.cookie}, "")
 	if st != 200 || string(dl) != libINI || !strings.Contains(hdr.Get("Content-Disposition"), `filename="home.ini"`) {
 		t.Fatalf("download: %d %q %v", st, dl, hdr)
 	}
 	edited := libINI + "\n[small]\nmodel = small.gguf\n"
-	if s, body := putJSON(t, a, "PUT", "/api/v2/library/ini/home", map[string]any{"text": edited}); s != 200 {
+	if s, body := putJSON(t, b, "PUT", "/api/v2/library/ini/home", map[string]any{"text": edited}); s != 200 {
 		t.Fatalf("edit ini: %d %s", s, body)
 	}
-	// Trigger a recipe sync and confirm alpha's .ini preset never appears on beta.
-	if s, body := putJSON(t, a, "PUT", "/api/v2/library/recipes/mine", map[string]any{"yaml": libRecipe("mine", "4")}); s != 200 {
-		t.Fatalf("sync trigger: %d %s", s, body)
-	}
-	eventually(t, "recipe 4 on beta", func() bool { return libRecipeIDs(t, b)["mine"] == "4" })
-	if got := libININames(t, b); len(got) != 0 {
-		t.Fatalf("ini preset leaked to beta: %v", got)
-	}
+	eventually(t, "the edited .ini on alpha", func() bool {
+		_, body := a.do(t, "GET", "/api/v2/library/ini/home", "")
+		var got struct {
+			NodeID string `json:"node_id"`
+			Models []string
+		}
+		json.Unmarshal(body, &got)
+		return len(got.Models) == 2 && got.NodeID == a.n.mesh.ID.ID
+	})
 	if s, _ := a.do(t, "DELETE", "/api/v2/library/ini/home", ""); s != 204 {
 		t.Fatalf("delete ini: %d", s)
 	}
-	if s, _ := a.do(t, "GET", "/api/v2/library/ini/home", ""); s != 404 {
+	eventually(t, "the .ini gone from beta", func() bool { _, ok := libININamesAll(t, b)["home"]; return !ok })
+	if s, _ := b.do(t, "GET", "/api/v2/library/ini/home", ""); s != 404 {
 		t.Fatalf("a deleted .ini: %d", s)
 	}
-	if s, _ := a.do(t, "DELETE", "/api/v2/library/ini/home", ""); s != 404 {
+	if s, _ := b.do(t, "DELETE", "/api/v2/library/ini/home", ""); s != 404 {
 		t.Fatalf("deleting it again: %d", s)
 	}
 }
@@ -401,14 +415,11 @@ func TestLibraryKindsApply(t *testing.T) {
 	if _, err := a.library.PutRecipe(ctx, "", libRecipe("mine", "1"), library.SourceURL, "https://example.com/r.yaml", "alice", true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.library.PutINI(ctx, "home", libINI, "llama.cpp", "alice", true); err != nil {
+	if _, err := a.library.PutINIForNode(ctx, "home", libINI, "llama.cpp", "node-alpha", "alice", true); err != nil {
 		t.Fatal(err)
 	}
 	ka, kb := kindMap(a), kindMap(b)
-	if _, ok := ka[library.KindINI]; ok {
-		t.Fatalf("KindINI should be per-computer and not registered in meshKinds")
-	}
-	for _, c := range []struct{ kind, id string }{{library.KindRecipe, "mine"}} {
+	for _, c := range []struct{ kind, id string }{{library.KindRecipe, "mine"}, {library.KindINI, "home"}} {
 		snap, ok, err := ka[c.kind].Snapshot(ctx, c.id)
 		if err != nil || !ok {
 			t.Fatalf("%s snapshot: %v %v", c.kind, ok, err)

@@ -4,6 +4,7 @@ import { ArrowLeftRight, Check, ChevronDown, Copy, Download, FileUp, Layers, Mor
 import { toast } from "sonner";
 import { api, apiUrl, errorMessage, seg } from "@/lib/api";
 import { useCan } from "@/lib/auth";
+import { useComputers } from "@/lib/managed";
 import { useInstalls, useModels } from "@/lib/queries";
 import { timeAgo } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -19,7 +20,7 @@ import { Select } from "@/components/ui/select";
 import { Tooltip } from "@/components/ui/tooltip";
 
 /** A models.ini kept in the shared library. */
-export type LibraryIni = { name: string; text?: string; models: string[]; runner?: string; warnings?: string[]; updated_by: string; updated_at: number };
+export type LibraryIni = { name: string; text?: string; models: string[]; runner?: string; node_id?: string; warnings?: string[]; updated_by: string; updated_at: number };
 
 const ANY_RUNNER = "__any__";
 
@@ -64,7 +65,17 @@ export function useLibraryIni(enabled = true) {
   return useQuery({
     enabled,
     queryKey: ["library", "ini"],
-    queryFn: async () => (await api.get<{ files: LibraryIni[] }>("/library/ini")).files,
+    queryFn: async () => (await api.get<{ files: LibraryIni[]; total?: number }>("/library/ini")).files,
+    staleTime: 30_000,
+    retry: false,
+  });
+}
+
+function useLibraryIniList(enabled = true, all = false) {
+  return useQuery({
+    enabled,
+    queryKey: ["library", "ini", all ? "all" : "local"],
+    queryFn: async () => api.get<{ files: LibraryIni[]; total?: number }>(all ? "/library/ini?all=1" : "/library/ini"),
     staleTime: 30_000,
     retry: false,
   });
@@ -137,14 +148,15 @@ export function LibraryCard({
   onEdit?: (name: string) => void;
 }) {
   const canRead = useCan("models.read");
-  const q = useLibraryIni(canRead);
+  const [showAllPresets, setShowAllPresets] = useState(false);
+  const q = useLibraryIniList(canRead, showAllPresets);
+  const { self, linked } = useComputers();
   const activeQ = useActiveLibraryIni(canRead);
   const canInstalls = useCan("installs.read");
   const installs = useInstalls(canInstalls);
   const canEdit = useCan("models.edit");
   const qc = useQueryClient();
   const [sortBy, setSortBy] = useState<PresetSort>("engine");
-  const [showAllPresets, setShowAllPresets] = useState(false);
   const [creating, setCreating] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const [duplicating, setDuplicating] = useState<string | null>(null);
@@ -159,7 +171,15 @@ export function LibraryCard({
   } | null>(null);
   const runners = useMemo(() => (installs.data ?? []).filter((i) => i.kind === "runner"), [installs.data]);
   const active = activeQ.data ?? {};
-  const existingNames = useMemo(() => (q.data ?? []).map((f) => f.name), [q.data]);
+  const allFiles = q.data?.files ?? [];
+  const totalCount = q.data?.total ?? allFiles.length;
+  const existingNames = useMemo(() => allFiles.map((f) => f.name), [allFiles]);
+  const nodeNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    if (self) map.set(self.id, self.name);
+    for (const c of linked) map.set(c.id, c.name);
+    return map;
+  }, [self, linked]);
   const activate = useActivateLibraryIni();
   const deactivate = useDeactivateLibraryIni();
   const del = useMutation({
@@ -187,12 +207,11 @@ export function LibraryCard({
     [active],
   );
 
-  const allFiles = q.data ?? [];
   const visibleFiles = useMemo(() => {
     if (showAllPresets || !installs.data) return allFiles;
     return allFiles.filter((f) => !f.runner || runnerNameMap.has(f.runner) || activePresetNames.has(f.name));
   }, [allFiles, showAllPresets, installs.data, runnerNameMap, activePresetNames]);
-  const hiddenCount = allFiles.length - visibleFiles.length;
+  const hiddenCount = Math.max(0, totalCount - visibleFiles.length);
 
   const engineGroups = useMemo(() => {
     const byRunner = new Map<string, LibraryIni[]>();
@@ -224,12 +243,12 @@ export function LibraryCard({
   }, [visibleFiles, sortBy]);
 
   const renamingPreset = useMemo(
-    () => (renaming ? (q.data ?? []).find((f) => f.name === renaming) : undefined),
-    [q.data, renaming],
+    () => (renaming ? allFiles.find((f) => f.name === renaming) : undefined),
+    [allFiles, renaming],
   );
   const duplicatingPreset = useMemo(
-    () => (duplicating ? (q.data ?? []).find((f) => f.name === duplicating) : undefined),
-    [q.data, duplicating],
+    () => (duplicating ? allFiles.find((f) => f.name === duplicating) : undefined),
+    [allFiles, duplicating],
   );
 
   const renderPresetRow = (f: LibraryIni, hideRunnerBadge = false) => {
@@ -263,6 +282,9 @@ export function LibraryCard({
               </Badge>
             ) : null}
             {showRunnerBadge && runnerLabel ? <Badge>{runnerLabel}</Badge> : null}
+            {showAllPresets && f.node_id && (!self || f.node_id !== self.id) ? (
+              <Badge tone="neutral">{nodeNameMap.get(f.node_id) ?? f.node_id}</Badge>
+            ) : null}
           </div>
           <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted">
             <span className="min-w-0 break-words tabular">
@@ -455,7 +477,7 @@ export function LibraryCard({
               aria-pressed={showAllPresets}
               onClick={() => setShowAllPresets((v) => !v)}
             >
-              {showAllPresets ? "This computer only" : `All presets (${allFiles.length})`}
+              {showAllPresets ? "This computer only" : `All presets (${totalCount})`}
             </Button>
           ) : null}
           <div className="w-full sm:w-48">
@@ -481,7 +503,7 @@ export function LibraryCard({
         <Card variant="panel" className="p-4 text-[13px] text-bad">
           Couldn&rsquo;t load presets: {errorMessage(q.error)}
         </Card>
-      ) : allFiles.length === 0 ? (
+      ) : totalCount === 0 ? (
         <Empty
           icon={<Layers />}
           title="No presets yet"
@@ -502,7 +524,7 @@ export function LibraryCard({
           action={
             <div className="flex flex-wrap justify-center gap-2">
               <Button variant="outline" onClick={() => setShowAllPresets(true)}>
-                Show all {allFiles.length} preset{allFiles.length === 1 ? "" : "s"}
+                Show all {totalCount} preset{totalCount === 1 ? "" : "s"}
               </Button>
               {canEdit ? (
                 <Button variant="primary" onClick={() => setCreating(true)}>
@@ -512,7 +534,7 @@ export function LibraryCard({
             </div>
           }
         >
-          {hiddenCount} preset{hiddenCount === 1 ? "" : "s"} on this computer target engines that aren't currently installed.
+          {hiddenCount} preset{hiddenCount === 1 ? "" : "s"} belong to other computers or engines that aren&rsquo;t currently installed here.
         </Empty>
       ) : sortBy === "engine" ? (
         <div className="space-y-4">

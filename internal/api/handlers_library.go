@@ -133,13 +133,34 @@ func (a *API) deleteLibRecipe(w http.ResponseWriter, r *http.Request, _ *auth.Pr
 
 // ---- .ini files -----------------------------------------------------------------
 
+func (a *API) selfNodeID() string {
+	if a.d.Self == nil {
+		return ""
+	}
+	if ids := a.d.Self(); len(ids) >= 2 {
+		return ids[1]
+	}
+	return ""
+}
+
 func (a *API) listLibINI(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
-	list, err := a.d.Library.INIs(r.Context())
+	all, err := a.d.Library.INIs(r.Context())
 	if err != nil {
 		a.writeLibraryErr(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"files": list})
+	includeAll := truthy(r.URL.Query().Get("all"))
+	selfID := a.selfNodeID()
+	list := all
+	if !includeAll && selfID != "" {
+		list = make([]library.INI, 0, len(all))
+		for _, f := range all {
+			if f.NodeID == "" || f.NodeID == selfID {
+				list = append(list, f)
+			}
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"files": list, "total": len(all)})
 }
 
 // getLibINI returns a file as JSON, or as a download with ?download=1.
@@ -173,7 +194,8 @@ func (a *API) getLibINI(w http.ResponseWriter, r *http.Request, _ *auth.Principa
 type libINIInput struct {
 	Name   string  `json:"name"` // create only
 	Text   string  `json:"text"`
-	Runner *string `json:"runner,omitempty"` // omitted on PUT preserves existing runner
+	Runner *string `json:"runner,omitempty"`  // omitted on PUT preserves existing runner
+	NodeID *string `json:"node_id,omitempty"` // omitted on POST defaults to this node; omitted on PUT preserves existing node_id
 }
 
 func (a *API) putINI(w http.ResponseWriter, r *http.Request, p *auth.Principal, name string, create bool) {
@@ -184,18 +206,26 @@ func (a *API) putINI(w http.ResponseWriter, r *http.Request, p *auth.Principal, 
 	if create {
 		name = in.Name
 	}
-	runner := ""
-	if in.Runner != nil {
-		runner = *in.Runner
-	} else if !create {
-		if cur, err := a.d.Library.StoredINIRunner(r.Context(), name); err == nil {
-			runner = cur
-		} else if !errors.Is(err, library.ErrNotFound) {
+	var curRunner, curNodeID string
+	if !create && (in.Runner == nil || in.NodeID == nil) {
+		var err error
+		curRunner, curNodeID, err = a.d.Library.StoredINIMeta(r.Context(), name)
+		if err != nil && !errors.Is(err, library.ErrNotFound) {
 			a.writeLibraryErr(w, err)
 			return
 		}
 	}
-	f, err := a.d.Library.PutINI(r.Context(), name, in.Text, runner, p.ActorName(), create)
+	runner := curRunner
+	if in.Runner != nil {
+		runner = *in.Runner
+	}
+	nodeID := curNodeID
+	if in.NodeID != nil {
+		nodeID = *in.NodeID
+	} else if create {
+		nodeID = a.selfNodeID()
+	}
+	f, err := a.d.Library.PutINIForNode(r.Context(), name, in.Text, runner, nodeID, p.ActorName(), create)
 	if err != nil {
 		a.writeLibraryErr(w, err)
 		return

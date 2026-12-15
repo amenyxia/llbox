@@ -84,6 +84,7 @@ type INI struct {
 	Name      string   `json:"name"`
 	Text      string   `json:"text,omitempty"` // left out of lists
 	Runner    string   `json:"runner,omitempty"`
+	NodeID    string   `json:"node_id,omitempty"`
 	Models    []string `json:"models"` // the models it describes
 	Warnings  []string `json:"warnings,omitempty"`
 	UpdatedBy string   `json:"updated_by"`
@@ -323,12 +324,12 @@ func extractINIRunner(text string) string {
 	return ""
 }
 
-func iniView(name, text, runner, by string, at int64, full bool) INI {
+func iniView(name, text, runner, nodeID, by string, at int64, full bool) INI {
 	ids, warns := models.CheckINI([]byte(text))
 	if runner == "" {
 		runner = extractINIRunner(text)
 	}
-	v := INI{Name: name, Runner: runner, Models: ids, Warnings: warns, UpdatedBy: by, UpdatedAt: at}
+	v := INI{Name: name, Runner: runner, NodeID: nodeID, Models: ids, Warnings: warns, UpdatedBy: by, UpdatedAt: at}
 	if full {
 		v.Text = text
 	}
@@ -337,51 +338,62 @@ func iniView(name, text, runner, by string, at int64, full bool) INI {
 
 // INIs lists the library's .ini files.
 func (s *Store) INIs(ctx context.Context) ([]INI, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT name, text, runner, updated_by, updated_at FROM library_ini ORDER BY name COLLATE NOCASE`)
+	rows, err := s.db.QueryContext(ctx, `SELECT name, text, runner, node_id, updated_by, updated_at FROM library_ini ORDER BY name COLLATE NOCASE`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []INI{}
 	for rows.Next() {
-		var name, text, runner, by string
+		var name, text, runner, nodeID, by string
 		var at int64
-		if err := rows.Scan(&name, &text, &runner, &by, &at); err != nil {
+		if err := rows.Scan(&name, &text, &runner, &nodeID, &by, &at); err != nil {
 			return nil, err
 		}
-		out = append(out, iniView(name, text, runner, by, at, false))
+		out = append(out, iniView(name, text, runner, nodeID, by, at, false))
 	}
 	return out, rows.Err()
 }
 
 // INI returns one file with its text.
 func (s *Store) INI(ctx context.Context, name string) (*INI, error) {
-	var text, runner, by string
+	var text, runner, nodeID, by string
 	var at int64
-	err := s.db.QueryRowContext(ctx, `SELECT text, runner, updated_by, updated_at FROM library_ini WHERE name = ?`, name).Scan(&text, &runner, &by, &at)
+	err := s.db.QueryRowContext(ctx, `SELECT text, runner, node_id, updated_by, updated_at FROM library_ini WHERE name = ?`, name).Scan(&text, &runner, &nodeID, &by, &at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	v := iniView(name, text, runner, by, at, true)
+	v := iniView(name, text, runner, nodeID, by, at, true)
 	return &v, nil
 }
 
 // StoredINIRunner returns the explicitly stored runner column for name,
 // without falling back to any header directive inside the INI text.
 func (s *Store) StoredINIRunner(ctx context.Context, name string) (string, error) {
-	var runner string
-	err := s.db.QueryRowContext(ctx, `SELECT runner FROM library_ini WHERE name = ?`, name).Scan(&runner)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
-	}
+	runner, _, err := s.StoredINIMeta(ctx, name)
 	return runner, err
 }
 
-// PutINI adds or replaces a file. It must hold at least one model section.
+// StoredINIMeta returns the explicitly stored runner and node_id columns for name.
+func (s *Store) StoredINIMeta(ctx context.Context, name string) (runner, nodeID string, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT runner, node_id FROM library_ini WHERE name = ?`, name).Scan(&runner, &nodeID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", ErrNotFound
+	}
+	return runner, nodeID, err
+}
+
+// PutINI adds or replaces a file without setting an owning node_id.
 func (s *Store) PutINI(ctx context.Context, name, text, runner, by string, create bool) (*INI, error) {
+	return s.PutINIForNode(ctx, name, text, runner, "", by, create)
+}
+
+// PutINIForNode adds or replaces a file tagged with its owning node_id.
+// It must hold at least one model section.
+func (s *Store) PutINIForNode(ctx context.Context, name, text, runner, nodeID, by string, create bool) (*INI, error) {
 	if !ValidName(name) {
 		return nil, invalid("Use a short name of letters, digits, spaces and . _ - ( ) + (up to 80 characters).")
 	}
@@ -392,15 +404,19 @@ func (s *Store) PutINI(ctx context.Context, name, text, runner, by string, creat
 	if runner != "" && !iniRunnerRe.MatchString(runner) {
 		return nil, invalid("Use a runner id of letters, digits and . _ - (up to 64 characters).")
 	}
+	nodeID = strings.TrimSpace(nodeID)
+	if len(nodeID) > 64 {
+		return nil, invalid("node_id is too long.")
+	}
 	if ids, _ := models.CheckINI([]byte(text)); len(ids) == 0 {
 		return nil, invalid("That doesn't look like a models.ini: it has no [model name] sections.")
 	}
 	if err := s.checkRoom(ctx, "library_ini", "name", "text", name, len(text), MaxINIFiles, "files", create); err != nil {
 		return nil, err
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO library_ini (name, text, runner, updated_by, updated_at) VALUES (?,?,?,?,?)
-		ON CONFLICT(name) DO UPDATE SET text = excluded.text, runner = excluded.runner, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
-		name, text, runner, by, store.Now())
+	_, err := s.db.ExecContext(ctx, `INSERT INTO library_ini (name, text, runner, node_id, updated_by, updated_at) VALUES (?,?,?,?,?,?)
+		ON CONFLICT(name) DO UPDATE SET text = excluded.text, runner = excluded.runner, node_id = excluded.node_id, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+		name, text, runner, nodeID, by, store.Now())
 	if err != nil {
 		return nil, err
 	}
