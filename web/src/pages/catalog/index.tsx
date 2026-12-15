@@ -44,6 +44,7 @@ export function CatalogPage() {
   const [importing, setImporting] = useState(false);
   const [source, setSource] = useState("all");
   const [kind, setKind] = useState<KindFilter>("all");
+  const [onlyCompatible, setOnlyCompatible] = useState(false);
   const [search, setSearch] = useState("");
   const [editing, setEditing] = useState<{ id: string | null; starterId?: string; starterCatalog?: string; suggestedId?: string } | null>(null);
   const del = useDeleteRecipe();
@@ -55,6 +56,7 @@ export function CatalogPage() {
     return all
       .filter((r) => (source === "all" ? true : r.source === source))
       .filter((r) => (kind === "all" ? true : r.kind === kind))
+      .filter((r) => (!onlyCompatible ? true : r.compatible !== false))
       .filter((r) => {
         if (!needle) return true;
         return (
@@ -66,10 +68,10 @@ export function CatalogPage() {
       })
       .slice()
       .sort((a, b) => rank(a.source) - rank(b.source) || a.source.localeCompare(b.source) || a.name.localeCompare(b.name));
-  }, [all, source, kind, search]);
+  }, [all, source, kind, onlyCompatible, search]);
   const mine = shown.filter((r) => r.source === "library");
   const rest = shown.filter((r) => r.source !== "library");
-  const hasFilters = search.trim() !== "" || kind !== "all" || source !== "all";
+  const hasFilters = search.trim() !== "" || kind !== "all" || source !== "all" || onlyCompatible;
 
   const forkId = (baseId: string) => {
     const taken = new Set(all.map((x) => x.id));
@@ -109,10 +111,20 @@ export function CatalogPage() {
               ) : <Badge>Built in</Badge>}
               {r.tags?.slice(0, 3).map((t) => <Badge key={t}>{t}</Badge>)}
               {have.length ? <Badge tone="ok">Installed{have.length > 1 ? ` (${have.length})` : ""}</Badge> : null}
+              {r.compatible === false ? (
+                <Tooltip content={(r.unmet ?? []).join(" · ") || "Requirements not met on this computer."}>
+                  <Badge tone="warn"><AlertTriangle /> Incompatible</Badge>
+                </Tooltip>
+              ) : null}
             </div>
           </div>
         </div>
         <p className="mt-3 flex-1 text-[13px] leading-relaxed text-muted">{r.description}</p>
+        {r.compatible === false && r.unmet?.length ? (
+          <p className="mt-2 rounded-[3px] border border-warn/25 bg-warn-soft/50 px-2.5 py-1.5 text-[12px] leading-snug text-warn">
+            {r.unmet[0]}
+          </p>
+        ) : null}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             {canManage ? (
@@ -213,6 +225,16 @@ export function CatalogPage() {
               />
             </div>
           ) : null}
+          {all.some((r) => r.compatible === false) ? (
+            <Button
+              variant={onlyCompatible ? "primary" : "outline"}
+              size="sm"
+              aria-pressed={onlyCompatible}
+              onClick={() => setOnlyCompatible((v) => !v)}
+            >
+              Compatible only
+            </Button>
+          ) : null}
           <span className="font-mono text-xs text-muted tabular">
             {shown.length} {shown.length === 1 ? "recipe" : "recipes"}
           </span>
@@ -245,6 +267,7 @@ export function CatalogPage() {
                   setSearch("");
                   setKind("all");
                   setSource("all");
+                  setOnlyCompatible(false);
                 }}
               >
                 Clear filters

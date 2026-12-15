@@ -2,6 +2,41 @@
 catalog: 1
 name: llbox recipes
 recipes:
+  - id: basalt
+    name: Basalt
+    version: 2026.12.1
+    kind: runner
+    description: NVIDIA Blackwell (sm_120 / sm_121) MoE inference engine for NVFP4 and STQ-Trellis model packs with GPU + system RAM expert offloading and OpenAI / Anthropic APIs.
+    homepage: https://github.com/jesdga95/basalt
+    url: recipes/basalt/recipe.yaml
+    sha256: d832a73318aae86365aab617d371a4ee7febf3b6d216d1bb6218a343ec4ed0cb
+    tags:
+      - runner
+      - openai
+      - anthropic
+      - community
+    requires:
+      - check: ${{ os in ["linux", "windows"] && arch in ["amd64", "arm64"] }}
+        fix: Basalt runs on Linux or Windows (x86-64 or Arm64).
+        line: 34
+      - check: ${{ any(gpus, .vendor == "nvidia" && .cuda_arch in ["120", "121"]) }}
+        fix: Basalt requires an NVIDIA Blackwell GPU (compute capability 12.0 or 12.1, e.g. RTX 50 series or DGX Spark / GB10).
+        line: 36
+      - check: ${{ inputs.method != "prebuilt" || tools.uv != nil }}
+        fix: Install uv (https://docs.astral.sh/uv/getting-started/installation/) to create Basalt's Python server environment.
+        line: 38
+      - check: ${{ inputs.method != "build" || tools.git != nil }}
+        fix: Install git, or choose "Download prebuilt".
+        line: 40
+      - check: ${{ inputs.method != "build" || tools.cmake != nil }}
+        fix: Install CMake 3.30+, or choose "Download prebuilt".
+        line: 42
+      - check: ${{ inputs.method != "build" || tools.ninja != nil }}
+        fix: Install Ninja, or choose "Download prebuilt".
+        line: 44
+      - check: ${{ inputs.method != "build" || sdk.cuda != "" }}
+        fix: Install the CUDA Toolkit (12.8+ / 13+), or choose "Download prebuilt".
+        line: 46
   - id: comfyui
     name: ComfyUI
     version: 2026.11.1
@@ -13,6 +48,70 @@ recipes:
     tags:
       - service
       - web-ui
+    requires:
+      - check: ${{ tools.git != nil }}
+        fix: Install git.
+        line: 24
+      - check: ${{ tools.uv != nil }}
+        fix: Install uv (https://docs.astral.sh/uv/getting-started/installation/) — it manages ComfyUI's Python environment.
+        line: 26
+  - id: gufo
+    name: Gufo
+    version: 2026.12.1
+    kind: runner
+    description: Native multi-modal inference engine tuned for AMD Strix Halo (gfx1151) and Strix Point (gfx1150) APUs, serving LLMs, embeddings, rerank, ASR, TTS, and image/video models over OpenAI and Anthropic APIs.
+    homepage: https://github.com/gufo-org/gufo
+    url: recipes/gufo/recipe.yaml
+    sha256: cac8c3da9ab2b7b1fc0501c89cb6771127d29996378dab0cd36c615f5dd4aef4
+    tags:
+      - runner
+      - openai
+      - anthropic
+      - community
+    requires:
+      - check: ${{ os in ["linux", "windows"] && arch == "amd64" }}
+        fix: Gufo runs on Linux or Windows x86-64.
+        line: 45
+      - check: ${{ any(gpus, .vendor == "amd") }}
+        fix: Gufo requires an AMD Strix Halo (gfx1151) or Strix Point (gfx1150) GPU.
+        line: 47
+      - check: ${{ inputs.method != "build" || tools.git != nil }}
+        fix: Install git to build Gufo from source.
+        line: 49
+      - check: ${{ inputs.method != "build" || (tools.cmake != nil && tools.ninja != nil) }}
+        fix: Install CMake and Ninja to build Gufo from source.
+        line: 51
+      - check: ${{ inputs.method != "build" || sdk.rocm != "" }}
+        fix: Install ROCm (HIP + hipBLAS / rocBLAS) to build Gufo on Linux.
+        line: 53
+  - id: ik-llama.cpp
+    name: ik_llama.cpp
+    version: 2026.12.1
+    kind: runner
+    description: High-performance fork of llama.cpp focused on advanced IQ/trellis quantizations, hybrid CPU+GPU MoE offloading, and native Blackwell NVFP4 on NVIDIA CUDA and AVX2/AVX-512 CPUs.
+    homepage: https://github.com/ikawrakow/ik_llama.cpp
+    url: recipes/ik-llama.cpp/recipe.yaml
+    sha256: cdc774b12f62b67ed7f133a9e6633afa2fd6942a069001080da9b8849f17dcd9
+    tags:
+      - runner
+      - openai
+      - community
+    requires:
+      - check: ${{ os in ["linux", "windows"] }}
+        fix: ik_llama.cpp is supported on Linux and Windows.
+        line: 40
+      - check: ${{ tools.git != nil }}
+        fix: Install git to clone ik_llama.cpp.
+        line: 42
+      - check: ${{ tools.cmake != nil }}
+        fix: Install CMake to build ik_llama.cpp.
+        line: 44
+      - check: ${{ tools.cxx != nil || tools.cc != nil }}
+        fix: Install a C/C++ compiler (build-essential on Linux, Visual Studio Build Tools on Windows).
+        line: 46
+      - check: ${{ inputs.backend != "cuda" || sdk.cuda != "" }}
+        fix: Install the CUDA Toolkit, or switch Accelerator to CPU only.
+        line: 48
   - id: kokoro-fastapi
     name: Kokoro-FastAPI (TTS)
     version: 2026.12.1
@@ -25,6 +124,13 @@ recipes:
       - service
       - web-ui
       - community
+    requires:
+      - check: ${{ tools.git != nil }}
+        fix: Install git.
+        line: 24
+      - check: ${{ tools.uv != nil }}
+        fix: Install uv (https://docs.astral.sh/uv/getting-started/installation/).
+        line: 26
   - id: ktransformers
     name: KTransformers
     version: 2026.12.1
@@ -36,6 +142,13 @@ recipes:
     tags:
       - runner
       - openai
+    requires:
+      - check: ${{ os == "linux" }}
+        fix: KTransformers runs on Linux only. Use llama.cpp on this machine instead.
+        line: 25
+      - check: ${{ tools.uv != nil }}
+        fix: Install uv (https://docs.astral.sh/uv/getting-started/installation/).
+        line: 27
   - id: llama.cpp
     name: llama.cpp
     version: 2026.12.1
@@ -48,6 +161,19 @@ recipes:
       - runner
       - openai
       - anthropic
+    requires:
+      - check: ${{ inputs.method != "build" || tools.git != nil }}
+        fix: Install git, or choose "Download prebuilt".
+        line: 68
+      - check: ${{ inputs.method != "build" || tools.cmake != nil }}
+        fix: Install CMake (https://cmake.org/download, or `brew install cmake` / your package manager), or choose "Download prebuilt".
+        line: 70
+      - check: ${{ inputs.method != "build" || tools.cxx != nil || tools.cc != nil }}
+        fix: Install a C/C++ compiler (Xcode Command Line Tools on macOS, build-essential on Linux, Visual Studio Build Tools on Windows).
+        line: 72
+      - check: ${{ inputs.method != "build" || inputs.backend != "cuda" || sdk.cuda != "" }}
+        fix: Install the CUDA Toolkit (https://developer.nvidia.com/cuda-downloads), or choose "Download prebuilt".
+        line: 74
   - id: mlx
     name: MLX (mlx-lm)
     version: 2026.12.1
@@ -59,6 +185,13 @@ recipes:
     tags:
       - runner
       - openai
+    requires:
+      - check: ${{ os == "darwin" && arch == "arm64" }}
+        fix: MLX runs on Apple Silicon Macs (macOS arm64) only.
+        line: 25
+      - check: ${{ tools.uv != nil }}
+        fix: Install uv (https://docs.astral.sh/uv/getting-started/installation/).
+        line: 27
   - id: omlx
     name: oMLX
     version: 2026.12.1
@@ -72,6 +205,13 @@ recipes:
       - openai
       - anthropic
       - community
+    requires:
+      - check: ${{ os == "darwin" && arch == "arm64" }}
+        fix: oMLX runs on Apple Silicon Macs (macOS arm64) only.
+        line: 25
+      - check: ${{ tools.uv != nil }}
+        fix: Install uv (https://docs.astral.sh/uv/getting-started/installation/).
+        line: 27
   - id: open-webui
     name: Open WebUI
     version: 2026.12.1
@@ -84,6 +224,36 @@ recipes:
       - service
       - web-ui
       - community
+    requires:
+      - check: ${{ tools.uv != nil }}
+        fix: Install uv (https://docs.astral.sh/uv/getting-started/installation/).
+        line: 25
+  - id: polystrata
+    name: PolyStrata
+    version: 2026.12.1
+    kind: runner
+    description: Hybrid GPU + system RAM MoE inference engine (strata-poly) for running large sparse models like GLM 5.3 Flash, DeepSeek V4 Flash, Qwen3.6, and Gemma 4 on consumer 8–32 GB NVIDIA or AMD GPUs.
+    homepage: https://github.com/simplexai-labs/PolyStrata
+    url: recipes/polystrata/recipe.yaml
+    sha256: e186289b1f03aa2b4cc0cfd51b2900ac5aa18beaa8e4ba84c5d40956f1b0fd9e
+    tags:
+      - runner
+      - openai
+      - anthropic
+      - community
+    requires:
+      - check: ${{ os in ["linux", "windows", "darwin"] }}
+        fix: PolyStrata supports Linux, Windows, and macOS (Apple Silicon).
+        line: 21
+      - check: ${{ (os == "darwin" && arch == "arm64") || any(gpus, .vendor in ["nvidia", "amd"]) }}
+        fix: PolyStrata requires an NVIDIA GPU, an AMD Radeon GPU, or Apple Silicon.
+        line: 23
+      - check: ${{ tools.git != nil }}
+        fix: Install git to clone PolyStrata.
+        line: 25
+      - check: ${{ tools.uv != nil }}
+        fix: Install uv (https://docs.astral.sh/uv/getting-started/installation/) to create PolyStrata's Python environment.
+        line: 27
   - id: sglang
     name: SGLang
     version: 2026.11.1
@@ -95,6 +265,16 @@ recipes:
     tags:
       - runner
       - openai
+    requires:
+      - check: ${{ os == "linux" }}
+        fix: SGLang runs on Linux only. Use llama.cpp on this machine instead.
+        line: 43
+      - check: ${{ any(gpus, .vendor in ["nvidia", "amd"]) }}
+        fix: SGLang needs an NVIDIA or AMD GPU.
+        line: 45
+      - check: ${{ tools.uv != nil }}
+        fix: Install uv (https://docs.astral.sh/uv/getting-started/installation/).
+        line: 47
   - id: sillytavern
     name: SillyTavern
     version: 2026.12.1
@@ -107,6 +287,13 @@ recipes:
       - service
       - web-ui
       - community
+    requires:
+      - check: ${{ tools.git != nil }}
+        fix: Install git.
+        line: 19
+      - check: ${{ tools.node != nil }}
+        fix: Install Node.js 20+ (https://nodejs.org/).
+        line: 21
   - id: speaches
     name: Speaches (STT & TTS)
     version: 2026.12.1
@@ -119,6 +306,45 @@ recipes:
       - runner
       - openai
       - community
+    requires:
+      - check: ${{ tools.git != nil }}
+        fix: Install git.
+        line: 24
+      - check: ${{ tools.uv != nil }}
+        fix: Install uv (https://docs.astral.sh/uv/getting-started/installation/).
+        line: 26
+  - id: strix-llama.cpp
+    name: strix-llama.cpp
+    version: 2026.12.1
+    kind: runner
+    description: Community llama.cpp fork tuned specifically for AMD Strix Halo (Ryzen AI Max / gfx1151) APUs with Vulkan RADV mat-vec optimizations and ROCm/HIP support.
+    homepage: https://github.com/halo-box/strix-llama.cpp
+    url: recipes/strix-llama.cpp/recipe.yaml
+    sha256: 81dd892df83bd4dafdc2171549b07607c006409089f5912882781aa3a9311a60
+    tags:
+      - runner
+      - openai
+      - anthropic
+      - community
+    requires:
+      - check: ${{ os in ["linux", "windows"] && arch == "amd64" }}
+        fix: strix-llama.cpp targets Linux or Windows x86-64 AMD Strix Halo systems.
+        line: 39
+      - check: ${{ any(gpus, .vendor == "amd") }}
+        fix: strix-llama.cpp requires an AMD GPU (specifically tuned for Strix Halo / gfx1151).
+        line: 41
+      - check: ${{ tools.git != nil }}
+        fix: Install git to clone strix-llama.cpp.
+        line: 43
+      - check: ${{ tools.cmake != nil }}
+        fix: Install CMake to build strix-llama.cpp.
+        line: 45
+      - check: ${{ tools.cxx != nil || tools.cc != nil }}
+        fix: Install a C/C++ compiler (build-essential on Linux, Visual Studio Build Tools on Windows).
+        line: 47
+      - check: ${{ sdk.vulkan != "" || sdk.rocm != "" }}
+        fix: Install the Vulkan SDK / loader or AMD ROCm toolkit.
+        line: 49
   - id: tabbyapi
     name: TabbyAPI (ExLlamaV2/V3)
     version: 2026.12.1
@@ -131,6 +357,16 @@ recipes:
       - runner
       - openai
       - community
+    requires:
+      - check: ${{ os == "linux" || os == "windows" }}
+        fix: TabbyAPI runs on Linux and Windows with NVIDIA GPUs.
+        line: 24
+      - check: ${{ tools.git != nil }}
+        fix: Install git.
+        line: 26
+      - check: ${{ tools.uv != nil }}
+        fix: Install uv (https://docs.astral.sh/uv/getting-started/installation/).
+        line: 28
   - id: unsloth-studio
     name: Unsloth Studio
     version: 2026.12.1
@@ -143,6 +379,13 @@ recipes:
       - service
       - web-ui
       - community
+    requires:
+      - check: ${{ tools.uv != nil }}
+        fix: Install uv (https://docs.astral.sh/uv/getting-started/installation/) — it manages Unsloth's Python environment.
+        line: 20
+      - check: ${{ any(gpus, .vendor in ["nvidia", "amd", "apple"]) }}
+        fix: Unsloth trains on a GPU (NVIDIA, AMD or Apple). This machine has none that llbox can see.
+        line: 22
   - id: vllm
     name: vLLM
     version: 2026.11.1
@@ -155,3 +398,38 @@ recipes:
       - runner
       - openai
       - anthropic
+    requires:
+      - check: ${{ os == "linux" }}
+        fix: vLLM runs on Linux only. Use llama.cpp on this machine instead.
+        line: 43
+      - check: ${{ any(gpus, .vendor in ["nvidia", "amd"]) }}
+        fix: vLLM needs an NVIDIA or AMD GPU.
+        line: 45
+      - check: ${{ tools.uv != nil }}
+        fix: Install uv (https://docs.astral.sh/uv/getting-started/installation/).
+        line: 47
+  - id: whisper.cpp
+    name: whisper.cpp
+    version: 2026.12.1
+    kind: runner
+    description: Lightweight C/C++ Whisper speech-to-text server (whisper-server) with CUDA, ROCm, Metal, Vulkan, and CPU acceleration.
+    homepage: https://github.com/ggml-org/whisper.cpp
+    url: recipes/whisper.cpp/recipe.yaml
+    sha256: caa4544fa180b16b441c361a68cfdd731bd75a12659b135502f83d5d38f8e236
+    tags:
+      - runner
+      - openai
+      - community
+    requires:
+      - check: ${{ tools.git != nil }}
+        fix: Install git to clone whisper.cpp.
+        line: 41
+      - check: ${{ tools.cmake != nil }}
+        fix: Install CMake to build whisper.cpp.
+        line: 43
+      - check: ${{ tools.cxx != nil || tools.cc != nil }}
+        fix: Install a C/C++ compiler (Xcode Command Line Tools on macOS, build-essential on Linux, Visual Studio Build Tools on Windows).
+        line: 45
+      - check: ${{ inputs.backend != "cuda" || sdk.cuda != "" }}
+        fix: Install the CUDA Toolkit, or choose another accelerator.
+        line: 47

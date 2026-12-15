@@ -1,0 +1,117 @@
+recipe: 1
+id: gufo
+name: Gufo
+version: 2026.12.1
+kind: runner
+description: >-
+  Native multi-modal inference engine tuned for AMD Strix Halo (gfx1151) and
+  Strix Point (gfx1150) APUs, serving LLMs, embeddings, rerank, ASR, TTS,
+  and image/video models over OpenAI and Anthropic APIs.
+homepage: https://github.com/gufo-org/gufo
+
+inputs:
+  method:
+    type: choice
+    label: Install method
+    help: Windows downloads a prebuilt ZIP. Linux builds from source with CMake + ROCm.
+    options:
+      - value: prebuilt
+        label: Download prebuilt (Windows)
+        when: ${{ os == "windows" && arch == "amd64" }}
+      - value: build
+        label: Build from source (CMake + ROCm)
+    default: ${{ first(available) }}
+
+  hip_arch:
+    type: choice
+    label: AMD GPU target
+    help: Choose Strix Halo (gfx1151), Strix Point (gfx1150), or both.
+    options:
+      - { value: "gfx1151", label: "Strix Halo (gfx1151)" }
+      - { value: "gfx1150", label: "Strix Point (gfx1150)" }
+      - { value: "gfx1150;gfx1151", label: "Both (gfx1150 + gfx1151)" }
+    default: gfx1151
+    when: ${{ inputs.method == "build" }}
+
+  ref:
+    type: text
+    label: Git ref
+    help: Branch, tag or commit to build.
+    default: main
+    advanced: true
+    when: ${{ inputs.method == "build" }}
+
+requires:
+  - check: ${{ os in ["linux", "windows"] && arch == "amd64" }}
+    fix: Gufo runs on Linux or Windows x86-64.
+  - check: ${{ any(gpus, .vendor == "amd") }}
+    fix: Gufo requires an AMD Strix Halo (gfx1151) or Strix Point (gfx1150) GPU.
+  - check: ${{ inputs.method != "build" || tools.git != nil }}
+    fix: Install git to build Gufo from source.
+  - check: ${{ inputs.method != "build" || (tools.cmake != nil && tools.ninja != nil) }}
+    fix: Install CMake and Ninja to build Gufo from source.
+  - check: ${{ inputs.method != "build" || sdk.rocm != "" }}
+    fix: Install ROCm (HIP + hipBLAS / rocBLAS) to build Gufo on Linux.
+
+source:
+  - when: ${{ inputs.method == "prebuilt" && os == "windows" }}
+    release:
+      github: gufo-org/gufo
+      asset: "gufo-*-windows-x86_64.zip"
+  - when: ${{ inputs.method == "build" }}
+    git:
+      repo: https://github.com/gufo-org/gufo
+      ref: ${{ inputs.ref }}
+
+install:
+  - name: Configure
+    when: ${{ inputs.method == "build" }}
+    run:
+      - cmake
+      - --preset
+      - release
+      - -DGUFO_EXTENSIONS_FROM_LOCK=ON
+      - -DCMAKE_HIP_ARCHITECTURES=${{ inputs.hip_arch }}
+  - name: Build
+    when: ${{ inputs.method == "build" }}
+    run: [cmake, --build, --preset, release, --parallel, "${{ cpu.threads }}"]
+    progress: { regex: '\[\s*(\d+)/\d+\]' }
+
+update:
+  reuse: install
+  pull: true
+
+binary: '${{ os == "windows" ? "**/gufo.exe" : "build/release/gufo" }}'
+
+launch:
+  run: ["${{ binary }}", serve, --host, 127.0.0.1, --port, "${{ port }}", llm, --served-model-name, "${{ model.id }}"]
+  params:
+    style: gnu
+    rename: { model: --model }
+  health:
+    http: http://127.0.0.1:${{ port }}/ready
+  ready_timeout: 10m
+
+provides:
+  - protocol: openai
+    features: [chat, completions, embeddings, rerank]
+  - protocol: anthropic
+    features: [messages]
+
+lifecycle:
+  prefer: stop
+  stop: { signal: TERM, grace: 15s }
+
+actions:
+  slots:
+    label: Show slots
+    help: Active inference sessions and server status.
+    output: json
+    http: { method: GET, url: "http://127.0.0.1:${{ port }}/slots" }
+
+panels:
+  - { widget: tps }
+  - { widget: prompt-tester, size: wide }
+  - { widget: models }
+  - { widget: action-panel, actions: [slots] }
+  - { widget: logs, size: full }

@@ -1,0 +1,113 @@
+recipe: 1
+id: ik-llama.cpp
+name: ik_llama.cpp
+version: 2026.12.1
+kind: runner
+description: >-
+  High-performance fork of llama.cpp focused on advanced IQ/trellis
+  quantizations, hybrid CPU+GPU MoE offloading, and native Blackwell NVFP4
+  on NVIDIA CUDA and AVX2/AVX-512 CPUs.
+homepage: https://github.com/ikawrakow/ik_llama.cpp
+
+inputs:
+  backend:
+    type: choice
+    label: Accelerator
+    help: ik_llama.cpp focuses on NVIDIA CUDA and fast CPU (AVX2 / AVX-512) builds.
+    options:
+      - value: cuda
+        label: NVIDIA (CUDA)
+        when: ${{ any(gpus, .vendor == "nvidia") && sdk.cuda != "" }}
+      - value: cpu
+        label: CPU only
+    default: ${{ first(available) }}
+
+  native_cpu:
+    type: bool
+    label: Optimize for this CPU
+    help: Uses every instruction set this CPU has (AVX2 / AVX-512 / FMA).
+    default: true
+    advanced: true
+
+  ref:
+    type: text
+    label: Git ref
+    help: Branch, tag or commit to build.
+    default: main
+    advanced: true
+
+requires:
+  - check: ${{ os in ["linux", "windows"] }}
+    fix: ik_llama.cpp is supported on Linux and Windows.
+  - check: ${{ tools.git != nil }}
+    fix: Install git to clone ik_llama.cpp.
+  - check: ${{ tools.cmake != nil }}
+    fix: Install CMake to build ik_llama.cpp.
+  - check: ${{ tools.cxx != nil || tools.cc != nil }}
+    fix: Install a C/C++ compiler (build-essential on Linux, Visual Studio Build Tools on Windows).
+  - check: ${{ inputs.backend != "cuda" || sdk.cuda != "" }}
+    fix: Install the CUDA Toolkit, or switch Accelerator to CPU only.
+
+source:
+  - git:
+      repo: https://github.com/ikawrakow/ik_llama.cpp
+      ref: ${{ inputs.ref }}
+
+install:
+  - name: Configure
+    run:
+      - cmake
+      - -S
+      - .
+      - -B
+      - build
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DLLAMA_BUILD_TESTS=OFF
+      - { arg: -DGGML_CUDA=ON, when: '${{ inputs.backend == "cuda" }}' }
+      - arg: -DCMAKE_CUDA_ARCHITECTURES=${{ join(map(filter(gpus, .vendor == "nvidia" && .cuda_arch != ""), .cuda_arch), ";") }}
+        when: ${{ inputs.backend == "cuda" && any(gpus, .vendor == "nvidia" && .cuda_arch != "") }}
+      - { arg: -DGGML_NATIVE=ON, when: '${{ inputs.native_cpu }}' }
+      - { arg: -DGGML_NATIVE=OFF, when: '${{ !inputs.native_cpu }}' }
+  - name: Build
+    run: [cmake, --build, build, --config, Release, --parallel, "${{ cpu.threads }}", --target, llama-server]
+    progress: { regex: '\[\s*(\d+)%\]' }
+
+update:
+  reuse: install
+  pull: true
+
+binary: '${{ os == "windows" ? "build/bin/Release/llama-server.exe" : "build/bin/llama-server" }}'
+
+launch:
+  run: ["${{ binary }}", --host, 127.0.0.1, --port, "${{ port }}", --alias, "${{ model.id }}"]
+  params:
+    style: gnu
+    rename: { model: -m }
+  health:
+    http: http://127.0.0.1:${{ port }}/health
+  ready_timeout: 10m
+
+params:
+  catalog: llama-server
+
+provides:
+  - protocol: openai
+    features: [chat, completions, embeddings, rerank]
+
+lifecycle:
+  prefer: stop
+  stop: { signal: TERM, grace: 10s }
+
+actions:
+  slots:
+    label: Show slots
+    help: What each parallel slot of the server is doing right now.
+    output: json
+    http: { method: GET, url: "http://127.0.0.1:${{ port }}/slots" }
+
+panels:
+  - { widget: tps }
+  - { widget: prompt-tester, size: wide }
+  - { widget: models }
+  - { widget: action-panel, actions: [slots] }
+  - { widget: logs, size: full }

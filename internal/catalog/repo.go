@@ -92,6 +92,7 @@ func RepoFiles(dir string) (map[string][]byte, error) {
 			ID: r.ID, Name: r.Name, Version: r.Version, Kind: r.Kind,
 			Description: strings.TrimSpace(r.Description), Homepage: r.Homepage,
 			URL: k, SHA256: hex.EncodeToString(sum[:]), Tags: tags,
+			Requires: r.Requires,
 		})
 	}
 	var buf bytes.Buffer

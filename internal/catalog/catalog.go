@@ -33,6 +33,12 @@ type Entry struct {
 	RecipeURL  string   `json:"recipe_url,omitempty"`  // remote entries only
 	SHA256     string   `json:"sha256,omitempty"`      // pin from the index, if any
 	Tags       []string `json:"tags,omitempty"`
+	Compatible *bool    `json:"compatible,omitempty"`
+	Unmet      []string `json:"unmet,omitempty"`
+
+	// Requires carries machine/tool checks from the recipe or catalog index
+	// (not serialized in API responses; evaluated per-node into Compatible/Unmet).
+	Requires []recipe.Requirement `json:"-"`
 }
 
 // Catalog is an immutable set of parsed recipes.
@@ -72,6 +78,7 @@ func (c *Catalog) List() []Entry {
 		out = append(out, Entry{
 			ID: r.ID, Name: r.Name, Version: r.Version, Kind: r.Kind,
 			Description: strings.TrimSpace(r.Description), Homepage: r.Homepage, Source: "builtin",
+			Requires: r.Requires,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name) })

@@ -1,0 +1,79 @@
+recipe: 1
+id: polystrata
+name: PolyStrata
+version: 2026.12.1
+kind: runner
+description: >-
+  Hybrid GPU + system RAM MoE inference engine (strata-poly) for running large
+  sparse models like GLM 5.3 Flash, DeepSeek V4 Flash, Qwen3.6, and Gemma 4 on
+  consumer 8–32 GB NVIDIA or AMD GPUs.
+homepage: https://github.com/simplexai-labs/PolyStrata
+
+inputs:
+  ref:
+    type: text
+    label: Git ref
+    help: Branch, tag or commit to install.
+    default: main
+    advanced: true
+
+requires:
+  - check: ${{ os in ["linux", "windows", "darwin"] }}
+    fix: PolyStrata supports Linux, Windows, and macOS (Apple Silicon).
+  - check: ${{ (os == "darwin" && arch == "arm64") || any(gpus, .vendor in ["nvidia", "amd"]) }}
+    fix: PolyStrata requires an NVIDIA GPU, an AMD Radeon GPU, or Apple Silicon.
+  - check: ${{ tools.git != nil }}
+    fix: Install git to clone PolyStrata.
+  - check: ${{ tools.uv != nil }}
+    fix: Install uv (https://docs.astral.sh/uv/getting-started/installation/) to create PolyStrata's Python environment.
+
+source:
+  - git:
+      repo: https://github.com/simplexai-labs/PolyStrata
+      ref: ${{ inputs.ref }}
+
+install:
+  - name: Create Python environment
+    run: [uv, venv, --python, "3.12", terminal/.venv]
+  - name: Install PolyStrata server dependencies
+    run:
+      - uv
+      - pip
+      - install
+      - --python
+      - '${{ os == "windows" ? "terminal/.venv/Scripts/python.exe" : "terminal/.venv/bin/python" }}'
+      - -r
+      - terminal/requirements.txt
+
+update:
+  reuse: install
+  pull: true
+
+binary: '${{ os == "windows" ? "terminal/.venv/Scripts/python.exe" : "terminal/.venv/bin/python" }}'
+
+launch:
+  run: ["${{ binary }}", -m, serve.server, --engine, strata, --host, 127.0.0.1, --port, "${{ port }}"]
+  env:
+    PYTHONPATH: "${{ install_dir }}/terminal"
+  params:
+    style: gnu
+    rename: { model: --config }
+  health:
+    http: http://127.0.0.1:${{ port }}/health
+  ready_timeout: 15m
+
+provides:
+  - protocol: openai
+    features: [chat, completions]
+  - protocol: anthropic
+    features: [messages]
+
+lifecycle:
+  prefer: stop
+  stop: { signal: TERM, grace: 30s }
+
+panels:
+  - { widget: tps }
+  - { widget: prompt-tester, size: wide }
+  - { widget: models }
+  - { widget: logs, size: full }

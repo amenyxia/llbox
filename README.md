@@ -14,7 +14,7 @@ accounts, API keys, usage stats, and MCP.
 ## Highlights
 
 - **Single static binary:** Go backend + embedded React UI + pure-Go SQLite (no CGO, no Docker required).
-- **Multi-engine & non-LLM services:** 13 built-in recipes (`llama.cpp`, `vLLM`, `SGLang`, `MLX`, `oMLX`, `KTransformers`, `TabbyAPI`, `Speaches`, `Kokoro-FastAPI`, `ComfyUI`, `Unsloth Studio`, `Open WebUI`, `SillyTavern`) with optional in-process model switching (`lifecycle.mode: shared`) and custom shareable recipes.
+- **Multi-engine & non-LLM services:** 19 built-in recipes (`llama.cpp`, `ik_llama.cpp`, `strix-llama.cpp`, `Basalt`, `PolyStrata`, `Gufo`, `vLLM`, `SGLang`, `MLX`, `oMLX`, `KTransformers`, `TabbyAPI`, `whisper.cpp`, `Speaches`, `Kokoro-FastAPI`, `ComfyUI`, `Unsloth Studio`, `Open WebUI`, `SillyTavern`) with automatic hardware compatibility filtering, optional in-process model switching (`lifecycle.mode: shared`), and custom shareable recipes.
 - **Models, presets & layers:** Manage models by tag, edit per-model settings or raw `.ini` presets with per-engine preset switching, and download directly from Hugging Face.
 - **Unified gateway & MCP:** OpenAI (`/v1/*`) and Anthropic (`/anthropic/*`) endpoints, custom API key prefixes, rate/spend limits, Activity Stats charts, and built-in Streamable HTTP + stdio MCP (`llbox mcp`).
 - **Multi-computer mesh:** Link your own computers (and untrusted worker nodes) with Ed25519-signed requests, automatic LAN/VPN failover, automatic backups, and live zero-downtime binary hotswap.

@@ -1,0 +1,107 @@
+recipe: 1
+id: basalt
+name: Basalt
+version: 2026.12.1
+kind: runner
+description: >-
+  NVIDIA Blackwell (sm_120 / sm_121) MoE inference engine for NVFP4 and
+  STQ-Trellis model packs with GPU + system RAM expert offloading and
+  OpenAI / Anthropic APIs.
+homepage: https://github.com/jesdga95/basalt
+
+inputs:
+  method:
+    type: choice
+    label: Install method
+    help: Prebuilt downloads in seconds (requires uv for its Python server env). Building compiles from source with CMake + Ninja.
+    options:
+      - value: prebuilt
+        label: Download prebuilt (quickest)
+      - value: build
+        label: Build from source
+        when: ${{ tools.git != nil && tools.cmake != nil && tools.ninja != nil && (tools.cxx != nil || tools.cc != nil) && sdk.cuda != "" }}
+    default: ${{ first(available) }}
+
+  ref:
+    type: text
+    label: Git ref
+    help: Branch, tag or commit to build.
+    default: main
+    advanced: true
+    when: ${{ inputs.method == "build" }}
+
+requires:
+  - check: ${{ os in ["linux", "windows"] && arch in ["amd64", "arm64"] }}
+    fix: Basalt runs on Linux or Windows (x86-64 or Arm64).
+  - check: ${{ any(gpus, .vendor == "nvidia" && .cuda_arch in ["120", "121"]) }}
+    fix: Basalt requires an NVIDIA Blackwell GPU (compute capability 12.0 or 12.1, e.g. RTX 50 series or DGX Spark / GB10).
+  - check: ${{ inputs.method != "prebuilt" || tools.uv != nil }}
+    fix: Install uv (https://docs.astral.sh/uv/getting-started/installation/) to create Basalt's Python server environment.
+  - check: ${{ inputs.method != "build" || tools.git != nil }}
+    fix: Install git, or choose "Download prebuilt".
+  - check: ${{ inputs.method != "build" || tools.cmake != nil }}
+    fix: Install CMake 3.30+, or choose "Download prebuilt".
+  - check: ${{ inputs.method != "build" || tools.ninja != nil }}
+    fix: Install Ninja, or choose "Download prebuilt".
+  - check: ${{ inputs.method != "build" || sdk.cuda != "" }}
+    fix: Install the CUDA Toolkit (12.8+ / 13+), or choose "Download prebuilt".
+
+source:
+  - when: ${{ inputs.method == "prebuilt" && os == "linux" }}
+    release:
+      github: jesdga95/basalt
+      asset: '${{ arch == "arm64" ? "basalt-*-linux-arm64.tar.gz" : "basalt-*-linux-x64.tar.gz" }}'
+  - when: ${{ inputs.method == "prebuilt" && os == "windows" }}
+    release:
+      github: jesdga95/basalt
+      asset: '${{ arch == "arm64" ? "basalt-*-windows-arm64.zip" : "basalt-*-windows-x64.zip" }}'
+  - when: ${{ inputs.method == "build" }}
+    git:
+      repo: https://github.com/jesdga95/basalt
+      ref: ${{ inputs.ref }}
+
+install:
+  - name: Create Python environment
+    when: ${{ inputs.method == "prebuilt" }}
+    run: [uv, sync]
+  - name: Build Basalt
+    when: ${{ inputs.method == "build" }}
+    run: [cmake, --workflow, --preset, release]
+
+update:
+  reuse: install
+  pull: true
+
+binary: '${{ os == "windows" ? "**/basalt.exe" : "**/basalt" }}'
+
+launch:
+  run: ["${{ binary }}", serve, --host, 127.0.0.1, --port, "${{ port }}", --alias, "${{ model.id }}"]
+  params:
+    style: gnu
+  health:
+    http: http://127.0.0.1:${{ port }}/health
+  ready_timeout: 15m
+
+provides:
+  - protocol: openai
+    features: [chat, completions]
+  - protocol: anthropic
+    features: [messages]
+
+lifecycle:
+  prefer: stop
+  stop: { signal: TERM, grace: 15s }
+
+actions:
+  slots:
+    label: Show slots
+    help: Active inference slots and KV cache status.
+    output: json
+    http: { method: GET, url: "http://127.0.0.1:${{ port }}/slots" }
+
+panels:
+  - { widget: tps }
+  - { widget: prompt-tester, size: wide }
+  - { widget: models }
+  - { widget: action-panel, actions: [slots] }
+  - { widget: logs, size: full }

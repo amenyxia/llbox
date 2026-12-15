@@ -1,0 +1,116 @@
+recipe: 1
+id: strix-llama.cpp
+name: strix-llama.cpp
+version: 2026.12.1
+kind: runner
+description: >-
+  Community llama.cpp fork tuned specifically for AMD Strix Halo (Ryzen AI Max /
+  gfx1151) APUs with Vulkan RADV mat-vec optimizations and ROCm/HIP support.
+homepage: https://github.com/halo-box/strix-llama.cpp
+
+inputs:
+  backend:
+    type: choice
+    label: Accelerator
+    help: Vulkan (RADV on Mesa) is recommended and fastest for most models on Strix Halo; ROCm builds explicitly for gfx1151.
+    options:
+      - value: vulkan
+        label: Vulkan (RADV — recommended)
+      - value: rocm
+        label: AMD ROCm / HIP (gfx1151)
+        when: ${{ sdk.rocm != "" }}
+    default: ${{ first(available) }}
+
+  native_cpu:
+    type: bool
+    label: Optimize for this CPU
+    help: Uses every instruction set this CPU has.
+    default: true
+    advanced: true
+
+  ref:
+    type: text
+    label: Git ref
+    help: Branch, tag or commit to build.
+    default: master
+    advanced: true
+
+requires:
+  - check: ${{ os in ["linux", "windows"] && arch == "amd64" }}
+    fix: strix-llama.cpp targets Linux or Windows x86-64 AMD Strix Halo systems.
+  - check: ${{ any(gpus, .vendor == "amd") }}
+    fix: strix-llama.cpp requires an AMD GPU (specifically tuned for Strix Halo / gfx1151).
+  - check: ${{ tools.git != nil }}
+    fix: Install git to clone strix-llama.cpp.
+  - check: ${{ tools.cmake != nil }}
+    fix: Install CMake to build strix-llama.cpp.
+  - check: ${{ tools.cxx != nil || tools.cc != nil }}
+    fix: Install a C/C++ compiler (build-essential on Linux, Visual Studio Build Tools on Windows).
+  - check: ${{ sdk.vulkan != "" || sdk.rocm != "" }}
+    fix: Install the Vulkan SDK / loader or AMD ROCm toolkit.
+
+source:
+  - git:
+      repo: https://github.com/halo-box/strix-llama.cpp
+      ref: ${{ inputs.ref }}
+
+install:
+  - name: Configure
+    run:
+      - cmake
+      - -S
+      - .
+      - -B
+      - build
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DLLAMA_BUILD_TESTS=OFF
+      - -DLLAMA_CURL=OFF
+      - { arg: -DGGML_VULKAN=ON, when: '${{ inputs.backend == "vulkan" }}' }
+      - { arg: -DGGML_HIP=ON, when: '${{ inputs.backend == "rocm" }}' }
+      - { arg: -DGPU_TARGETS=gfx1151, when: '${{ inputs.backend == "rocm" }}' }
+      - { arg: -DGGML_NATIVE=OFF, when: '${{ !inputs.native_cpu }}' }
+  - name: Build
+    run: [cmake, --build, build, --config, Release, --parallel, "${{ cpu.threads }}", --target, llama-server]
+    progress: { regex: '\[\s*(\d+)%\]' }
+
+update:
+  reuse: install
+  pull: true
+
+binary: '${{ os == "windows" ? "build/bin/Release/llama-server.exe" : "build/bin/llama-server" }}'
+
+launch:
+  run: ["${{ binary }}", --host, 127.0.0.1, --port, "${{ port }}", --alias, "${{ model.id }}"]
+  params:
+    style: gnu
+    rename: { model: -m }
+  health:
+    http: http://127.0.0.1:${{ port }}/health
+  ready_timeout: 10m
+
+params:
+  catalog: llama-server
+
+provides:
+  - protocol: openai
+    features: [chat, completions, embeddings, rerank]
+  - protocol: anthropic
+    features: [messages]
+
+lifecycle:
+  prefer: stop
+  stop: { signal: TERM, grace: 10s }
+
+actions:
+  slots:
+    label: Show slots
+    help: What each parallel slot of the server is doing right now.
+    output: json
+    http: { method: GET, url: "http://127.0.0.1:${{ port }}/slots" }
+
+panels:
+  - { widget: tps }
+  - { widget: prompt-tester, size: wide }
+  - { widget: models }
+  - { widget: action-panel, actions: [slots] }
+  - { widget: logs, size: full }

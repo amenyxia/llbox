@@ -64,8 +64,9 @@ type IndexEntry struct {
 	Description string   `yaml:"description" json:"description"`
 	Homepage    string   `yaml:"homepage" json:"homepage,omitempty"`
 	URL         string   `yaml:"url" json:"url"`
-	SHA256      string   `yaml:"sha256" json:"sha256,omitempty"`
-	Tags        []string `yaml:"tags" json:"tags,omitempty"`
+	SHA256      string               `yaml:"sha256" json:"sha256,omitempty"`
+	Tags        []string             `yaml:"tags" json:"tags,omitempty"`
+	Requires    []recipe.Requirement `yaml:"requires,omitempty" json:"requires,omitempty"`
 }
 
 // Index is a parsed index.yaml.
@@ -313,6 +314,7 @@ func (r *Remote) Entries(ctx context.Context) []Entry {
 			out = append(out, Entry{
 				ID: e.ID, Name: name, Version: e.Version, Kind: e.Kind, Description: strings.TrimSpace(e.Description),
 				Homepage: e.Homepage, Source: src, CatalogURL: u, RecipeURL: e.URL, SHA256: e.SHA256, Tags: e.Tags,
+				Requires: e.Requires,
 			})
 		}
 	}

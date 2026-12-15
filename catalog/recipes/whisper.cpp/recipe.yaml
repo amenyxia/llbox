@@ -1,0 +1,101 @@
+recipe: 1
+id: whisper.cpp
+name: whisper.cpp
+version: 2026.12.1
+kind: runner
+description: >-
+  Lightweight C/C++ Whisper speech-to-text server (whisper-server) with
+  CUDA, ROCm, Metal, Vulkan, and CPU acceleration.
+homepage: https://github.com/ggml-org/whisper.cpp
+
+inputs:
+  backend:
+    type: choice
+    label: Accelerator
+    help: Picked automatically from the hardware llbox detected.
+    options:
+      - value: cuda
+        label: NVIDIA (CUDA)
+        when: ${{ any(gpus, .vendor == "nvidia") && sdk.cuda != "" }}
+      - value: rocm
+        label: AMD (ROCm)
+        when: ${{ any(gpus, .vendor == "amd") && sdk.rocm != "" }}
+      - value: metal
+        label: Apple GPU (Metal)
+        when: ${{ os == "darwin" && arch == "arm64" }}
+      - value: vulkan
+        label: Vulkan (any GPU)
+        when: ${{ len(gpus) > 0 && os != "darwin" && sdk.vulkan != "" }}
+      - value: cpu
+        label: CPU only
+    default: ${{ first(available) }}
+
+  ref:
+    type: text
+    label: Git ref
+    help: Branch, tag or commit to build.
+    default: master
+    advanced: true
+
+requires:
+  - check: ${{ tools.git != nil }}
+    fix: Install git to clone whisper.cpp.
+  - check: ${{ tools.cmake != nil }}
+    fix: Install CMake to build whisper.cpp.
+  - check: ${{ tools.cxx != nil || tools.cc != nil }}
+    fix: Install a C/C++ compiler (Xcode Command Line Tools on macOS, build-essential on Linux, Visual Studio Build Tools on Windows).
+  - check: ${{ inputs.backend != "cuda" || sdk.cuda != "" }}
+    fix: Install the CUDA Toolkit, or choose another accelerator.
+
+source:
+  - git:
+      repo: https://github.com/ggml-org/whisper.cpp
+      ref: ${{ inputs.ref }}
+
+install:
+  - name: Configure
+    run:
+      - cmake
+      - -S
+      - .
+      - -B
+      - build
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DWHISPER_BUILD_TESTS=OFF
+      - -DWHISPER_BUILD_SERVER=ON
+      - { arg: -DGGML_CUDA=ON, when: '${{ inputs.backend == "cuda" }}' }
+      - arg: -DCMAKE_CUDA_ARCHITECTURES=${{ join(map(filter(gpus, .vendor == "nvidia" && .cuda_arch != ""), .cuda_arch), ";") }}
+        when: ${{ inputs.backend == "cuda" && any(gpus, .vendor == "nvidia" && .cuda_arch != "") }}
+      - { arg: -DGGML_HIP=ON, when: '${{ inputs.backend == "rocm" }}' }
+      - { arg: -DGGML_VULKAN=ON, when: '${{ inputs.backend == "vulkan" }}' }
+      - { arg: -DGGML_METAL=OFF, when: '${{ os == "darwin" && inputs.backend != "metal" }}' }
+  - name: Build
+    run: [cmake, --build, build, --config, Release, --parallel, "${{ cpu.threads }}", --target, whisper-server]
+    progress: { regex: '\[\s*(\d+)%\]' }
+
+update:
+  reuse: install
+  pull: true
+
+binary: '${{ os == "windows" ? "build/bin/Release/whisper-server.exe" : "build/bin/whisper-server" }}'
+
+launch:
+  run: ["${{ binary }}", --host, 127.0.0.1, --port, "${{ port }}", --inference-path, /v1/audio/transcriptions]
+  params:
+    style: gnu
+    rename: { model: -m }
+  health:
+    http: http://127.0.0.1:${{ port }}/
+  ready_timeout: 5m
+
+provides:
+  - protocol: openai
+    features: [audio]
+
+lifecycle:
+  prefer: stop
+  stop: { signal: TERM, grace: 10s }
+
+panels:
+  - { widget: models }
+  - { widget: logs, size: full }

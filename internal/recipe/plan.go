@@ -31,6 +31,54 @@ type Plan struct {
 	Warnings []string       `json:"warnings"` // shell steps, sudo, non-GitHub download hosts
 }
 
+// CheckCompatibility evaluates a recipe's requires checks against machine
+// facts (using default input values). Checks that depend on an unset input
+// are skipped so required text inputs don't produce false negatives in the
+// catalog listing.
+func (r *Recipe) CheckCompatibility(facts expr.Env) (compatible bool, reasons []string) {
+	if len(r.Requires) == 0 {
+		return true, nil
+	}
+	return CheckRequirements(r.Requires, facts, r.defaultInputValues(facts))
+}
+
+// CheckRequirements evaluates a list of Requirement checks against facts and
+// optional default inputs. Returns true when every evaluable requirement holds.
+func CheckRequirements(reqs []Requirement, facts expr.Env, inputs map[string]any) (compatible bool, reasons []string) {
+	if len(reqs) == 0 {
+		return true, nil
+	}
+	env := copyEnv(facts)
+	if inputs == nil {
+		inputs = map[string]any{}
+	}
+	env["inputs"] = inputs
+	for _, req := range reqs {
+		ok, err := evalWhen(req.Check, env)
+		if err != nil {
+			// Skip checks that reference inputs not yet filled in.
+			continue
+		}
+		if ok {
+			continue
+		}
+		fix, err := expr.Interpolate(req.Fix, env)
+		if err != nil || strings.TrimSpace(fix) == "" {
+			fix = req.Fix
+		}
+		reasons = append(reasons, fix)
+	}
+	return len(reasons) == 0, reasons
+}
+
+func (r *Recipe) defaultInputValues(facts expr.Env) map[string]any {
+	vals, _, _ := r.ResolveInputs(facts, nil)
+	if vals == nil {
+		vals = map[string]any{}
+	}
+	return vals
+}
+
 // Plan resolves the recipe for the given facts and (already resolved)
 // inputs. The expression env is facts + `inputs` + `install_dir`, and
 // `binary` once the binary template is resolved. A failing requirement is

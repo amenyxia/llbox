@@ -273,6 +273,8 @@ export type Recipe = {
   recipe_url?: string;
   sha256?: string;
   tags?: string[];
+  compatible?: boolean;
+  unmet?: string[];
 };
 
 export type ActionInput = {

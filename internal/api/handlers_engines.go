@@ -120,6 +120,24 @@ func (a *API) listRecipes(w http.ResponseWriter, r *http.Request, _ *auth.Princi
 			}
 		}
 	}
+	if a.d.Facts != nil {
+		facts := a.d.Facts.Get(r.Context()).Env()
+		for i := range list {
+			if list[i].Source == "builtin" {
+				if rec, err := a.d.Catalog.Get(list[i].ID); err == nil {
+					ok, reasons := rec.CheckCompatibility(facts)
+					list[i].Compatible = &ok
+					list[i].Unmet = reasons
+					continue
+				}
+			}
+			if len(list[i].Requires) > 0 {
+				ok, reasons := recipe.CheckRequirements(list[i].Requires, facts, nil)
+				list[i].Compatible = &ok
+				list[i].Unmet = reasons
+			}
+		}
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"recipes": list})
 }
 
