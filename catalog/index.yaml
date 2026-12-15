@@ -388,12 +388,12 @@ recipes:
         line: 22
   - id: vllm
     name: vLLM
-    version: 2026.11.1
+    version: 2026.12.1
     kind: runner
     description: High-throughput serving for NVIDIA and AMD GPUs on Linux (safetensors / AWQ / GPTQ / FP8 models). Installs into its own Python environment.
     homepage: https://github.com/vllm-project/vllm
     url: recipes/vllm/recipe.yaml
-    sha256: 59b7284645a9bf0542390d3950d6843fe33d117aaa99018d0f91fa27e9d0d9a1
+    sha256: db633ee70f1a7453446e7c83125d594e110fc7352786c5616893377d13a6244c
     tags:
       - runner
       - openai

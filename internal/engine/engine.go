@@ -249,7 +249,7 @@ func (m *Manager) Start(ctx context.Context, installID string, req StartRequest)
 	m.mu.Unlock()
 
 	var cliParams []recipe.Param
-	if req.Model != nil && req.Model.Path != "" {
+	if req.Model != nil && req.Model.Path != "" && !launchUsesModelPath(r.Launch.Run) {
 		cliParams = append(cliParams, recipe.Param{Key: "model", Value: req.Model.Path})
 	}
 	var extraEnv map[string]string
@@ -956,4 +956,15 @@ func (m *Manager) publish(x *Instance) {
 
 func sanitize(id string) string {
 	return strings.NewReplacer("/", "__", `\`, "__", ":", "_").Replace(id)
+}
+
+func launchUsesModelPath(run []recipe.Arg) bool {
+	for _, arg := range run {
+		for _, v := range arg.Values {
+			if strings.Contains(v, "model.path") || strings.Contains(v, "model.file") {
+				return true
+			}
+		}
+	}
+	return false
 }
