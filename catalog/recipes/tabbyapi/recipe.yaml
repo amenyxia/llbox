@@ -1,0 +1,82 @@
+recipe: 1
+id: tabbyapi
+name: TabbyAPI (ExLlamaV2/V3)
+version: 2026.12.1
+kind: runner
+description: >-
+  Fast EXL2/EXL3 inference server for NVIDIA GPUs with native in-process model
+  loading and unloading (zero process restarts when switching models).
+homepage: https://github.com/theroyallab/tabbyAPI
+
+inputs:
+  ref:
+    type: text
+    label: Git ref
+    default: main
+    advanced: true
+  python:
+    type: text
+    label: Python version
+    default: "3.12"
+    advanced: true
+
+requires:
+  - check: ${{ os == "linux" || os == "windows" }}
+    fix: TabbyAPI runs on Linux and Windows with NVIDIA GPUs.
+  - check: ${{ tools.git != nil }}
+    fix: Install git.
+  - check: ${{ tools.uv != nil }}
+    fix: Install uv (https://docs.astral.sh/uv/getting-started/installation/).
+
+source:
+  - git:
+      repo: https://github.com/theroyallab/tabbyAPI
+      ref: ${{ inputs.ref }}
+
+install:
+  - name: Create Python environment
+    run: [uv, venv, --allow-existing, --python, "${{ inputs.python }}", .venv]
+  - name: Install PyTorch (CUDA)
+    run: [uv, pip, install, --python, "${{ os == 'windows' ? '.venv/Scripts/python.exe' : '.venv/bin/python' }}",
+          --torch-backend, auto, torch]
+  - name: Install TabbyAPI dependencies
+    run: [uv, pip, install, --python, "${{ os == 'windows' ? '.venv/Scripts/python.exe' : '.venv/bin/python' }}",
+          -r, requirements.txt]
+
+update:
+  reuse: install
+  pull: true
+
+binary: '${{ os == "windows" ? ".venv/Scripts/python.exe" : ".venv/bin/python" }}'
+
+launch:
+  run: ["${{ binary }}", main.py, --host, 127.0.0.1, --port, "${{ port }}", --model-dir, "${{ models }}"]
+  health:
+    http: http://127.0.0.1:${{ port }}/health
+  ready_timeout: 5m
+
+provides:
+  - protocol: openai
+    features: [chat, completions]
+
+lifecycle:
+  mode: shared
+  prefer: free
+  load:
+    http:
+      method: POST
+      url: http://127.0.0.1:${{ port }}/v1/model/load
+      json:
+        model_name: "${{ model.id }}"
+  unload:
+    http:
+      method: POST
+      url: http://127.0.0.1:${{ port }}/v1/model/unload
+  stop: { signal: TERM, grace: 15s }
+
+panels:
+  - { widget: tps }
+  - { widget: prompt-tester, size: wide }
+  - { widget: models }
+  - { widget: gpu }
+  - { widget: logs, size: full }

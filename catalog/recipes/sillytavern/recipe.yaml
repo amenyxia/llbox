@@ -1,0 +1,55 @@
+recipe: 1
+id: sillytavern
+name: SillyTavern
+version: 2026.12.1
+kind: service
+description: >-
+  Popular local-first LLM frontend for roleplay, character cards, lorebooks,
+  and extensions. Connects directly to llbox's OpenAI-compatible /v1 gateway.
+homepage: https://github.com/SillyTavern/SillyTavern
+
+inputs:
+  ref:
+    type: text
+    label: Git ref
+    default: release
+    advanced: true
+
+requires:
+  - check: ${{ tools.git != nil }}
+    fix: Install git.
+  - check: ${{ tools.node != nil }}
+    fix: Install Node.js 20+ (https://nodejs.org/).
+
+source:
+  - git:
+      repo: https://github.com/SillyTavern/SillyTavern
+      ref: ${{ inputs.ref }}
+
+install:
+  - name: Install Node.js dependencies
+    run: [npm, ci, --omit=dev, --no-audit, --no-fund]
+
+update:
+  reuse: install
+  pull: true
+
+binary: node
+
+launch:
+  run: [node, server.js, --listen, --port, "${{ port }}"]
+  health:
+    http: http://127.0.0.1:${{ port }}/
+  ready_timeout: 2m
+
+mount:
+  path: sillytavern
+  websocket: true
+  ui: subdomain
+
+lifecycle:
+  prefer: stop
+  stop: { signal: TERM, grace: 10s }
+
+panels:
+  - { widget: logs, size: full }

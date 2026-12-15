@@ -1,0 +1,60 @@
+recipe: 1
+id: kokoro-fastapi
+name: Kokoro-FastAPI (TTS)
+version: 2026.12.1
+kind: service
+description: >-
+  Ultra-fast 82M-parameter text-to-speech server with an OpenAI-compatible
+  /v1/audio/speech API, voice mixing, and a built-in web UI. Runs great on GPU or CPU.
+homepage: https://github.com/remsky/Kokoro-FastAPI
+
+inputs:
+  ref:
+    type: text
+    label: Git ref
+    default: master
+    advanced: true
+  python:
+    type: text
+    label: Python version
+    default: "3.11"
+    advanced: true
+
+requires:
+  - check: ${{ tools.git != nil }}
+    fix: Install git.
+  - check: ${{ tools.uv != nil }}
+    fix: Install uv (https://docs.astral.sh/uv/getting-started/installation/).
+
+source:
+  - git:
+      repo: https://github.com/remsky/Kokoro-FastAPI
+      ref: ${{ inputs.ref }}
+
+install:
+  - name: Sync Python environment
+    run: [uv, sync, --python, "${{ inputs.python }}"]
+
+update:
+  reuse: install
+  pull: true
+
+binary: '${{ os == "windows" ? ".venv/Scripts/uvicorn.exe" : ".venv/bin/uvicorn" }}'
+
+launch:
+  run: ["${{ binary }}", api.src.main:app, --host, 127.0.0.1, --port, "${{ port }}"]
+  health:
+    http: http://127.0.0.1:${{ port }}/health
+  ready_timeout: 5m
+
+mount:
+  path: kokoro
+  ui: prefix
+
+lifecycle:
+  prefer: stop
+  stop: { signal: TERM, grace: 15s }
+
+panels:
+  - { widget: gpu }
+  - { widget: logs, size: full }

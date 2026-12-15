@@ -1,0 +1,67 @@
+recipe: 1
+id: omlx
+name: oMLX
+version: 2026.12.1
+kind: runner
+description: >-
+  High-performance Apple Silicon inference server with continuous batching,
+  tiered RAM+SSD KV cache, and native in-process multi-model serving on macOS arm64.
+homepage: https://github.com/jundot/omlx
+
+inputs:
+  version:
+    type: text
+    label: oMLX version
+    help: Leave empty for the latest release.
+    default: ""
+    advanced: true
+  python:
+    type: text
+    label: Python version
+    default: "3.12"
+    advanced: true
+
+requires:
+  - check: ${{ os == "darwin" && arch == "arm64" }}
+    fix: oMLX runs on Apple Silicon Macs (macOS arm64) only.
+  - check: ${{ tools.uv != nil }}
+    fix: Install uv (https://docs.astral.sh/uv/getting-started/installation/).
+
+install:
+  - name: Create Python environment
+    run: [uv, venv, --allow-existing, --python, "${{ inputs.python }}", .venv]
+  - name: Install oMLX
+    run: [uv, pip, install, --python, .venv/bin/python,
+          "${{ inputs.version == '' ? 'omlx' : 'omlx==' + inputs.version }}"]
+
+update:
+  steps:
+    - name: Upgrade oMLX
+      run: [uv, pip, install, --upgrade, --python, .venv/bin/python,
+            "${{ inputs.version == '' ? 'omlx' : 'omlx==' + inputs.version }}"]
+
+binary: .venv/bin/omlx
+
+launch:
+  run: ["${{ binary }}", serve, --host, 127.0.0.1, --port, "${{ port }}", --model-dir, "${{ models }}"]
+  health:
+    http: http://127.0.0.1:${{ port }}/v1/models
+  ready_timeout: 5m
+
+provides:
+  - protocol: openai
+    features: [chat, completions]
+  - protocol: anthropic
+    features: [messages]
+
+lifecycle:
+  mode: shared
+  multi_model: true
+  prefer: stop
+  stop: { signal: TERM, grace: 15s }
+
+panels:
+  - { widget: tps }
+  - { widget: prompt-tester, size: wide }
+  - { widget: models }
+  - { widget: logs, size: full }

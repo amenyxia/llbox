@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -51,6 +52,18 @@ func TestMain(m *testing.M) {
 		mux := http.NewServeMux()
 		mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) })
 		mux.HandleFunc("POST /free", func(w http.ResponseWriter, _ *http.Request) { fmt.Println("freed"); w.WriteHeader(200) })
+		mux.HandleFunc("POST /load", func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			fmt.Printf("loaded:%v:%v\n", body["model"], body["ctx"])
+			w.WriteHeader(200)
+		})
+		mux.HandleFunc("POST /unload", func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			fmt.Printf("unloaded:%v\n", body["model"])
+			w.WriteHeader(200)
+		})
 		mux.HandleFunc("POST /crash", func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(200)
 			go func() {

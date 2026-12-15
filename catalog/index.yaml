@@ -13,6 +13,18 @@ recipes:
     tags:
       - service
       - web-ui
+  - id: kokoro-fastapi
+    name: Kokoro-FastAPI (TTS)
+    version: 2026.12.1
+    kind: service
+    description: Ultra-fast 82M-parameter text-to-speech server with an OpenAI-compatible /v1/audio/speech API, voice mixing, and a built-in web UI. Runs great on GPU or CPU.
+    homepage: https://github.com/remsky/Kokoro-FastAPI
+    url: recipes/kokoro-fastapi/recipe.yaml
+    sha256: 654c49590db726201c8f0627d75143fb2125cec60aa10cc2ebff85b9d2279e67
+    tags:
+      - service
+      - web-ui
+      - community
   - id: ktransformers
     name: KTransformers
     version: 2026.12.1
@@ -47,6 +59,31 @@ recipes:
     tags:
       - runner
       - openai
+  - id: omlx
+    name: oMLX
+    version: 2026.12.1
+    kind: runner
+    description: High-performance Apple Silicon inference server with continuous batching, tiered RAM+SSD KV cache, and native in-process multi-model serving on macOS arm64.
+    homepage: https://github.com/jundot/omlx
+    url: recipes/omlx/recipe.yaml
+    sha256: b6ca3dec16e35f5de13459d18a04578ef34d714700812c1fcd5d7bce644e657c
+    tags:
+      - runner
+      - openai
+      - anthropic
+      - community
+  - id: open-webui
+    name: Open WebUI
+    version: 2026.12.1
+    kind: service
+    description: Feature-rich self-hosted AI chat interface with RAG, web search, voice, and image generation support. Connect it directly to llbox's /v1 gateway.
+    homepage: https://github.com/open-webui/open-webui
+    url: recipes/open-webui/recipe.yaml
+    sha256: feae90c88f6a09fa7b99c8d2475d05460f4791fb3f20901a0cf92fb0d1c1d89f
+    tags:
+      - service
+      - web-ui
+      - community
   - id: sglang
     name: SGLang
     version: 2026.11.1
@@ -58,6 +95,42 @@ recipes:
     tags:
       - runner
       - openai
+  - id: sillytavern
+    name: SillyTavern
+    version: 2026.12.1
+    kind: service
+    description: Popular local-first LLM frontend for roleplay, character cards, lorebooks, and extensions. Connects directly to llbox's OpenAI-compatible /v1 gateway.
+    homepage: https://github.com/SillyTavern/SillyTavern
+    url: recipes/sillytavern/recipe.yaml
+    sha256: 587d355b7638ad13879f507d3078c417a197fa93d71f69c89b37373dc4fe50c2
+    tags:
+      - service
+      - web-ui
+      - community
+  - id: speaches
+    name: Speaches (STT & TTS)
+    version: 2026.12.1
+    kind: runner
+    description: OpenAI-compatible audio server combining faster-whisper (speech-to-text) and Kokoro / Piper (text-to-speech) with native on-demand model loading and unloading.
+    homepage: https://github.com/speaches-ai/speaches
+    url: recipes/speaches/recipe.yaml
+    sha256: 9bf0acd497b4d3577d7bfd166afd8865163ec744fdc99b0a408be22723c5dd92
+    tags:
+      - runner
+      - openai
+      - community
+  - id: tabbyapi
+    name: TabbyAPI (ExLlamaV2/V3)
+    version: 2026.12.1
+    kind: runner
+    description: Fast EXL2/EXL3 inference server for NVIDIA GPUs with native in-process model loading and unloading (zero process restarts when switching models).
+    homepage: https://github.com/theroyallab/tabbyAPI
+    url: recipes/tabbyapi/recipe.yaml
+    sha256: 5b26b0ed02cb731a938d7661caed5b0bf6dfaaade281e0bf82d318cb3b19cbe2
+    tags:
+      - runner
+      - openai
+      - community
   - id: unsloth-studio
     name: Unsloth Studio
     version: 2026.12.1

@@ -8,7 +8,6 @@ package engine
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -77,6 +76,7 @@ type Instance struct {
 	recipe    *recipe.Recipe
 	env       expr.Env
 	req       StartRequest
+	host      *hostProcess
 	done      chan struct{} // closed by watch() once final state is written
 	cleanedUp bool
 }
@@ -102,6 +102,7 @@ type Manager struct {
 
 	mu                 sync.Mutex
 	instances          map[string]*Instance
+	hosts              map[string]*hostProcess
 	preserveOnShutdown bool
 	handoffPath        string
 	stopCh             chan struct{}
@@ -122,6 +123,7 @@ func New(inst *installer.Service, facts *detect.Cache, events Publisher, logDir 
 			Transport: &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 8},
 		},
 		instances: map[string]*Instance{},
+		hosts:     map[string]*hostProcess{},
 		stopCh:    make(chan struct{}),
 	}
 }
@@ -186,7 +188,7 @@ func (m *Manager) Meta(id string) (canFree bool, prefer string, err error) {
 	if !ok {
 		return false, "", ErrNotFound
 	}
-	return x.recipe.Lifecycle.Free.Kind != 0, x.recipe.Lifecycle.Prefer, nil
+	return x.recipe.Lifecycle.Free.Kind != 0 || x.recipe.Lifecycle.Unload.Kind != 0, x.recipe.Lifecycle.Prefer, nil
 }
 
 // Start launches an install. It returns once the process is running; the
@@ -208,6 +210,9 @@ func (m *Manager) Start(ctx context.Context, installID string, req StartRequest)
 	}
 	if in.Kind == "service" {
 		req.Model = nil
+	}
+	if in.Kind == "runner" && r.Lifecycle.SupportsHotSwitch() {
+		return m.startHotSwitch(ctx, in, r, req)
 	}
 	id := instanceID(installID, req.Model)
 
@@ -418,11 +423,18 @@ func (m *Manager) fail(x *Instance, err error) error {
 }
 
 // Stop ends an instance with the recipe's stop signal and grace period.
+// For a hot-switchable runner model instance, Stop unloads the model without
+// killing the shared host process; passing the install ID itself stops the
+// shared host process.
 func (m *Manager) Stop(ctx context.Context, id string) error {
 	m.mu.Lock()
 	x, ok := m.instances[id]
 	if !ok {
+		_, isHost := m.hosts[id]
 		m.mu.Unlock()
+		if isHost {
+			return m.StopHost(ctx, id)
+		}
 		return ErrNotFound
 	}
 	if x.State == StateStopped || x.State == StateFailed {
@@ -431,6 +443,13 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 	}
 	alreadyStopping := x.State == StateStopping
 	x.State = StateStopping
+	if x.host != nil {
+		m.mu.Unlock()
+		if !alreadyStopping {
+			m.publish(x)
+		}
+		return m.stopHotSwitchInstance(ctx, x)
+	}
 	p := x.proc
 	pid := x.PID
 	done := x.done
@@ -654,63 +673,30 @@ func (m *Manager) Free(ctx context.Context, id string) error {
 		return ErrNotFound
 	}
 	node := x.recipe.Lifecycle.Free
+	kind := "free"
+	if node.Kind == 0 && x.recipe.Lifecycle.Unload.Kind != 0 {
+		node = x.recipe.Lifecycle.Unload
+		kind = "unload"
+	}
 	port := x.Port
 	env := make(expr.Env, len(x.env))
 	for k, v := range x.env {
 		env[k] = v
 	}
+	h := x.host
 	m.mu.Unlock()
 	if node.Kind == 0 {
 		return ErrNoFree
 	}
-	var spec struct {
-		HTTP *struct {
-			Method string         `yaml:"method"`
-			URL    string         `yaml:"url"`
-			JSON   map[string]any `yaml:"json"`
-		} `yaml:"http"`
-		Exec *lifecycleExecSpec `yaml:"exec"`
-	}
-	if err := node.Decode(&spec); err != nil || (spec.HTTP == nil && spec.Exec == nil) {
-		return fmt.Errorf("unsupported free action (expected http or exec): %v", err)
-	}
-	if spec.Exec != nil {
-		if err := runLifecycleExec(ctx, "free", spec.Exec, env); err != nil {
-			return err
-		}
-	} else {
-		rawURL, err := expr.Interpolate(spec.HTTP.URL, env)
+	if h != nil {
+		h.switchMu.Lock()
+		err := m.runLifecycleNode(ctx, kind, node, port, env)
+		h.switchMu.Unlock()
 		if err != nil {
 			return err
 		}
-		if !strings.HasPrefix(rawURL, fmt.Sprintf("http://127.0.0.1:%d/", port)) {
-			// Actions may only reach their own instance (DESIGN.md §12.6).
-			return fmt.Errorf("free action URL %q must target this instance", rawURL)
-		}
-		method := strings.ToUpper(spec.HTTP.Method)
-		if method == "" {
-			method = http.MethodPost
-		}
-		var body io.Reader
-		if spec.HTTP.JSON != nil {
-			b, _ := json.Marshal(spec.HTTP.JSON)
-			body = bytes.NewReader(b)
-		}
-		req, err := http.NewRequestWithContext(ctx, method, rawURL, body)
-		if err != nil {
-			return err
-		}
-		if body != nil {
-			req.Header.Set("Content-Type", "application/json")
-		}
-		res, err := m.http.Do(req)
-		if err != nil {
-			return err
-		}
-		res.Body.Close()
-		if res.StatusCode >= 300 {
-			return fmt.Errorf("free action: %s", res.Status)
-		}
+	} else if err := m.runLifecycleNode(ctx, kind, node, port, env); err != nil {
+		return err
 	}
 	m.mu.Lock()
 	ready := m.instances[id] == x && x.State == StateReady
@@ -856,6 +842,9 @@ func (m *Manager) Running(installID string) bool {
 			return true
 		}
 	}
+	if h, ok := m.hosts[installID]; ok && !h.stopping && !isClosed(h.done) {
+		return true
+	}
 	return false
 }
 
@@ -912,6 +901,7 @@ func (m *Manager) Shutdown(ctx context.Context) {
 		}
 	}
 	wg.Wait()
+	m.stopAllHosts(ctx)
 }
 
 func (m *Manager) buildEnv(ctx context.Context, in *installer.Install, port int, model *Model) expr.Env {
@@ -953,7 +943,7 @@ func cloneStartRequest(req StartRequest) StartRequest {
 
 func (m *Manager) snapshotLocked(x *Instance) *Instance {
 	c := *x
-	c.proc, c.logPath, c.recipe, c.env, c.done, c.req = nil, "", nil, nil, nil, StartRequest{}
+	c.proc, c.logPath, c.recipe, c.env, c.done, c.req, c.host = nil, "", nil, nil, nil, StartRequest{}, nil
 	c.cleanedUp = false
 	return &c
 }

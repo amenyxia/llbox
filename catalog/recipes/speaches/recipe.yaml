@@ -1,0 +1,63 @@
+recipe: 1
+id: speaches
+name: Speaches (STT & TTS)
+version: 2026.12.1
+kind: runner
+description: >-
+  OpenAI-compatible audio server combining faster-whisper (speech-to-text) and
+  Kokoro / Piper (text-to-speech) with native on-demand model loading and unloading.
+homepage: https://github.com/speaches-ai/speaches
+
+inputs:
+  ref:
+    type: text
+    label: Git ref
+    default: master
+    advanced: true
+  python:
+    type: text
+    label: Python version
+    default: "3.12"
+    advanced: true
+
+requires:
+  - check: ${{ tools.git != nil }}
+    fix: Install git.
+  - check: ${{ tools.uv != nil }}
+    fix: Install uv (https://docs.astral.sh/uv/getting-started/installation/).
+
+source:
+  - git:
+      repo: https://github.com/speaches-ai/speaches
+      ref: ${{ inputs.ref }}
+
+install:
+  - name: Sync Python environment
+    run: [uv, sync, --python, "${{ inputs.python }}"]
+
+update:
+  reuse: install
+  pull: true
+
+binary: '${{ os == "windows" ? ".venv/Scripts/uvicorn.exe" : ".venv/bin/uvicorn" }}'
+
+launch:
+  run: ["${{ binary }}", --factory, --host, 127.0.0.1, --port, "${{ port }}", speaches.main:create_app]
+  health:
+    http: http://127.0.0.1:${{ port }}/health
+  ready_timeout: 5m
+
+provides:
+  - protocol: openai
+    features: [audio, transcription, speech]
+
+lifecycle:
+  mode: shared
+  multi_model: true
+  prefer: stop
+  stop: { signal: TERM, grace: 15s }
+
+panels:
+  - { widget: models }
+  - { widget: gpu }
+  - { widget: logs, size: full }

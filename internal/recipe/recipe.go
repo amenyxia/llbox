@@ -177,13 +177,22 @@ type ParamsSpec struct {
 	Discover []Arg
 }
 
-// Lifecycle configures eviction behaviour (DESIGN §7).
+// Lifecycle configures eviction and in-process model switching (DESIGN §7).
 type Lifecycle struct {
-	Prefer  string    // free | stop (default stop)
-	Free    yaml.Node // action definition, executed in a later phase; may be zero
-	Cleanup yaml.Node // post-stop cleanup hook; may be zero
-	Stop    StopSpec
+	Mode       string    // per_model (default) | shared (one process, switches models in-process)
+	Prefer     string    // free | stop (default stop)
+	MultiModel bool      // true when one shared process can hold multiple loaded models at once
+	Load       yaml.Node // optional action to load/switch a model into a running process
+	Unload     yaml.Node // optional action to unload a model without stopping the process
+	Free       yaml.Node // action definition to release memory while keeping the process; may be zero
+	Cleanup    yaml.Node // post-stop cleanup hook; may be zero
+	Stop       StopSpec
 }
+
+// SupportsHotSwitch reports whether this recipe runs a shared process that
+// switches models in-process (either natively via mode: shared, or via
+// an explicit lifecycle.load action).
+func (l Lifecycle) SupportsHotSwitch() bool { return l.Mode == "shared" || l.Load.Kind != 0 }
 
 // StopSpec says how to stop the process.
 type StopSpec struct {

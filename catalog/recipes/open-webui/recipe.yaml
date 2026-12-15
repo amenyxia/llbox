@@ -1,0 +1,61 @@
+recipe: 1
+id: open-webui
+name: Open WebUI
+version: 2026.12.1
+kind: service
+description: >-
+  Feature-rich self-hosted AI chat interface with RAG, web search, voice, and
+  image generation support. Connect it directly to llbox's /v1 gateway.
+homepage: https://github.com/open-webui/open-webui
+
+inputs:
+  version:
+    type: text
+    label: Open WebUI version
+    help: Leave empty for the latest release.
+    default: ""
+    advanced: true
+  python:
+    type: text
+    label: Python version
+    default: "3.11"
+    advanced: true
+
+requires:
+  - check: ${{ tools.uv != nil }}
+    fix: Install uv (https://docs.astral.sh/uv/getting-started/installation/).
+
+install:
+  - name: Create Python environment
+    run: [uv, venv, --allow-existing, --python, "${{ inputs.python }}", .venv]
+  - name: Install Open WebUI
+    run: [uv, pip, install, --python, "${{ os == 'windows' ? '.venv/Scripts/python.exe' : '.venv/bin/python' }}",
+          "${{ inputs.version == '' ? 'open-webui' : 'open-webui==' + inputs.version }}"]
+
+update:
+  steps:
+    - name: Upgrade Open WebUI
+      run: [uv, pip, install, --upgrade, --python, "${{ os == 'windows' ? '.venv/Scripts/python.exe' : '.venv/bin/python' }}",
+            "${{ inputs.version == '' ? 'open-webui' : 'open-webui==' + inputs.version }}"]
+
+binary: '${{ os == "windows" ? ".venv/Scripts/open-webui.exe" : ".venv/bin/open-webui" }}'
+
+launch:
+  run: ["${{ binary }}", serve, --host, 127.0.0.1, --port, "${{ port }}"]
+  env:
+    DATA_DIR: "${{ install_dir }}/data"
+  health:
+    http: http://127.0.0.1:${{ port }}/health
+  ready_timeout: 5m
+
+mount:
+  path: open-webui
+  websocket: true
+  ui: subdomain
+
+lifecycle:
+  prefer: stop
+  stop: { signal: TERM, grace: 15s }
+
+panels:
+  - { widget: logs, size: full }

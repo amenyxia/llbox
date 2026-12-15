@@ -832,10 +832,17 @@ func (p *parser) paramsSpec(n *yaml.Node) *ParamsSpec {
 
 func (p *parser) lifecycle(n *yaml.Node) Lifecycle {
 	lc := Lifecycle{Prefer: "stop", Stop: StopSpec{Signal: "TERM", Grace: defaultGrace}}
-	pairs, _ := p.mapping(n, "lifecycle", "prefer", "free", "cleanup", "stop")
+	pairs, _ := p.mapping(n, "lifecycle", "mode", "prefer", "multi_model", "load", "unload", "free", "cleanup", "stop")
 	for _, pr := range pairs {
 		f := "lifecycle." + pr.key
 		switch pr.key {
+		case "mode":
+			s, _ := p.scalar(pr.val, f)
+			if s != "per_model" && s != "shared" {
+				p.add(pr.val, f, "invalid mode %q (per_model or shared)", s)
+			} else {
+				lc.Mode = s
+			}
 		case "prefer":
 			s, _ := p.scalar(pr.val, f)
 			if s != "free" && s != "stop" {
@@ -843,6 +850,12 @@ func (p *parser) lifecycle(n *yaml.Node) Lifecycle {
 			} else {
 				lc.Prefer = s
 			}
+		case "multi_model":
+			lc.MultiModel = p.boolean(pr.val, f)
+		case "load":
+			lc.Load = *pr.val
+		case "unload":
+			lc.Unload = *pr.val
 		case "free":
 			lc.Free = *pr.val
 		case "cleanup":

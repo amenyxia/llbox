@@ -891,6 +891,44 @@ export const CORE_TOPICS: TopicDef[] = [
             </Section>
 
             <Section
+              title="In-process model switching (no restart)"
+              badge="lifecycle.mode: shared"
+              description="Keep a runner process alive and switch models in-process—either natively via the request's model field or via explicit load/unload actions."
+            >
+              <BulletList
+                items={[
+                  {
+                    label: "Native shared servers (mode: shared)",
+                    text: (
+                      <>
+                        For engines that load or route models natively from the incoming <code className="text-fg">model</code> field (such as{" "}
+                        <strong className="text-fg">oMLX</strong> or <strong className="text-fg">Speaches</strong>), set{" "}
+                        <code className="text-fg">lifecycle.mode: shared</code> (and optionally <code className="text-fg">multi_model: true</code>).
+                        llbox launches the process once and routes every model on that install through the same running server with zero restarts.
+                      </>
+                    ),
+                  },
+                  {
+                    label: "Explicit load / unload actions (lifecycle.load & unload)",
+                    text: (
+                      <>
+                        For servers that swap models via an API or CLI command (such as <strong className="text-fg">TabbyAPI</strong>), define{" "}
+                        <code className="text-fg">lifecycle.load</code> and <code className="text-fg">lifecycle.unload</code> using{" "}
+                        <code className="text-fg">http</code> or <code className="text-fg">exec</code> actions. Templates can interpolate{" "}
+                        <code className="text-fg">{"${{ port }}"}</code>, <code className="text-fg">{"${{ model.id }}"}</code>,{" "}
+                        <code className="text-fg">{"${{ model.path }}"}</code>, and <code className="text-fg">{"${{ params.<key> }}"}</code>.
+                      </>
+                    ),
+                  },
+                ]}
+              />
+              <CodeBlock
+                title="Shared server with explicit load/unload (recipe.yaml)"
+                code={`lifecycle:\n  mode: shared\n  prefer: free\n  load:\n    http:\n      method: POST\n      url: http://127.0.0.1:\${{ port }}/v1/model/load\n      json:\n        model_name: "\${{ model.id }}"\n  unload:\n    http:\n      method: POST\n      url: http://127.0.0.1:\${{ port }}/v1/model/unload`}
+              />
+            </Section>
+
+            <Section
               title="Configs, Custom parameters, Embedded WebUIs & Actions"
               description="Tune engine flags, edit config files in place, use integrated web UIs, and run recipe tools safely."
             >
