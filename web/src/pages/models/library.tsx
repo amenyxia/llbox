@@ -144,6 +144,7 @@ export function LibraryCard({
   const canEdit = useCan("models.edit");
   const qc = useQueryClient();
   const [sortBy, setSortBy] = useState<PresetSort>("engine");
+  const [showAllPresets, setShowAllPresets] = useState(false);
   const [creating, setCreating] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const [duplicating, setDuplicating] = useState<string | null>(null);
@@ -181,10 +182,21 @@ export function LibraryCard({
     return map;
   }, [runners]);
 
+  const activePresetNames = useMemo(
+    () => new Set(Object.values(active).filter(Boolean)),
+    [active],
+  );
+
+  const allFiles = q.data ?? [];
+  const visibleFiles = useMemo(() => {
+    if (showAllPresets || !installs.data) return allFiles;
+    return allFiles.filter((f) => !f.runner || runnerNameMap.has(f.runner) || activePresetNames.has(f.name));
+  }, [allFiles, showAllPresets, installs.data, runnerNameMap, activePresetNames]);
+  const hiddenCount = allFiles.length - visibleFiles.length;
+
   const engineGroups = useMemo(() => {
-    const files = q.data ?? [];
     const byRunner = new Map<string, LibraryIni[]>();
-    for (const f of files) {
+    for (const f of visibleFiles) {
       const key = f.runner || "";
       const list = byRunner.get(key);
       if (list) list.push(f);
@@ -201,15 +213,15 @@ export function LibraryCard({
         if (a.key !== "" && b.key === "") return -1;
         return a.label.localeCompare(b.label) || a.key.localeCompare(b.key);
       });
-  }, [q.data, runnerNameMap]);
+  }, [visibleFiles, runnerNameMap]);
 
   const flatSorted = useMemo(() => {
-    const files = [...(q.data ?? [])];
+    const files = [...visibleFiles];
     if (sortBy === "updated") {
       return files.sort((a, b) => b.updated_at - a.updated_at || a.name.localeCompare(b.name));
     }
     return files.sort((a, b) => a.name.localeCompare(b.name));
-  }, [q.data, sortBy]);
+  }, [visibleFiles, sortBy]);
 
   const renamingPreset = useMemo(
     () => (renaming ? (q.data ?? []).find((f) => f.name === renaming) : undefined),
@@ -436,6 +448,16 @@ export function LibraryCard({
           </p>
         </div>
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+          {hiddenCount > 0 || showAllPresets ? (
+            <Button
+              size="sm"
+              variant={showAllPresets ? "primary" : "outline"}
+              aria-pressed={showAllPresets}
+              onClick={() => setShowAllPresets((v) => !v)}
+            >
+              {showAllPresets ? "This computer only" : `All presets (${allFiles.length})`}
+            </Button>
+          ) : null}
           <div className="w-full sm:w-48">
             <Select
               aria-label="Sort presets"
@@ -459,7 +481,7 @@ export function LibraryCard({
         <Card variant="panel" className="p-4 text-[13px] text-bad">
           Couldn&rsquo;t load presets: {errorMessage(q.error)}
         </Card>
-      ) : q.data.length === 0 ? (
+      ) : allFiles.length === 0 ? (
         <Empty
           icon={<Layers />}
           title="No presets yet"
@@ -472,6 +494,25 @@ export function LibraryCard({
           }
         >
           Create a blank <code className="text-fg">.ini</code> preset or snapshot an installed engine&rsquo;s current <code className="text-fg">models.ini</code>.
+        </Empty>
+      ) : visibleFiles.length === 0 ? (
+        <Empty
+          icon={<Layers />}
+          title="No presets for this computer's engines"
+          action={
+            <div className="flex flex-wrap justify-center gap-2">
+              <Button variant="outline" onClick={() => setShowAllPresets(true)}>
+                Show all {allFiles.length} shared preset{allFiles.length === 1 ? "" : "s"}
+              </Button>
+              {canEdit ? (
+                <Button variant="primary" onClick={() => setCreating(true)}>
+                  <Plus /> New preset
+                </Button>
+              ) : null}
+            </div>
+          }
+        >
+          {hiddenCount} preset{hiddenCount === 1 ? "" : "s"} in the shared library target engines installed on other computers.
         </Empty>
       ) : sortBy === "engine" ? (
         <div className="space-y-4">

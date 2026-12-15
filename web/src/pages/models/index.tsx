@@ -339,13 +339,17 @@ export function ModelsPage() {
     [activeIni.data],
   );
 
+  const runnerIdSet = useMemo(() => new Set(runners.map((r) => r.id)), [runners]);
+
   const presetOptions = useMemo(
     () =>
-      (libraryIni.data ?? []).map((f) => ({
-        value: f.name,
-        label: activePresetSet.has(f.name) ? `${f.name} (active)` : f.name,
-      })),
-    [libraryIni.data, activePresetSet],
+      (libraryIni.data ?? [])
+        .filter((f) => !installs.data || !f.runner || runnerIdSet.has(f.runner) || activePresetSet.has(f.name) || f.name === selectedPreset)
+        .map((f) => ({
+          value: f.name,
+          label: activePresetSet.has(f.name) ? `${f.name} (active)` : f.name,
+        })),
+    [libraryIni.data, installs.data, runnerIdSet, activePresetSet, selectedPreset],
   );
 
   // Press `/` anywhere outside an input to focus model search.
