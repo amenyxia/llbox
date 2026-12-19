@@ -115,7 +115,9 @@ function TimingBreakdown({
   const promptTokens = e.tokens_in ?? e.prompt_tokens;
   const completionTokens = e.tokens_out ?? e.completion_tokens;
   const computedSpeed =
-    completionTokens != null && genMs != null && genMs > 0 ? completionTokens / (genMs / 1000) : null;
+    completionTokens != null && completionTokens >= 2 && genMs != null && genMs >= 10
+      ? (completionTokens - 1) / (genMs / 1000)
+      : null;
   const genSpeed =
     e.gen_per_sec != null && Number.isFinite(e.gen_per_sec) && e.gen_per_sec > 0
       ? e.gen_per_sec

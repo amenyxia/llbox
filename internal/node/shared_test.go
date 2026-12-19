@@ -261,7 +261,8 @@ func TestRequestStatsAcrossComputers(t *testing.T) {
 		return len(got.Targets) == 1 && got.Targets[0].Requests == 3
 	})
 	tg := got.Targets[0]
-	if tg.TokensOut != 40 || len(tg.Computers) != 2 || tg.GenPerSec != 50 || tg.LatencyMS != 3000 || tg.BusySeconds != 9 {
+	// Token-weighted average: (10*30 + 10*50 + 20*70) / 40 = 55.
+	if tg.TokensOut != 40 || len(tg.Computers) != 2 || tg.GenPerSec != 55 || tg.LatencyMS != 3000 || tg.BusySeconds != 9 {
 		t.Fatalf("totals %+v", tg)
 	}
 	// Just one computer.

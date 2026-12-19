@@ -139,12 +139,10 @@ func checkStats(t *testing.T, tc tapCase, s Stats) {
 		t.Fatalf("PromptPerSec = %v want %v", s.PromptPerSec, tc.prompt)
 	}
 	if tc.derivedGen {
-		if s.GenPerSec <= 0 || s.PromptPerSec != 0 {
-			t.Fatalf("derived rates wrong: %+v", s)
-		}
-		want := float64(tc.out) / (s.Duration - s.TTFT).Seconds()
-		if math.Abs(s.GenPerSec-want) > 1e-9 {
-			t.Fatalf("GenPerSec %v want %v", s.GenPerSec, want)
+		if s.GenPerSec > 0 {
+			if s.TokensOut < 2 {
+				t.Fatalf("derived GenPerSec with <2 tokens: %+v", s)
+			}
 		}
 	}
 	if tc.ttftIsTotal && s.TTFT != s.Duration {
@@ -249,6 +247,101 @@ func TestTapTTFTAndTimings(t *testing.T) {
 		t.Fatalf("Duration %v", s.Duration)
 	}
 }
+
+func TestTapDerivedRatesAndBurstGuards(t *testing.T) {
+	// Normal multi-chunk stream with realistic timing:
+	// role chunk at 50ms, first content at 100ms (TTFT=100ms), last content at 200ms (genDur=100ms), usage+DONE at 205ms.
+	// TokensIn=150, CachedIn=100 (uncached=50 -> PP = 50 / 0.1 = 500 tok/s).
+	// TokensOut=11 (11-1=10 tokens over 0.1s -> TG = 100 tok/s).
+	parts := []struct {
+		wait time.Duration
+		body string
+	}{
+		{50 * time.Millisecond, "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n"},
+		{50 * time.Millisecond, "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n"},
+		{100 * time.Millisecond, "data: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n\n"},
+		{5 * time.Millisecond, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":150,\"completion_tokens\":11,\"prompt_tokens_details\":{\"cached_tokens\":100}}}\n\ndata: [DONE]\n\n"},
+	}
+	runTimed := func(steps []struct {
+		wait time.Duration
+		body string
+	}) Stats {
+		fc := withClock(t)
+		var s Stats
+		pr := &timedReader{steps: steps, fc: fc}
+		tp := Tap(OpenAI, true, 200, pr, fc.now(), func(x Stats) { s = x })
+		_, _ = io.ReadAll(tp)
+		_ = tp.Close()
+		return s
+	}
+	s := runTimed(parts)
+	if s.TTFT != 100*time.Millisecond {
+		t.Fatalf("TTFT = %v, want 100ms", s.TTFT)
+	}
+	if math.Abs(s.GenPerSec-100) > 1e-9 {
+		t.Fatalf("GenPerSec = %v, want 100", s.GenPerSec)
+	}
+	if math.Abs(s.PromptPerSec-500) > 1e-9 {
+		t.Fatalf("PromptPerSec = %v, want 500", s.PromptPerSec)
+	}
+
+	// Single-chunk burst (e.g. 4 speculative tokens in 1 chunk, then usage+DONE 10us later):
+	// must NOT explode to 400,000 tok/s.
+	burst := runTimed([]struct {
+		wait time.Duration
+		body string
+	}{
+		{100 * time.Millisecond, "data: {\"choices\":[{\"delta\":{\"content\":\"hello world\"}}]}\n\n"},
+		{10 * time.Microsecond, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":50,\"completion_tokens\":4}}\n\ndata: [DONE]\n\n"},
+	})
+	if burst.GenPerSec != 0 {
+		t.Fatalf("single-chunk burst GenPerSec = %v, want 0", burst.GenPerSec)
+	}
+
+	// Single output token across chunks: decode rate is undefined (TokensOut < 2).
+	oneTok := runTimed([]struct {
+		wait time.Duration
+		body string
+	}{
+		{100 * time.Millisecond, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"},
+		{50 * time.Millisecond, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":1}}\n\ndata: [DONE]\n\n"},
+	})
+	if oneTok.GenPerSec != 0 {
+		t.Fatalf("1-token GenPerSec = %v, want 0", oneTok.GenPerSec)
+	}
+
+	// Sub-10ms TCP burst with 2 content chunks: must NOT produce bogus huge TPS.
+	fastBurst := runTimed([]struct {
+		wait time.Duration
+		body string
+	}{
+		{100 * time.Millisecond, "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n"},
+		{500 * time.Microsecond, "data: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n\n"},
+		{100 * time.Microsecond, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":20}}\n\ndata: [DONE]\n\n"},
+	})
+	if fastBurst.GenPerSec != 0 {
+		t.Fatalf("sub-10ms burst GenPerSec = %v, want 0", fastBurst.GenPerSec)
+	}
+}
+
+type timedReader struct {
+	steps []struct {
+		wait time.Duration
+		body string
+	}
+	fc *fakeClock
+}
+
+func (r *timedReader) Read(p []byte) (int, error) {
+	if len(r.steps) == 0 {
+		return 0, io.EOF
+	}
+	st := r.steps[0]
+	r.steps = r.steps[1:]
+	r.fc.advance(st.wait)
+	return copy(p, st.body), nil
+}
+func (r *timedReader) Close() error { return nil }
 
 type advReader struct {
 	*splitReader

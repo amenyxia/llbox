@@ -179,6 +179,9 @@ func (n *Node) SampleLoadedModelMemory(ctx context.Context) {
 
 func (n *Node) sampleTelemetry(ctx context.Context) detect.Telemetry {
 	tel := n.telemetry.Sample(ctx)
+	if len(tel.TopGPU) > 0 {
+		tel.TopGPU = n.attributeGPUProcs(ctx, tel.TopGPU)
+	}
 	if !n.ModelMemoryCacheEnabled(ctx) {
 		return tel
 	}
@@ -187,6 +190,47 @@ func (n *Node) sampleTelemetry(ctx context.Context) detect.Telemetry {
 		n.recordSampledInstances(ctx, loaded, tel)
 	}
 	return tel
+}
+
+// attributeGPUProcs tags each TopGPU sample with the owning llbox engine
+// instance ID by walking each running instance's PID tree. This ensures
+// multi-process runners (like vLLM workers) are attributed to their model.
+func (n *Node) attributeGPUProcs(ctx context.Context, procs []detect.GPUProc) []detect.GPUProc {
+	if n == nil || n.engines == nil || len(procs) == 0 {
+		return procs
+	}
+	insts := n.engines.List()
+	if len(insts) == 0 {
+		return procs
+	}
+	var children map[int][]int
+	switch runtime.GOOS {
+	case "linux":
+		children = scanProcChildrenLinux()
+	case "windows":
+	default:
+		children, _ = scanProcPS(ctx)
+	}
+	pidToInst := map[int]string{}
+	for _, x := range insts {
+		if x.PID <= 0 || x.State == engine.StateStopped || x.State == engine.StateFailed {
+			continue
+		}
+		for pid := range collectPIDTree(x.PID, children) {
+			pidToInst[pid] = x.ID
+		}
+	}
+	if len(pidToInst) == 0 {
+		return procs
+	}
+	out := make([]detect.GPUProc, len(procs))
+	copy(out, procs)
+	for i := range out {
+		if id, ok := pidToInst[out[i].PID]; ok {
+			out[i].InstanceID = id
+		}
+	}
+	return out
 }
 
 func (n *Node) memSampleLoop(ctx context.Context) {

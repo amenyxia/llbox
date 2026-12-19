@@ -10,8 +10,9 @@ import (
 )
 
 const (
-	maxBodyParse = 8 << 20 // non-stream bodies larger than this pass through unparsed
-	maxSSELine   = 4 << 20 // longer SSE lines are skipped, not buffered
+	maxBodyParse  = 8 << 20               // non-stream bodies larger than this pass through unparsed
+	maxSSELine    = 4 << 20               // longer SSE lines are skipped, not buffered
+	minRateWindow = 10 * time.Millisecond // minimum elapsed span for wall-clock tok/s derivation
 )
 
 // Stats is what a response revealed.
@@ -54,14 +55,16 @@ type tap struct {
 	sse      bool
 	failed   bool
 
-	mu       sync.Mutex
-	finished bool
-	line     []byte // partial SSE line
-	skipping bool   // inside an oversized line
-	buf      []byte // non-stream body
-	overflow bool
-	ttftAt   time.Time
-	acc      acc
+	mu            sync.Mutex
+	finished      bool
+	line          []byte // partial SSE line
+	skipping      bool   // inside an oversized line
+	buf           []byte // non-stream body
+	overflow      bool
+	ttftAt        time.Time
+	lastContentAt time.Time
+	contentChunks int
+	acc           acc
 }
 
 func (t *tap) Read(p []byte) (int, error) {
@@ -138,8 +141,12 @@ func (t *tap) sseLine(l []byte, now time.Time) {
 	if len(rest) == 0 || rest[0] != '{' {
 		return // [DONE], keep-alives, junk
 	}
-	if t.acc.add(rest) && t.ttftAt.IsZero() {
-		t.ttftAt = now
+	if t.acc.add(rest) {
+		if t.ttftAt.IsZero() {
+			t.ttftAt = now
+		}
+		t.lastContentAt = now
+		t.contentChunks++
 	}
 }
 
@@ -173,8 +180,19 @@ func (t *tap) finish() {
 			s.TTFT = 0
 		}
 	}
-	if s.GenPerSec == 0 && t.sse && s.TokensOut > 0 && s.Duration > s.TTFT {
-		s.GenPerSec = float64(s.TokensOut) / (s.Duration - s.TTFT).Seconds()
+	if s.GenPerSec == 0 && t.sse && s.TokensOut >= 2 && t.contentChunks >= 2 && !t.ttftAt.IsZero() {
+		// The first token is already emitted at TTFT, so the span between the
+		// first and last content chunks covers TokensOut-1 tokens. Requiring
+		// at least two content chunks and minRateWindow avoids dividing by
+		// microsecond gaps on single-chunk or buffered bursts.
+		if genDur := t.lastContentAt.Sub(t.ttftAt); genDur >= minRateWindow {
+			s.GenPerSec = float64(s.TokensOut-1) / genDur.Seconds()
+		}
+	}
+	if s.PromptPerSec == 0 && t.sse && !t.ttftAt.IsZero() && s.TTFT >= minRateWindow {
+		if uncached := s.TokensIn - s.CachedIn; uncached > 0 {
+			s.PromptPerSec = float64(uncached) / s.TTFT.Seconds()
+		}
 	}
 	t.buf, t.line = nil, nil
 	done := t.done

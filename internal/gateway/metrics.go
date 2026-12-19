@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"math"
 	"sort"
 	"sync"
 	"time"
@@ -109,6 +110,10 @@ func (m *Metrics) Live() []Bucket {
 	return out
 }
 
+func validRate(v float64) bool {
+	return v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
 func ewma(old, v float64, first bool) float64 {
 	if first || old == 0 {
 		return v
@@ -145,10 +150,10 @@ func (m *Metrics) RecordOn(computer, target string, status int, st protocol.Stat
 	if st.TokensOut > 0 && st.TTFT > 0 && st.TTFT < st.Duration {
 		s.TTFTMS = ewma(s.TTFTMS, float64(st.TTFT.Milliseconds()), s.TTFTMS == 0)
 	}
-	if st.PromptPerSec > 0 {
+	if validRate(st.PromptPerSec) {
 		s.PromptPerSec = ewma(s.PromptPerSec, st.PromptPerSec, s.PromptPerSec == 0)
 	}
-	if st.GenPerSec > 0 {
+	if validRate(st.GenPerSec) {
 		s.GenPerSec = ewma(s.GenPerSec, st.GenPerSec, s.GenPerSec == 0)
 	}
 }
@@ -189,12 +194,20 @@ func (m *Metrics) bucket(computer, target string, status int, st protocol.Stats)
 		b.TTFTMS += float64(st.TTFT.Milliseconds())
 		b.TTFTN++
 	}
-	if st.PromptPerSec > 0 {
-		b.PPSum += st.PromptPerSec
-		b.PPN++
+	if validRate(st.PromptPerSec) {
+		w := st.TokensIn - st.CachedIn
+		if w <= 0 {
+			w = 1
+		}
+		b.PPSum += st.PromptPerSec * float64(w)
+		b.PPN += w
 	}
-	if st.GenPerSec > 0 {
-		b.TGSum += st.GenPerSec
-		b.TGN++
+	if validRate(st.GenPerSec) {
+		w := st.TokensOut
+		if w <= 0 {
+			w = 1
+		}
+		b.TGSum += st.GenPerSec * float64(w)
+		b.TGN += w
 	}
 }

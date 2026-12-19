@@ -64,13 +64,15 @@ type ProcSample struct {
 }
 
 // GPUProc is a process using GPU compute/VRAM, attributed to a GPU index
-// (-1 when the owning GPU is unknown).
+// (-1 when the owning GPU is unknown). InstanceID is populated by the node
+// when the process (or an ancestor) belongs to a running engine instance.
 type GPUProc struct {
-	GPUID   int     `json:"gpu_id"`
-	PID     int     `json:"pid"`
-	Name    string  `json:"name"`
-	Percent float64 `json:"percent,omitempty"`
-	Bytes   uint64  `json:"bytes,omitempty"`
+	GPUID      int     `json:"gpu_id"`
+	PID        int     `json:"pid"`
+	Name       string  `json:"name"`
+	Percent    float64 `json:"percent,omitempty"`
+	Bytes      uint64  `json:"bytes,omitempty"`
+	InstanceID string  `json:"instance_id,omitempty"`
 }
 
 type cpuJiffies struct {

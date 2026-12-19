@@ -27,8 +27,9 @@ func TestMetricsHourBuckets(t *testing.T) {
 		t.Fatalf("closed = %+v", got)
 	}
 	b := got[0]
+	// PP is weighted by uncached prompt tokens (5 - 2 = 3); TG by output tokens (7).
 	if b.Requests != 2 || b.Errors != 1 || b.TokensOut != 7 || b.TokensCach != 2 || b.LatencyN != 1 || b.LatencyMS != 2000 ||
-		b.TTFTN != 1 || b.PPN != 1 || b.TGN != 1 || b.BusySeconds != 3 {
+		b.TTFTN != 1 || b.PPN != 3 || b.PPSum != 1200 || b.TGN != 7 || b.TGSum != 280 || b.BusySeconds != 3 {
 		t.Fatalf("bucket = %+v", b)
 	}
 	if again := m.CloseHours(); len(again) != 0 {

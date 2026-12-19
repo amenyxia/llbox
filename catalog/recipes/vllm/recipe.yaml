@@ -63,6 +63,9 @@ install:
   - name: Build vllm from source
     when: ${{ inputs.method == "source" }}
     run: [uv, pip, install, --python, .venv/bin/python, --torch-backend, auto, -e, .]
+  - name: Download precompiled kernels
+    when: ${{ any(gpus, .vendor == "nvidia") }}
+    run: [sh, -c, ".venv/bin/vllm download-kernels || true"]
 
 update:
   pull: true
@@ -74,12 +77,24 @@ update:
       when: ${{ inputs.method == "wheels" }}
       run: [uv, pip, install, --python, .venv/bin/python, --torch-backend, auto, --upgrade,
             "${{ inputs.version == '' ? 'vllm' : 'vllm==' + inputs.version }}"]
+    - name: Download precompiled kernels
+      when: ${{ any(gpus, .vendor == "nvidia") }}
+      run: [sh, -c, ".venv/bin/vllm download-kernels || true"]
 
 binary: .venv/bin/vllm
 
 launch:
   run: ["${{ binary }}", serve, "${{ model.path }}", --host, 127.0.0.1, --port, "${{ port }}",
         --served-model-name, "${{ model.id }}"]
+  env:
+    # Keep Inductor and CuTeDSL caches on persistent storage instead of /tmp
+    # (often tmpfs, wiped on reboot) and raise CUDA's 256 MiB PTX/SASS JIT
+    # cache limit so compiled kernels aren't evicted between launches.
+    TORCHINDUCTOR_CACHE_DIR: "${{ install_dir }}/.cache/torchinductor"
+    TORCHINDUCTOR_FX_GRAPH_CACHE: "1"
+    TORCHINDUCTOR_AUTOGRAD_CACHE: "1"
+    CUTE_DSL_CACHE_DIR: "${{ install_dir }}/.cache/cutedsl"
+    CUDA_CACHE_MAXSIZE: "4294967296"
   params:
     style: gnu
   health:

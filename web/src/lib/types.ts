@@ -84,6 +84,7 @@ export type ProcSample = {
   percent?: number;
   bytes?: number;
   gpu_id?: number;
+  instance_id?: string;
 };
 
 export type TelemetryCPU = {

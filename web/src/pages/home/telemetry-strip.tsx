@@ -63,32 +63,30 @@ function computeGpuSegments(
   instances: Instance[] | undefined,
   topGpu: ProcSample[],
 ): { segments: VramSegment[]; otherBytes: number } {
-  if (!loaded || loaded.length === 0 || gpu.vram_total_bytes <= 0) {
+  if (!loaded || loaded.length === 0 || gpu.vram_total_bytes <= 0 || gpu.vram_used_bytes <= 0) {
     return { segments: [], otherBytes: 0 };
   }
 
-  const gpuKey = `gpu${gpu.index}`;
   const raw: { id: string; label: string; bytes: number }[] = [];
 
   for (const item of loaded) {
     if (item.freed) continue;
 
-    // Prefer live per-process GPU memory when available via top_gpu + instance PID.
+    // Sum live per-process GPU memory for this model (including child workers
+    // attributed via instance_id). Never substitute projected scheduler claims
+    // for actual VRAM on the live hardware bar.
     const inst = instances?.find(
       (x) => x.id === item.id || (x.install_id === item.install_id && x.model?.id === item.model_id),
     );
-    const proc = inst
-      ? topGpu.find(
-          (p) =>
-            p.pid === inst.pid &&
-            (p.gpu_id === gpu.index || (gpuCount === 1 && (p.gpu_id == null || p.gpu_id < 0))),
-        )
-      : undefined;
-
-    const bytes =
-      proc?.bytes && proc.bytes > 0
-        ? proc.bytes
-        : (item.claims?.[gpuKey] ?? (gpuCount === 1 ? item.claims?.vram : undefined) ?? 0);
+    let bytes = 0;
+    for (const p of topGpu) {
+      if (!p.bytes || p.bytes <= 0) continue;
+      const onGpu = p.gpu_id === gpu.index || (gpuCount === 1 && (p.gpu_id == null || p.gpu_id < 0));
+      if (!onGpu) continue;
+      if ((p.instance_id && p.instance_id === item.id) || (inst && p.pid === inst.pid)) {
+        bytes += p.bytes;
+      }
+    }
 
     if (bytes > 0) {
       raw.push({
@@ -289,11 +287,10 @@ function GpuTile({
         ? "GPU load"
         : "VRAM";
 
-  // Cap combined segment widths at 100% if estimated claims exceed reported total.
+  // Keep combined bar width strictly matching actual gpu.vram_used_bytes.
   const modelsTotal = segments.reduce((sum, s) => sum + s.bytes, 0);
-  const scale = modelsTotal + otherBytes > gpu.vram_total_bytes && gpu.vram_total_bytes > 0
-    ? gpu.vram_total_bytes / (modelsTotal + otherBytes)
-    : 1;
+  const barTotal = modelsTotal + otherBytes;
+  const scale = barTotal > gpu.vram_used_bytes && barTotal > 0 ? gpu.vram_used_bytes / barTotal : 1;
 
   return (
     <div className={cn("space-y-2.5", cellPad)}>

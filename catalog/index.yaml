@@ -393,7 +393,7 @@ recipes:
     description: High-throughput serving for NVIDIA and AMD GPUs on Linux (safetensors / AWQ / GPTQ / FP8 models). Installs into its own Python environment.
     homepage: https://github.com/vllm-project/vllm
     url: recipes/vllm/recipe.yaml
-    sha256: db633ee70f1a7453446e7c83125d594e110fc7352786c5616893377d13a6244c
+    sha256: 8eb72a661a7ea27d5b11a664cf0177e61a8f49fe0fc7b767178b941d5b698ff7
     tags:
       - runner
       - openai
